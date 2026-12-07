@@ -1149,8 +1149,7 @@ impl Database {
         let name = effective_name(&automatic_name, &name_override)?;
 
         self.with_connection(|connection| {
-            let blocked: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM downloads d JOIN games g ON g.id = d.target_game_id WHERE g.id = ?1 AND g.steam_app_id IS NOT ?2 AND d.status NOT IN ('installed','cancelled'))", params![id,input.steam_app_id], |row| row.get(0)).map_err(database_error)?;
-            if blocked { return Err("Cancel the pending update before changing the game's Steam identity".into()); }
+            if crate::download_queue::store::blocks_steam_identity_change(connection, &id, input.steam_app_id)? { return Err("Cancel the pending update before changing the game's Steam identity".into()); }
             ensure_unique_game_name(connection, input.steam_app_id, &name, Some(&id))?;
             connection
                 .query_row(
@@ -1299,11 +1298,7 @@ fn store_settings(
         .transpose()?
         .flatten();
     if old_path != settings.download_path {
-        let active: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM downloads WHERE status NOT IN ('installed', 'cancelled') OR (status = 'installed' AND staged_path IS NOT NULL))",
-            [], |row| row.get(0)
-        ).map_err(database_error)?;
-        if active {
+        if crate::download_queue::store::blocks_storage_move(&transaction)? {
             return Err(
                 "Finish or remove active downloads before changing the download directory"
                     .to_owned(),

@@ -201,7 +201,7 @@ fn enqueue_update(
     if !update.verified && !accept_unverified {
         return Err("Confirm the unverified update before downloading".to_owned());
     }
-    let existing = database.with_connection(|connection| connection.query_row("SELECT id FROM downloads WHERE target_game_id = ?1 AND status NOT IN ('installed','cancelled') LIMIT 1", [game_id], |row| row.get::<_, String>(0)).optional().map_err(database_error))?;
+    let existing = crate::download_queue::store::open_update(database, game_id)?;
     if let Some(id) = existing {
         return Ok(id);
     }
@@ -285,8 +285,8 @@ struct LegacyInstall {
 pub(crate) fn backfill(database: &Database) -> Result<(), String> {
     let origins = sources(database)?;
     let old: Vec<LegacyInstall> = database.with_connection(|connection| {
-        let mut query = connection.prepare("SELECT g.id, d.steam_app_id, d.name, d.url, d.release_version, i.source_id FROM games g JOIN downloads d ON d.id = g.id LEFT JOIN game_source_installs i ON i.game_id = g.id WHERE d.status = 'installed' AND i.entry_id IS NULL").map_err(database_error)?;
-        query.query_map([], |row| Ok(LegacyInstall { game:row.get(0)?, app_id:row.get(1)?, name:row.get(2)?, url:row.get(3)?, version:row.get(4)?, known_source:row.get(5)? })).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
+        let mut query = connection.prepare("SELECT g.id, d.steam_app_id, d.name, d.url, d.release_version, i.source_id FROM games g JOIN downloads d ON d.id = g.id LEFT JOIN game_source_installs i ON i.game_id = g.id WHERE d.status = ?1 AND i.entry_id IS NULL").map_err(database_error)?;
+        query.query_map([crate::download_queue::DownloadStatus::Installed], |row| Ok(LegacyInstall { game:row.get(0)?, app_id:row.get(1)?, name:row.get(2)?, url:row.get(3)?, version:row.get(4)?, known_source:row.get(5)? })).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
     })?;
     for LegacyInstall {
         game,
@@ -325,12 +325,12 @@ pub(crate) fn backfill(database: &Database) -> Result<(), String> {
         let (origin, entry) = matches[0];
         database.with_connection(|connection| {
             let transaction = connection.unchecked_transaction().map_err(database_error)?;
-            transaction
-                .execute(
-                    "UPDATE downloads SET source_id = ?2, source_entry_id = ?3 WHERE id = ?1",
-                    params![game, origin.id, entry.id],
-                )
-                .map_err(database_error)?;
+            crate::download_queue::store::set_source(
+                &transaction,
+                &game,
+                &origin.id,
+                entry.id.as_deref(),
+            )?;
             record_install_on(&transaction, &game, &game)?;
             transaction.commit().map_err(database_error)
         })?;

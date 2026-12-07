@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{OptionalExtension, params};
@@ -12,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     archive_install::safe_relative_path,
     database::{Database, database_error},
+    download_queue::{DownloadStatus, store},
     manual_import,
 };
 
@@ -36,14 +36,6 @@ type StoredIntent = (
     Option<String>,
     Option<String>,
 );
-
-fn timestamp() -> Result<i64, String> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or_else(|| "System clock is outside the supported date range".to_owned())
-}
 
 pub(crate) fn install_root(database: &Database, data_dir: &Path) -> Result<PathBuf, String> {
     let root = if database.settings()?.download_path.is_some() {
@@ -157,21 +149,40 @@ fn claim(
     let root = download_root(database, data_dir, &id)?;
     let token = Uuid::new_v4().to_string();
     database.with_connection(|connection| {
-        let row: Option<(i64, String, Option<String>, String)> = connection.query_row(
-            "SELECT steam_app_id, name, staged_path, status FROM downloads WHERE id = ?1",
-            [&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        ).optional().map_err(database_error)?;
-        let Some((app_id, name, stored_stage, status)) = row else { return Err("Download was not found".to_owned()); };
-        if status != "staged" { return Err(format!("Cannot finalize a {status} download")); }
+        let row: Option<(i64, String, Option<String>, DownloadStatus)> = connection
+            .query_row(
+                "SELECT steam_app_id, name, staged_path, status FROM downloads WHERE id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(database_error)?;
+        let Some((app_id, name, stored_stage, status)) = row else {
+            return Err("Download was not found".to_owned());
+        };
+        if status != DownloadStatus::Staged {
+            return Err(format!("Cannot finalize a {status} download"));
+        }
         if stored_stage.as_deref() != Some(stage.to_string_lossy().as_ref()) {
             return Err("Stored stage path does not match the app-owned path".to_owned());
         }
         let target = crate::game_library::available_target(connection, &root, &name)?;
-        connection.execute(
-            "UPDATE downloads SET status = 'finalizing', final_path = ?2, executable_relative = ?3, install_token = ?4, error = NULL, updated_at = ?5 WHERE id = ?1 AND status = 'staged'",
-            params![id, target.to_string_lossy(), executable.to_string_lossy(), token, timestamp()?]
-        ).map_err(database_error)?;
-        Ok(Intent { id, app_id, name, stage, target, executable, token })
+        store::mark_finalizing(
+            connection,
+            &id,
+            &target.to_string_lossy(),
+            &executable.to_string_lossy(),
+            &token,
+        )?;
+        Ok(Intent {
+            id,
+            app_id,
+            name,
+            stage,
+            target,
+            executable,
+            token,
+        })
     })
 }
 
@@ -184,8 +195,8 @@ fn load_intent(database: &Database, data_dir: &Path, id: &str) -> Result<Intent,
     let install_root = download_root(database, data_dir, &id)?;
     database.with_connection(|connection| {
         let row: Option<StoredIntent> = connection.query_row(
-            "SELECT steam_app_id, name, staged_path, final_path, executable_relative, install_token FROM downloads WHERE id = ?1 AND status = 'finalizing'",
-            [&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+            "SELECT steam_app_id, name, staged_path, final_path, executable_relative, install_token FROM downloads WHERE id = ?1 AND status = ?2",
+            params![id, DownloadStatus::Finalizing], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
         ).optional().map_err(database_error)?;
         let Some((app_id, name, stage, target, executable, token)) = row else { return Err("Finalization intent was not found".to_owned()); };
         let expected_stage = data_dir.join("downloads").join(format!("{id}.stage"));
@@ -448,11 +459,7 @@ fn finish(database: &Database, intent: &Intent) -> Result<(), String> {
             params![intent.id, intent.app_id, intent.name, executable.to_string_lossy(), intent.target.to_string_lossy(), if intent.target.file_name().is_some_and(|name|name == intent.id.as_str()) { "legacy" } else { "direct" }]
         ).map_err(database_error)?;
         crate::game_updates::record_install_on(&transaction, &intent.id, &intent.id)?;
-        let changed = transaction.execute(
-            "UPDATE downloads SET status = 'installed', error = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'finalizing'",
-            params![intent.id, timestamp()?]
-        ).map_err(database_error)?;
-        if changed != 1 { return Err("Finalization intent changed during commit".to_owned()); }
+        if !store::mark_installed(&transaction, &intent.id, DownloadStatus::Finalizing)? { return Err("Finalization intent changed during commit".to_owned()); }
         transaction.commit().map_err(database_error)
     })?;
     crate::game_library::publish(
@@ -482,10 +489,7 @@ pub(crate) fn remove_install_markers(target: &Path, token: &str) -> Result<(), S
 }
 
 fn save_cleanup_error(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection.execute("UPDATE downloads SET error = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'installed'", params![id, error, timestamp()?]).map_err(database_error)?;
-        Ok(())
-    })
+    store::set_error_in(database, id, DownloadStatus::Installed, error)
 }
 
 fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), String> {
@@ -496,11 +500,11 @@ fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), Stri
     if !directory_exists_regular(data_dir, "application data directory")?
         || !directory_exists_regular(download_root, "download directory")?
     {
-        return clear_staged_path(database, id);
+        return store::finish_stage_cleanup(database, id);
     }
     remove_stage_directory(stage)?;
     remove_download_files(download_root, id);
-    clear_staged_path(database, id)
+    store::finish_stage_cleanup(database, id)
 }
 
 /// The installed game no longer needs its archive. A failure only wastes
@@ -545,18 +549,8 @@ pub(crate) fn remove_stage_directory(stage: &Path) -> Result<(), String> {
     }
 }
 
-fn clear_staged_path(database: &Database, id: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection.execute("UPDATE downloads SET staged_path = NULL, error = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'installed'", params![id, timestamp()?]).map_err(database_error)?;
-        Ok(())
-    })
-}
-
 fn record_error(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection.execute("UPDATE downloads SET error = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'finalizing'", params![id, error, timestamp()?]).map_err(database_error)?;
-        Ok(())
-    })
+    store::set_error_in(database, id, DownloadStatus::Finalizing, error)
 }
 
 fn finalize(
@@ -568,8 +562,8 @@ fn finalize(
     let retrying = database.with_connection(|connection| {
         connection
             .query_row(
-                "SELECT status = 'finalizing' AND error IS NOT NULL FROM downloads WHERE id = ?1",
-                [id],
+                "SELECT status = ?2 AND error IS NOT NULL FROM downloads WHERE id = ?1",
+                params![id, DownloadStatus::Finalizing],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(database_error)
@@ -581,15 +575,7 @@ fn finalize(
                 "Finalization retry must use the previously selected executable".to_owned(),
             );
         }
-        database.with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE downloads SET error = NULL WHERE id = ?1 AND status = 'finalizing'",
-                    [id],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })?;
+        store::clear_error_in(database, id, DownloadStatus::Finalizing)?;
         intent
     } else {
         claim(database, data_dir, id, executable)?
@@ -610,16 +596,7 @@ pub(crate) fn retry(database: &Database, data_dir: &Path, id: &str) -> Result<()
 }
 
 pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<(), String> {
-    let ids: Vec<String> = database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare("SELECT id FROM downloads WHERE status = 'finalizing'")
-            .map_err(database_error)?;
-        statement
-            .query_map([], |row| row.get(0))
-            .map_err(database_error)?
-            .collect::<Result<_, _>>()
-            .map_err(database_error)
-    })?;
+    let ids = store::ids_with_status(database, DownloadStatus::Finalizing)?;
     for id in ids {
         let result =
             load_intent(database, data_dir, &id).and_then(|intent| finish(database, &intent));
@@ -647,20 +624,21 @@ fn staged_download_directory(
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let row: Option<(String, Option<String>, String)> = database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT name, staged_path, status FROM downloads WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(database_error)
-    })?;
+    let row: Option<(String, Option<String>, DownloadStatus)> =
+        database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT name, staged_path, status FROM downloads WHERE id = ?1",
+                    [&id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(database_error)
+        })?;
     let Some((name, staged_path, status)) = row else {
         return Err("Download was not found".to_owned());
     };
-    if status != "staged" {
+    if status != DownloadStatus::Staged {
         return Err(format!("Cannot scan a {status} download"));
     }
     let expected_stage = data_dir.join("downloads").join(format!("{id}.stage"));
@@ -672,18 +650,7 @@ fn staged_download_directory(
 }
 
 fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
-    let ids: Vec<String> = database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare(
-                "SELECT id FROM downloads WHERE status = 'installed' AND staged_path IS NOT NULL",
-            )
-            .map_err(database_error)?;
-        statement
-            .query_map([], |row| row.get(0))
-            .map_err(database_error)?
-            .collect::<Result<_, _>>()
-            .map_err(database_error)
-    })?;
+    let ids = store::uncleaned_installs(database)?;
     for id in ids {
         let id = Uuid::parse_str(&id)
             .map_err(|_| "Stored download ID is invalid".to_owned())?
@@ -742,15 +709,7 @@ pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
             ))
         });
     if let Some(warning) = shortcut_warning {
-        database.with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE downloads SET error = ?2 WHERE id = ?1",
-                    [id, &warning],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })?;
+        store::set_error(database, id, &warning)?;
     }
     Ok(())
 }
