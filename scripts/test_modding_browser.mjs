@@ -6,7 +6,7 @@ import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 for (const key of [
-  "window", "document", "navigator", "Node", "Text", "Comment", "Element", "HTMLElement", "HTMLInputElement",
+  "window", "document", "navigator", "Node", "Text", "Comment", "Element", "customElements", "HTMLElement", "HTMLInputElement",
   "HTMLButtonElement", "HTMLMediaElement", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver",
   "CustomEvent", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
 ]) {

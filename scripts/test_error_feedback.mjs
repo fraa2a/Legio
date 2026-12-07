@@ -7,7 +7,7 @@ const dom = new JSDOM(
   '<!doctype html><body><div id="plain"><span id="outside">x</span></div><p data-selectable><b id="selectable">y</b></p><input id="field"><textarea id="area"></textarea><div contenteditable="true"><i id="editable">z</i></div><div contenteditable="false" id="locked"></div></body>',
   { pretendToBeVisual: true },
 );
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLDialogElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "MouseEvent", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLDialogElement", "HTMLMediaElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "MouseEvent", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 globalThis.matchMedia = () => ({ matches: true });
