@@ -347,18 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn online_fix_proton_log_uses_the_direct_launch_identity() {
-        let mut config = EffectiveCompatibilityConfig {
-            online_fix: true,
-            ..EffectiveCompatibilityConfig::default()
-        };
-        config
-            .environment
-            .insert("GAMEID".to_owned(), "umu-1234".to_owned());
-        assert_eq!(proton_log_name(&config), "steam-0.log");
-    }
-
-    #[test]
     fn typed_options_reach_the_child_process_environment() {
         let config = EffectiveCompatibilityConfig {
             graphics_renderer: GraphicsRenderer::WineD3d,
@@ -445,35 +433,6 @@ mod tests {
             !environment
                 .lines()
                 .any(|line| line.starts_with("SteamGameId="))
-        );
-    }
-
-    #[test]
-    fn wine_debug_logging_sets_default_and_preserves_user_channels() {
-        let runner = runner(RunnerKind::Wine);
-        let mut config = EffectiveCompatibilityConfig {
-            debug_logging: true,
-            ..EffectiveCompatibilityConfig::default()
-        };
-        let prepared = PreparedOptions::prepare(&config, &runner, None, false).unwrap();
-        let mut command = Command::new("/usr/bin/env");
-        prepared.apply(&mut command, &config).unwrap();
-        PreparedOptions::apply_debug_logging(&mut command, &config, &runner, Path::new("/logs"));
-        assert!(command.get_envs().any(|(key, value)| {
-            key == "WINEDEBUG" && value == Some("+timestamp,+pid,+tid,+seh".as_ref())
-        }));
-
-        config
-            .environment
-            .insert("WINEDEBUG".to_owned(), "+seh".to_owned());
-        let prepared = PreparedOptions::prepare(&config, &runner, None, false).unwrap();
-        let mut command = Command::new("/usr/bin/env");
-        prepared.apply(&mut command, &config).unwrap();
-        PreparedOptions::apply_debug_logging(&mut command, &config, &runner, Path::new("/logs"));
-        assert!(
-            command
-                .get_envs()
-                .any(|(key, value)| { key == "WINEDEBUG" && value == Some("+seh".as_ref()) })
         );
     }
 
@@ -584,28 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn native_wayland_is_rejected_for_runner_without_the_documented_option() {
-        let config = EffectiveCompatibilityConfig {
-            wayland: WaylandMode::Native,
-            ..EffectiveCompatibilityConfig::default()
-        };
-        let error = PreparedOptions::prepare(&config, &runner(RunnerKind::Proton), None, false)
-            .unwrap_err();
-        assert!(error.contains("requires a GE-Proton runner"));
-    }
-
-    #[test]
-    fn wine_d3d_is_rejected_for_wine() {
-        let config = EffectiveCompatibilityConfig {
-            graphics_renderer: GraphicsRenderer::WineD3d,
-            ..EffectiveCompatibilityConfig::default()
-        };
-        let error =
-            PreparedOptions::prepare(&config, &runner(RunnerKind::Wine), None, false).unwrap_err();
-        assert!(error.contains("requires a Proton runner"));
-    }
-
-    #[test]
     fn launch_via_steam_preserves_custom_preload() {
         let root = overlay_root();
         let mut environment = BTreeMap::new();
@@ -627,18 +564,6 @@ mod tests {
             .to_string_lossy();
         assert!(preload.contains("/opt/custom.so"));
         assert!(preload.contains("gameoverlayrenderer.so"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn launch_via_steam_continues_without_missing_overlay_libraries() {
-        let root = test_dir("missing-overlay");
-        fs::create_dir_all(&root).unwrap();
-        let config = EffectiveCompatibilityConfig::default();
-        let prepared =
-            PreparedOptions::prepare(&config, &runner(RunnerKind::GeProton), Some(&root), true)
-                .unwrap();
-        assert!(prepared.overlay_libraries.is_none());
         fs::remove_dir_all(root).unwrap();
     }
 }

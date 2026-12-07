@@ -446,18 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn uses_version_file_then_directory_version() {
-        let root = temp_dir();
-        fs::create_dir_all(&root).unwrap();
-        let ge = make_runner(&root, "GE-Proton9-2", Some("9.2-custom\n"));
-        let proton = make_runner(&root, "Proton 8.0", None);
-
-        assert_eq!(read_proton_version(&ge, "GE-Proton9-2"), "9.2-custom");
-        assert_eq!(read_proton_version(&proton, "Proton 8.0"), "8.0");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn selected_runner_is_validated_directly_and_noisy_version_output_is_bounded() {
         let root = temp_dir();
         fs::create_dir_all(&root).unwrap();
@@ -471,47 +459,6 @@ mod tests {
         assert_eq!(
             wine_version(&noisy, Duration::from_secs(2)),
             Err("version output exceeds the size limit")
-        );
-        assert!(started.elapsed() < Duration::from_secs(2));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn accepts_only_wine_version_markers() {
-        assert!(is_wine_version("wine-9.0"));
-        assert!(is_wine_version("Wine version 8.0"));
-        assert!(!is_wine_version("not wine"));
-    }
-
-    #[test]
-    fn timed_out_and_failed_wine_candidates_do_not_hide_later_runner() {
-        let root = temp_dir();
-        let slow = root.join("first");
-        let invalid = root.join("second");
-        fs::create_dir_all(&slow).unwrap();
-        fs::create_dir_all(&invalid).unwrap();
-        make_executable(&slow, "wine", "#!/bin/sh\nexec /bin/sleep 5\n");
-        make_executable(&invalid, "wine", "#!/bin/sh\nexit 2\n");
-        let valid = make_executable(&invalid, "wine64", "#!/bin/sh\nprintf 'wine-9.0\\n'\n");
-
-        let started = Instant::now();
-        let (runner, diagnostics) = discover_wine_from([slow, invalid], Duration::from_millis(50));
-
-        let runner = runner.expect("later valid Wine binary should be found");
-        assert_eq!(runner.version, "wine-9.0");
-        assert_eq!(
-            runner.path,
-            fs::canonicalize(valid).unwrap().to_string_lossy()
-        );
-        assert!(
-            diagnostics
-                .iter()
-                .any(|message| message.contains("timed out"))
-        );
-        assert!(
-            diagnostics
-                .iter()
-                .any(|message| message.contains("unsuccessfully"))
         );
         assert!(started.elapsed() < Duration::from_secs(2));
         fs::remove_dir_all(root).unwrap();

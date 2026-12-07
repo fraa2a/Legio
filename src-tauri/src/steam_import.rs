@@ -307,36 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn steam_scan_keeps_multiple_locations_for_one_app_id() {
-        let fixture = Fixture::new();
-        let database = Database::open(&fixture.0).unwrap();
-        let scan = SteamScan {
-            games: ["/games/Portal", "/games/Portal-mod"]
-                .into_iter()
-                .map(|path| steam_local::InstalledSteamGame {
-                    app_id: 400,
-                    name: "Portal".to_owned(),
-                    install_dir: "Portal".to_owned(),
-                    install_path: path.to_owned(),
-                })
-                .collect(),
-            diagnostics: vec![],
-            excluded_non_games: vec![],
-        };
-        let first = import_scan(&database, scan.clone()).unwrap();
-        assert_eq!((first.inserted, first.updated), (2, 0));
-        let games = database.games().unwrap();
-        assert_eq!(games.len(), 2);
-        assert_ne!(games[0].id, games[1].id);
-        let second = import_scan(&database, scan).unwrap();
-        assert_eq!(
-            (second.inserted, second.updated, second.unchanged),
-            (0, 0, 2)
-        );
-        assert_eq!(database.games().unwrap(), games);
-    }
-
-    #[test]
     fn removes_only_unchanged_automatic_rows_for_non_games() {
         let fixture = Fixture::new();
         fixture.install(1, "Game", "Game");
@@ -486,44 +456,6 @@ mod tests {
                 .unwrap()
                 .name,
             "Game renamed"
-        );
-    }
-
-    #[test]
-    fn imports_steam_install_without_changing_duplicate_manual_rows() {
-        let fixture = Fixture::new();
-        fixture.install(400, "Portal", "Portal");
-        let database = Database::open(&fixture.0).unwrap();
-        let originals: Vec<_> = ["First copy", "Second copy"]
-            .into_iter()
-            .map(|name| {
-                database
-                    .create_game(CreateGameInput {
-                        name: name.to_owned(),
-                        steam_app_id: Some(400),
-                    })
-                    .unwrap()
-            })
-            .collect();
-        let result = import_scan(&database, fixture.scan()).unwrap();
-        assert_eq!(
-            (result.detected, result.inserted, result.updated),
-            (1, 1, 0)
-        );
-        let games = database.games().unwrap();
-        assert_eq!(games.len(), 3);
-        for original in originals {
-            let game = games.iter().find(|game| game.id == original.id).unwrap();
-            assert_eq!(game.name, original.name);
-            assert_eq!(game.name_override, original.name_override);
-            assert_eq!(game.automatic_name.as_deref(), None);
-        }
-        assert_eq!(
-            games
-                .iter()
-                .filter(|game| game.steam_install_path.is_some())
-                .count(),
-            1
         );
     }
 

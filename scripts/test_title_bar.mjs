@@ -5,7 +5,7 @@ import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "Element", "Node", "Text", "Comment", "Event", "KeyboardEvent", "MouseEvent", "FocusEvent", "MutationObserver", "HTMLMediaElement"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "KeyboardEvent", "MouseEvent", "FocusEvent", "MutationObserver", "HTMLMediaElement"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 // jsdom has no popover API and keeps a closed [popover] hidden, where nothing can take focus.
