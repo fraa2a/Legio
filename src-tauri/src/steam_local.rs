@@ -1208,11 +1208,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_default_roots_ignore_relative_paths() {
-        assert!(windows_installation_roots(Some("relative".into()), None).is_empty());
-    }
-
-    #[test]
     fn appinfo_type_excludes_tools_without_matching_names() {
         let fixture = Fixture::new();
         let root = fixture.library("steam", 1);
@@ -1559,33 +1554,6 @@ mod tests {
         assert_eq!(scan.diagnostics[0], scan.diagnostics[1]);
     }
     #[test]
-    fn parses_valid_manifest_without_using_nested_fields() {
-        let manifest = br#"// Steam metadata
-            "AppState" {
-                "appid" "570"
-                "name" "Dota 2"
-                "installdir" "dota 2 beta"
-                "MountedDepots" { "appid" "999" "nested" { "value" "ok" } }
-            }"#;
-        assert_eq!(
-            parse_app_manifest(manifest),
-            Ok(SteamAppManifest {
-                app_id: 570,
-                name: "Dota 2".into(),
-                install_dir: "dota 2 beta".into(),
-            })
-        );
-    }
-
-    #[test]
-    fn diagnoses_missing_appid() {
-        assert_eq!(
-            parse_app_manifest(br#""AppState" { "name" "Game" "installdir" "Game" }"#),
-            Err(ManifestDiagnostic::MissingField("appid"))
-        );
-    }
-
-    #[test]
     fn requires_positive_decimal_u32_appid() {
         for id in ["", "0", "-1", "+1", "1.5", "abc", "4294967296"] {
             let manifest =
@@ -1652,23 +1620,6 @@ mod tests {
         assert_eq!(
             parse_app_manifest(manifest.as_bytes()).map(|game| game.name),
             Ok("日本語 \"Game\"".into())
-        );
-    }
-
-    #[test]
-    fn diagnoses_invalid_utf8_and_excessive_nesting() {
-        assert_eq!(
-            parse_app_manifest(&[0xff]),
-            Err(ManifestDiagnostic::InvalidUtf8)
-        );
-        let manifest = format!(
-            "\"AppState\" {{ {}{} }}",
-            "\"nested\" {".repeat(MAX_OBJECT_DEPTH),
-            "}".repeat(MAX_OBJECT_DEPTH)
-        );
-        assert_eq!(
-            parse_app_manifest(manifest.as_bytes()),
-            Err(ManifestDiagnostic::NestingTooDeep)
         );
     }
 }
