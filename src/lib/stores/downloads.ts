@@ -27,7 +27,18 @@ import {
 import { toMessage } from "../utils/errors";
 import { createResource } from "./resource";
 
-export const downloads = createResource<DownloadJob[]>([], listDownloads, (jobs) => jobs.length === 0);
+const unfinishedWork = writable(false);
+
+/** Whether any download can still progress or install, as the backend decides it. */
+export const hasUnfinishedDownloadWork = { subscribe: unfinishedWork.subscribe };
+
+async function loadDownloads(): Promise<DownloadJob[]> {
+  const snapshot = await listDownloads();
+  unfinishedWork.set(snapshot.hasUnfinishedWork);
+  return snapshot.jobs;
+}
+
+export const downloads = createResource<DownloadJob[]>([], loadDownloads, (jobs) => jobs.length === 0);
 
 let installedRevision = "";
 downloads.subscribe(state => {

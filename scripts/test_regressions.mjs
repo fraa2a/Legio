@@ -404,7 +404,7 @@ test("download UI polling stops while hidden and catches completed work on resto
   globalThis.legioDownloadVisibility = { active, invoke: async (command) => {
     assert.equal(command, "list_downloads");
     requests++;
-    return jobs;
+    return { jobs, hasUnfinishedWork: true };
   } };
   const { load } = createModuleLoader({
     "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioDownloadVisibility.invoke(...args);"),

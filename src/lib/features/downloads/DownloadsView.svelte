@@ -1,9 +1,6 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import {
-    hasUnfinishedDownloadWork,
-    type DownloadJob,
-  } from "../../services/downloads";
+  import type { DownloadJob } from "../../services/downloads";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
@@ -18,6 +15,7 @@
     browseInstalledFolder,
     downloads,
     finishedDownloadCount,
+    hasUnfinishedDownloadWork,
     installedFolder,
     pauseJob,
     removeFinishedJobs,
@@ -53,7 +51,6 @@
       (job): job is DownloadJob => job !== null,
     ),
   );
-  const hasPendingWork = $derived(hasUnfinishedDownloadWork($downloads.data));
   const required = $derived(downloadBytes(pending));
   const networkSpeed = $derived(activeSpeed(pending));
   const queueOffset = $derived(
@@ -227,7 +224,7 @@
       </div>
 
       <div class="flex min-w-0 flex-col gap-4">
-        <QueueShutdownPanel hasPendingWork={hasPendingWork} />
+        <QueueShutdownPanel hasPendingWork={$hasUnfinishedDownloadWork} />
         <SystemInfoPanel
           folder={$installedFolder.data}
           status={$installedFolder.status}
