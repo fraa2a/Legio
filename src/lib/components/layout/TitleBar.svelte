@@ -2,6 +2,7 @@
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import { appInfo } from "../../stores/app-info";
+  import { isHyprland } from "../../services/app";
   import { games } from "../../stores/games";
   import {
     activeSection,
@@ -54,7 +55,7 @@
   let maximized = $state(false);
   let heading: HTMLElement | undefined = $state();
   let searchInput: HTMLInputElement | HTMLTextAreaElement | undefined = $state();
-  const showMaximize = $derived($appInfo.data.desktopEnvironment !== "hyprland");
+  const showMaximize = $derived(!isHyprland($appInfo.data));
   const onboarding = $derived($settings.status === "ready" && !$settings.data.onboardingCompleted);
   const path = $derived(onboarding
     ? { back: null, current: t("Configurazione iniziale", $language) }

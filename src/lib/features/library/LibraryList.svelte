@@ -7,7 +7,7 @@
   import { diskUsage, watchDiskUsage } from "../../stores/disk-usage";
   import { formatBytes, formatDate } from "../../utils/format";
   import type { LibraryEntry } from "./library-organize";
-  import { formatPlaytime, originLabel, playStatusLabel, sortLabel } from "./library-labels";
+  import { formatPlaytimeShort, originLabel, playStatusLabel, sortLabel } from "./library-labels";
 
   let {
     entries,
@@ -90,7 +90,7 @@
             </button>
           </th>
           <td class="px-4 py-1 text-legio-fg-muted">{entry.playStatus === "none" ? "" : playStatusLabel(entry.playStatus, $language)}</td>
-          <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">{formatPlaytime(entry.totalMilliseconds)}</td>
+          <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">{formatPlaytimeShort(entry.totalMilliseconds)}</td>
           <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">
             {entry.lastPlayedAt === null ? t("Mai giocato", $language) : formatDate(entry.lastPlayedAt, $language)}
           </td>

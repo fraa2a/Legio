@@ -14,7 +14,8 @@
   import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import EcosystemGameDialog from "./EcosystemGameDialog.svelte";
-  import { describeModdingError, moddableGameState } from "./modding-model";
+  import { moddableGameState } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
   import { describeToolsError } from "./mod-tools-model";
 
   let { game }: { game: Game } = $props();

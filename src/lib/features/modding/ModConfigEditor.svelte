@@ -22,7 +22,7 @@
   import Spinner from "../../components/ui/Spinner.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ModConfigEntry from "./ModConfigEntry.svelte";
-  import { describeModdingError } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
   import {
     collectEdits, configSortOptions, currentValue, fileListPageSize, filterConfigFiles, filterSections, findInvalidEntries,
     initialOpenSections, sectionChangeCount, setChange, splitConfigPath, type ConfigChanges, type ConfigSort,

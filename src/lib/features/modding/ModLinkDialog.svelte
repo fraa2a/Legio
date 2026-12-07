@@ -25,7 +25,8 @@
     linkProfileOptions,
     missingVersionNames,
   } from "./mod-link-model";
-  import { classifyModdingError, describeModdingError, installNotice, packageTitle, type ResultNotice } from "./modding-model";
+  import { classifyModdingError, installNotice, packageTitle, type ResultNotice } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
 
   const request = $derived($currentModLink);
   const target = $derived(request?.target ?? null);

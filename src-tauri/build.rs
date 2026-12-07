@@ -88,7 +88,6 @@ fn main() {
             "import_launcher_games",
             "scan_game_executables",
             "import_manual_game",
-            "identify_manual_game_steam_app_id",
             "preview_manual_game_steam_app_id",
             "set_game_executable",
             "get_network_status",

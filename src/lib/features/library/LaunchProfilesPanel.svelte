@@ -11,7 +11,7 @@
   } from "../../services/game-settings";
   import type { LaunchProfile } from "../../services/launch-profiles";
   import { appInfo } from "../../stores/app-info";
-  import { usesCompatibilityRunner } from "./library-model";
+  import { usesCompatibilityRunner } from "../../services/game-settings";
   import { addLaunchProfile, copyLaunchProfile, launchProfiles, removeLaunchProfile, saveLaunchProfile } from "../../stores/launch-profiles";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";

@@ -17,7 +17,8 @@
   import TextField from "../../components/ui/TextField.svelte";
   import InstallProgressCard from "./InstallProgressCard.svelte";
   import { canStartImport, defaultTargetProfileId, fileNameOf, importTargetProfileId, normalizeProfileCode, profileCodeError, summarizeImport, type ImportSource, type ImportTarget } from "./mod-profile-exchange-model";
-  import { catalogPercent, describeModdingError, maxProfileNameLength, profileNameError } from "./modding-model";
+  import { catalogPercent, maxProfileNameLength, profileNameError } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
 
   let { open, gameId, activeProfileId, onClose, onImported }: {
     open: boolean;

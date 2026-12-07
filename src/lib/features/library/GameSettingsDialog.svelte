@@ -33,7 +33,7 @@
   import GameModSettings from "../modding/GameModSettings.svelte";
   import { launchStateByGame } from "../../stores/launch";
   import { appInfo } from "../../stores/app-info";
-  import { usesCompatibilityRunner } from "./library-model";
+  import { usesCompatibilityRunner } from "../../services/game-settings";
 
   let { game, onClose, onRemoved }: {
     game: Game;

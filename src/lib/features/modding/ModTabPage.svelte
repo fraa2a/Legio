@@ -13,7 +13,8 @@
   import type { LoadStatus } from "../../stores/resource";
   import { toMessage } from "../../utils/errors";
   import { formatBytes, formatDate, regionalLocale } from "../../utils/format";
-  import { describeModdingError, displayPackageId, formatCount, installedState, modKey, packageTitle, splitFullName, splitPackageId } from "./modding-model";
+  import { displayPackageId, formatCount, installedState, modKey, packageTitle, splitFullName, splitPackageId } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
   import { installActionLabel, splitModTags, versionChoices, type ModTab } from "./mod-panel-model";
   import Markdown from "../../components/ui/Markdown.svelte";
   import ModIcon from "./ModIcon.svelte";

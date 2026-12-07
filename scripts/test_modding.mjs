@@ -46,6 +46,7 @@ const button = (target, label) => [...target.querySelectorAll("button")].find(it
 
 const modelLoader = createModuleLoader({ "src/lib/i18n": i18n });
 const model = await import(await modelLoader.load("src/lib/features/modding/modding-model.ts"));
+const moddingErrors = await import(await modelLoader.load("src/lib/utils/modding-errors.ts"));
 
 const moddable = (gameId, name, extra = {}) => ({
   gameId, name, steamAppId: null, ecosystemGameId: "lethal-company", displayName: "Lethal Company",
@@ -72,9 +73,9 @@ test("moddable games list supported and set up games first", () => {
 });
 
 test("catalog download failures are translated", () => {
-  assert.equal(model.describeModdingError("The mod catalog could not be downloaded: offline", "it"), "Impossibile scaricare il catalogo delle mod: offline");
+  assert.equal(moddingErrors.describeModdingError("The mod catalog could not be downloaded: offline", "it"), "Impossibile scaricare il catalogo delle mod: offline");
   assert.equal(
-    model.describeModdingError("The mod catalog of this game is not available yet. Try again in a moment", "it"),
+    moddingErrors.describeModdingError("The mod catalog of this game is not available yet. Try again in a moment", "it"),
     "Il catalogo delle mod di questo gioco non è ancora disponibile. Riprova tra poco.",
   );
 });
@@ -139,31 +140,31 @@ const installedMod = (fullName, extra = {}) => ({
 });
 
 test("error mapping and game search", () => {
-  assert.equal(model.describeModdingError("Stop the game before changing its installation", "it"), "Chiudi il gioco prima di modificarne l'installazione.");
-  assert.equal(model.describeModdingError("Something else", "it"), "Something else");
+  assert.equal(moddingErrors.describeModdingError("Stop the game before changing its installation", "it"), "Chiudi il gioco prima di modificarne l'installazione.");
+  assert.equal(moddingErrors.describeModdingError("Something else", "it"), "Something else");
   assert.equal(
-    model.describeModdingError("The active mod profile has no BepInEx loader. Install BepInExPack in the profile first.", "it"),
+    moddingErrors.describeModdingError("The active mod profile has no BepInEx loader. Install BepInExPack in the profile first.", "it"),
     "Il profilo mod attivo non ha BepInEx. Installalo dal gestore delle mod o scegli Vanilla per avviare senza mod.",
   );
   assert.equal(
-    model.describeModdingError("winhttp.dll already exists in the game folder and was not installed by Legio.", "it"),
+    moddingErrors.describeModdingError("winhttp.dll already exists in the game folder and was not installed by Legio.", "it"),
     "winhttp.dll è già nella cartella del gioco e non è stato installato da Legio. Spostalo o rimuovilo per avviare con le mod.",
   );
-  assert.equal(model.describeModdingError('A mod profile named "Main" already exists', "it"), 'Esiste già un profilo chiamato "Main". Scegli un altro nome.');
-  assert.equal(model.describeModdingError("Ebkr-R2modman is not a mod and cannot be installed", "it"), "Ebkr-R2modman non è una mod e non si può installare.");
+  assert.equal(moddingErrors.describeModdingError('A mod profile named "Main" already exists', "it"), 'Esiste già un profilo chiamato "Main". Scegli un altro nome.');
+  assert.equal(moddingErrors.describeModdingError("Ebkr-R2modman is not a mod and cannot be installed", "it"), "Ebkr-R2modman non è una mod e non si può installare.");
   assert.equal(
-    model.describeModdingError("Mods are being changed in the active mod profile. Wait for it to finish and launch again.", "it"),
+    moddingErrors.describeModdingError("Mods are being changed in the active mod profile. Wait for it to finish and launch again.", "it"),
     "Le mod del profilo attivo sono in fase di modifica. Attendi il termine e avvia di nuovo.",
   );
   assert.equal(
-    model.describeModdingError("The mod loader of this game is not in the mod catalog", "it"),
+    moddingErrors.describeModdingError("The mod loader of this game is not in the mod catalog", "it"),
     "Il loader di mod di questo gioco non è presente nel catalogo mod.",
   );
   assert.equal(
-    model.describeModdingError("These mods could not be found, so the profile was not changed: A-B-1.0.0, C-D-2.0.0 (+3)", "it"),
+    moddingErrors.describeModdingError("These mods could not be found, so the profile was not changed: A-B-1.0.0, C-D-2.0.0 (+3)", "it"),
     "Il profilo non è stato modificato perché queste mod non sono state trovate: A-B-1.0.0, C-D-2.0.0 (+3)",
   );
-  assert.equal(model.describeModdingError("The link is not a web address", "it"), "Il collegamento non è un indirizzo web.");
+  assert.equal(moddingErrors.describeModdingError("The link is not a web address", "it"), "Il collegamento non è un indirizzo web.");
   assert.deepEqual(model.classifyModdingError(new Error("Download cancelled."), "it"), { kind: "cancelled", message: "Installazione annullata." });
   assert.deepEqual(model.classifyModdingError("Disk full", "it"), { kind: "error", message: "Disk full" });
   const games = [{ id: "lethal-company", displayName: "Lethal Company" }, { id: "valheim", displayName: "Valheim" }];

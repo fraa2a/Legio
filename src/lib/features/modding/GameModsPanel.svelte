@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { describeModdingError } from "../../utils/modding-errors";
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
@@ -24,7 +25,6 @@
   import {
     activeProfile,
     classifyModdingError,
-    describeModdingError,
     installNotice,
     launchNotice,
     moddableGameState,

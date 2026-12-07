@@ -31,7 +31,6 @@ async function fixture(steamAppId, nameOverride = "My custom version") {
     "src/lib/stores/settings": dataModule(storeImport + 'export const settings=writable({data:{syncSteamGames:true}});'),
     "src/lib/stores/source": dataModule(storeImport + 'export const source=writable({data:{manifest:null,sources:[]}});'),
     "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {} };"),
-    "src/lib/stores/manual-import": dataModule('export const detectManualGameSteamAppId=async()=>{throw new Error("Unexpected auto detection");};'),
     "src/lib/services/catalog": dataModule(`export const cachedCatalogSearch=()=>null;
       export const searchCatalog=async()=>({games:[${JSON.stringify(catalogGame)}]});
       export const refreshCatalogCached=async()=>({games:[${JSON.stringify(catalogGame)}]});`),
