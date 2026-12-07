@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod compatibility_command;
+mod monitor;
 mod strategy;
 
 use std::collections::{HashMap, HashSet};
@@ -7,13 +8,11 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
 #[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use crate::compatibility_logs::{CompatibilityLog, CompatibilityLogState};
@@ -29,13 +28,6 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{game_process, steam_process};
 
-const START_TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(target_os = "linux")]
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
-#[cfg(windows)]
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-const EXIT_GRACE: Duration = Duration::from_secs(3);
-const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const LOG_READ_LIMIT: u64 = 128 * 1024;
 const LOG_LINE_LIMIT: usize = 8 * 1024;
 
@@ -83,12 +75,6 @@ struct Entry {
     prefix: Option<PathBuf>,
 }
 
-struct SessionTracking {
-    database: Arc<Database>,
-    game_id: String,
-    last_heartbeat: Instant,
-}
-
 /// What the launch worker needs to follow a launch.
 struct LaunchContext {
     strategy: LaunchStrategy,
@@ -107,32 +93,6 @@ impl LaunchContext {
             #[cfg(target_os = "linux")]
             compatibility_log: None,
         }
-    }
-}
-
-impl SessionTracking {
-    fn start(database: Arc<Database>, game_id: &str) -> Result<Self, String> {
-        database.start_game_session(game_id, crate::database::now_milliseconds()?)?;
-        Ok(Self {
-            database,
-            game_id: game_id.to_owned(),
-            last_heartbeat: Instant::now(),
-        })
-    }
-
-    fn heartbeat_if_due(&mut self) -> Result<(), String> {
-        if self.last_heartbeat.elapsed() < SESSION_HEARTBEAT_INTERVAL {
-            return Ok(());
-        }
-        self.database
-            .heartbeat_game_session(&self.game_id, crate::database::now_milliseconds()?)?;
-        self.last_heartbeat = Instant::now();
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(), String> {
-        self.database
-            .end_game_session(&self.game_id, crate::database::now_milliseconds()?)
     }
 }
 
@@ -421,372 +381,6 @@ impl GameLaunchManager {
         game_process::stop(&process_target)
     }
 
-    fn run_launch(
-        &self,
-        game_id: String,
-        mut process_target: game_process::ProcessTarget,
-        cancel: Arc<AtomicBool>,
-        context: LaunchContext,
-        launch: impl FnOnce(&AtomicBool) -> Result<Option<Child>, String>,
-    ) {
-        let LaunchContext {
-            strategy,
-            steam_log_path,
-            session_database,
-            #[cfg(target_os = "linux")]
-            compatibility_log,
-        } = context;
-        #[cfg(target_os = "linux")]
-        let mut compatibility_log = compatibility_log;
-        let mut steam_log = steam_log_path.map(SteamLaunchLog::new);
-        if cancel.load(Ordering::Acquire) {
-            self.set_state(&game_id, GameStatus::Idle, None);
-            return;
-        }
-        let mut child = match launch(&cancel) {
-            Ok(child) => child,
-            Err(error) => {
-                #[cfg(target_os = "linux")]
-                if let Some(log) = compatibility_log.as_mut() {
-                    log.record_launch_error(&error);
-                }
-                let error = (!cancel.load(Ordering::Acquire)
-                    || error != steam_process::LAUNCH_CANCELLED)
-                    .then(|| format!("Launch stage failed: {error}"));
-                self.set_state(&game_id, GameStatus::Idle, error);
-                return;
-            }
-        };
-        #[cfg(target_os = "linux")]
-        if let Some(log) = compatibility_log.as_mut() {
-            let capture = child
-                .as_mut()
-                .ok_or_else(|| "Compatibility runner did not return a process".to_owned())
-                .and_then(|child| log.capture_output(child));
-            if let Err(error) = capture {
-                let cleanup_error = terminate_child(&mut child).err();
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    Some(append_cleanup_error(
-                        format!("Diagnostics stage failed: {error}"),
-                        cleanup_error,
-                    )),
-                );
-                return;
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if matches!(process_target, game_process::ProcessTarget::Runner { .. })
-            && let Some(pid) = child.as_ref().map(Child::id)
-        {
-            if let game_process::ProcessTarget::Runner { launcher_pid, .. } = &mut process_target {
-                *launcher_pid = Some(pid);
-            }
-            if let Err(error) = self.set_process_target(&game_id, process_target.clone()) {
-                let cleanup_error = terminate_child(&mut child).err();
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    Some(append_cleanup_error(error, cleanup_error)),
-                );
-                return;
-            }
-        }
-        #[cfg(windows)]
-        if let game_process::ProcessTarget::Native { launcher_pid, .. } = &mut process_target
-            && let Some(pid) = child.as_ref().map(Child::id)
-        {
-            *launcher_pid = Some(pid);
-            if let Err(error) = game_process::matching_pids(&process_target) {
-                let cleanup_error = terminate_child(&mut child).err();
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    Some(append_cleanup_error(error, cleanup_error)),
-                );
-                return;
-            }
-            if let Err(error) = self.set_process_target(&game_id, process_target.clone()) {
-                let cleanup_error = terminate_child(&mut child).err();
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    Some(append_cleanup_error(error, cleanup_error)),
-                );
-                return;
-            }
-        }
-        let started = Instant::now();
-        // On Linux a native game is tracked like a runner game, so only Windows waits for a launcher.
-        let native_launch = cfg!(windows) && strategy == LaunchStrategy::Native;
-        let mut native_helper_exited_at = None;
-        let mut steam_progress = SteamLaunchProgress::default();
-        let mut process_monitor = game_process::ProcessMonitor::new();
-        let mut cancelled_without_process_since = None;
-        loop {
-            #[cfg(windows)]
-            // Process discovery can lag behind a live native child.
-            if native_launch
-                && !cancel.load(Ordering::Acquire)
-                && child
-                    .as_mut()
-                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
-            {
-                break;
-            }
-            match process_monitor.matching_pids(&process_target) {
-                Ok(pids) if !pids.is_empty() => {
-                    if cancel.load(Ordering::Acquire) {
-                        let error = game_process::stop(&process_target).err();
-                        let cleanup_error = terminate_child(&mut child).err();
-                        let error = error
-                            .map(|error| {
-                                append_cleanup_error(
-                                    format!("Stop stage failed: {error}"),
-                                    cleanup_error.clone(),
-                                )
-                            })
-                            .or_else(|| {
-                                cleanup_error.map(|error| format!("Stop stage failed: {error}"))
-                            });
-                        self.set_state(&game_id, GameStatus::Idle, error);
-                        return;
-                    }
-                    break;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    let cleanup_error = terminate_child(&mut child).err();
-                    self.set_state(
-                        &game_id,
-                        GameStatus::Idle,
-                        Some(append_cleanup_error(
-                            format!("Monitor stage failed: {error}"),
-                            cleanup_error,
-                        )),
-                    );
-                    return;
-                }
-            }
-            if let (Some(steam_log), LaunchStrategy::Steam { app_id }) = (&mut steam_log, strategy)
-            {
-                while let Some(event) = steam_log.launch_event(app_id) {
-                    if let Some(error) = steam_progress.observe(event) {
-                        let error = (!cancel.load(Ordering::Acquire))
-                            .then(|| format!("Launch stage failed: {error}"));
-                        let cleanup_error = terminate_child(&mut child).err();
-                        self.set_state(
-                            &game_id,
-                            GameStatus::Idle,
-                            error.map(|error| append_cleanup_error(error, cleanup_error)),
-                        );
-                        return;
-                    }
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(log) = compatibility_log.as_ref() {
-                log.cap_runner_log();
-            }
-            if let Some(runner_child) = child.as_mut() {
-                match runner_child.try_wait() {
-                    Ok(Some(status)) => {
-                        #[cfg(target_os = "linux")]
-                        self.record_runner_exit(
-                            &game_id,
-                            status.code(),
-                            compatibility_log.as_mut(),
-                        );
-                        #[cfg(windows)]
-                        if let Some(code) = status.code() {
-                            self.set_runner_exit_code(&game_id, code);
-                        }
-                        child.take();
-                        if !status.success() && !cancel.load(Ordering::Acquire) {
-                            let kind = if native_launch {
-                                "native launcher"
-                            } else {
-                                "runner"
-                            };
-                            self.set_state(
-                                &game_id,
-                                GameStatus::Idle,
-                                Some(format!("Launch stage failed: {kind} exited before the game started ({status})")),
-                            );
-                            return;
-                        }
-                        if native_launch {
-                            native_helper_exited_at = Some(Instant::now());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let cleanup_error = terminate_child(&mut child).err();
-                        self.set_state(
-                            &game_id,
-                            GameStatus::Idle,
-                            Some(append_cleanup_error(
-                                format!("Monitor stage failed: could not wait for runner: {error}"),
-                                cleanup_error,
-                            )),
-                        );
-                        return;
-                    }
-                }
-            }
-            if cancel.load(Ordering::Acquire) && !matches!(strategy, LaunchStrategy::Steam { .. }) {
-                let cleanup_error = terminate_child(&mut child).err();
-                let error = game_process::stop(&process_target).err();
-                let error = error
-                    .map(|error| {
-                        append_cleanup_error(
-                            format!("Cancel stage failed: {error}"),
-                            cleanup_error.clone(),
-                        )
-                    })
-                    .or_else(|| cleanup_error.map(|error| format!("Cancel stage failed: {error}")));
-                self.set_state(&game_id, GameStatus::Idle, error);
-                return;
-            }
-            if native_helper_exited_at.is_some_and(|exited: Instant| exited.elapsed() >= EXIT_GRACE)
-            {
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    Some("Launch stage failed: native launcher exited without starting a detectable game process".to_owned()),
-                );
-                return;
-            }
-            if cancel.load(Ordering::Acquire)
-                && steam_progress.completed
-                && steam_progress.active_processes == 0
-            {
-                let since = cancelled_without_process_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= EXIT_GRACE {
-                    self.set_state(&game_id, GameStatus::Idle, None);
-                    return;
-                }
-            } else {
-                cancelled_without_process_since = None;
-            }
-            if started.elapsed() >= START_TIMEOUT {
-                let error = match strategy {
-                    LaunchStrategy::Steam { .. } if cancel.load(Ordering::Acquire) => {
-                        (steam_progress.active_processes > 0).then_some(
-                            "Monitor stage failed: Steam did not confirm that the game launch stopped within two minutes"
-                                .to_owned(),
-                        )
-                    }
-                    LaunchStrategy::Steam { .. } => Some(
-                        "Monitor stage failed: Steam did not start a detectable game process within two minutes"
-                            .to_owned(),
-                    ),
-                    _ => Some("Monitor stage failed: compatibility runner did not start a detectable game process within two minutes".to_owned()),
-                };
-                let cleanup_error = terminate_child(&mut child).err();
-                self.set_state(
-                    &game_id,
-                    GameStatus::Idle,
-                    error.map(|error| append_cleanup_error(error, cleanup_error)),
-                );
-                return;
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-        let mut session_error = None;
-        let mut session = session_database.and_then(|database| {
-            match SessionTracking::start(database, &game_id) {
-                Ok(session) => Some(session),
-                Err(error) => {
-                    session_error = Some(format!("Session tracking failed: {error}"));
-                    None
-                }
-            }
-        });
-        if !self.set_running(&game_id, session_error) {
-            let cleanup = terminate_child(&mut child).err();
-            let stop_error = game_process::stop(&process_target).err();
-            let session_error = finish_session(&mut session);
-            self.set_state(
-                &game_id,
-                GameStatus::Idle,
-                stop_error.or(cleanup).or(session_error),
-            );
-            return;
-        }
-        let mut missing_since = None;
-        loop {
-            let heartbeat_error = session
-                .as_mut()
-                .and_then(|session| session.heartbeat_if_due().err());
-            if let Some(error) = heartbeat_error {
-                let end_error = finish_session(&mut session);
-                self.set_state(
-                    &game_id,
-                    GameStatus::Running,
-                    Some(append_cleanup_error(
-                        format!("Session tracking failed: {error}"),
-                        end_error,
-                    )),
-                );
-            }
-            match process_monitor.matching_pids(&process_target) {
-                Ok(pids) if pids.is_empty() => {
-                    let since = missing_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= EXIT_GRACE {
-                        let cleanup_error = terminate_child(&mut child).err();
-                        let error =
-                            cleanup_error.map(|error| format!("Stop stage failed: {error}"));
-                        let error = combine_errors(error, finish_session(&mut session));
-                        self.set_state(&game_id, GameStatus::Idle, error);
-                        return;
-                    }
-                }
-                Ok(_) => missing_since = None,
-                Err(error) => {
-                    let cleanup_error = terminate_child(&mut child).err();
-                    let error = append_cleanup_error(
-                        format!("Monitor stage failed: {error}"),
-                        cleanup_error,
-                    );
-                    let error = append_cleanup_error(error, finish_session(&mut session));
-                    self.set_state(&game_id, GameStatus::Idle, Some(error));
-                    return;
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(runner_child) = child.as_mut() {
-                match runner_child.try_wait() {
-                    Ok(Some(status)) => {
-                        self.record_runner_exit(
-                            &game_id,
-                            status.code(),
-                            compatibility_log.as_mut(),
-                        );
-                        child.take();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        child.take();
-                        self.set_state(
-                            &game_id,
-                            GameStatus::Running,
-                            Some(format!(
-                                "Monitor stage failed: could not wait for compatibility runner: {error}"
-                            )),
-                        );
-                    }
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(log) = compatibility_log.as_ref() {
-                log.cap_runner_log();
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-
     fn reserve_launch(
         &self,
         game_id: &str,
@@ -927,21 +521,6 @@ impl GameLaunchManager {
             && entry.compatibility_options.is_some()
         {
             entry.runner_exit_code = Some(code);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn record_runner_exit(
-        &self,
-        game_id: &str,
-        code: Option<i32>,
-        log: Option<&mut CompatibilityLog>,
-    ) {
-        if let Some(code) = code {
-            self.set_runner_exit_code(game_id, code);
-            if let Some(log) = log {
-                log.record_exit_code(code);
-            }
         }
     }
 
@@ -1271,73 +850,6 @@ fn format_dll_overrides(overrides: &std::collections::BTreeMap<String, String>) 
         .join(";")
 }
 
-fn terminate_child(child: &mut Option<Child>) -> Result<(), String> {
-    let Some(process) = child.as_mut() else {
-        return Ok(());
-    };
-    match process.try_wait() {
-        Ok(Some(_)) => {
-            child.take();
-            return Ok(());
-        }
-        Ok(None) => {}
-        Err(error) => {
-            let kill_error = process.kill().err();
-            let wait_error = process.wait().err();
-            if wait_error.is_none() {
-                child.take();
-            }
-            return Err(format!(
-                "Could not inspect runner process: {error}{}{}",
-                kill_error
-                    .map(|error| format!("; could not stop runner process: {error}"))
-                    .unwrap_or_default(),
-                wait_error
-                    .map(|error| format!("; could not wait for runner process: {error}"))
-                    .unwrap_or_default()
-            ));
-        }
-    }
-    let kill_error = process.kill().err();
-    let wait_error = process.wait().err();
-    if wait_error.is_none() {
-        child.take();
-    }
-    match (kill_error, wait_error) {
-        (None, None) => Ok(()),
-        (kill_error, wait_error) => Err(format!(
-            "{}{}",
-            kill_error
-                .map(|error| format!("Could not stop runner process: {error}"))
-                .unwrap_or_default(),
-            wait_error
-                .map(|error| format!("; could not wait for runner process: {error}"))
-                .unwrap_or_default()
-        )),
-    }
-}
-
-fn append_cleanup_error(error: String, cleanup_error: Option<String>) -> String {
-    match cleanup_error {
-        Some(cleanup_error) => format!("{error}; {cleanup_error}"),
-        None => error,
-    }
-}
-
-fn combine_errors(primary: Option<String>, secondary: Option<String>) -> Option<String> {
-    match primary {
-        Some(error) => Some(append_cleanup_error(error, secondary)),
-        None => secondary,
-    }
-}
-
-fn finish_session(session: &mut Option<SessionTracking>) -> Option<String> {
-    session
-        .take()
-        .and_then(|session| session.finish().err())
-        .map(|error| format!("Session tracking failed: {error}"))
-}
-
 struct SteamLaunchLog {
     path: PathBuf,
     offset: u64,
@@ -1521,6 +1033,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     use crate::runner_discovery;
     use std::io::Write;
+    #[cfg(target_os = "linux")]
+    use std::process::Child;
+    use std::time::{Duration, Instant};
     use tauri::Manager;
 
     #[test]
@@ -2686,7 +2201,7 @@ mod tests {
                         launch_timeout.as_secs()
                     );
                 }
-                GameStatus::Launching => thread::sleep(POLL_INTERVAL),
+                GameStatus::Launching => thread::sleep(monitor::POLL_INTERVAL),
             }
         }
         assert!(
