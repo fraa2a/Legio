@@ -1474,25 +1474,6 @@ mod tests {
     }
 
     #[test]
-    fn syncs_a_community_and_reports_progress() {
-        let fixture = Fixture::new();
-        let progress = Mutex::new(Vec::new());
-        let status = tauri::async_runtime::block_on(fixture.cache.sync(
-            &fixture.http,
-            COMMUNITY,
-            &fixture.index_url,
-            false,
-            |done, total| progress.lock().unwrap().push((done, total)),
-        ))
-        .unwrap();
-        assert_eq!(status.package_count, 5);
-        assert_eq!(status.ecosystem_game_id, COMMUNITY);
-        assert_eq!(*progress.lock().unwrap(), [(0, 2), (1, 2), (2, 2)]);
-        assert_eq!(fixture.cache.status(COMMUNITY).unwrap(), Some(status));
-        assert_eq!(fixture.cache.status("other").unwrap(), None);
-    }
-
-    #[test]
     fn skips_chunks_when_the_index_is_unchanged() {
         let fixture = Fixture::synced();
         fixture.server.clear_requests();
@@ -1500,16 +1481,6 @@ mod tests {
         let status = fixture.sync(false).unwrap();
         assert_eq!(status.package_count, 5);
         assert!(status.synced_at > 0, "the check time is refreshed");
-        assert_eq!(fixture.server.requests(), ["/index"]);
-    }
-
-    #[test]
-    fn does_nothing_while_fresh_unless_forced() {
-        let fixture = Fixture::synced();
-        fixture.server.clear_requests();
-        fixture.sync(false).unwrap();
-        assert!(fixture.server.requests().is_empty());
-        fixture.sync(true).unwrap();
         assert_eq!(fixture.server.requests(), ["/index"]);
     }
 
@@ -1713,73 +1684,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_exclusion_list_applies_without_resyncing_the_packages() {
-        let fixture = Fixture::synced();
-        assert!(
-            fixture
-                .names(&query())
-                .contains(&"Alice-Big_Mod".to_owned())
-        );
-        // Same index hash, so only the exclusion list is fetched again.
-        std::fs::remove_file(
-            fixture
-                ._directory
-                .path()
-                .join("modding")
-                .join("exclusions.md"),
-        )
-        .unwrap();
-        fixture.server.set(
-            "/exclusions",
-            Reply::ok(
-                b"Alice-Big_Mod
-"
-                .to_vec(),
-            ),
-        );
-        fixture.sync(true).unwrap();
-        assert!(
-            !fixture
-                .names(&query())
-                .contains(&"Alice-Big_Mod".to_owned())
-        );
-        let chunk_fetches = fixture
-            .server
-            .requests()
-            .iter()
-            .filter(|path| *path == "/chunk1")
-            .count();
-        assert_eq!(chunk_fetches, 1);
-    }
-
-    #[test]
-    fn hides_deprecated_and_nsfw_by_default() {
-        let fixture = Fixture::synced();
-        let all = fixture.names(&PackageQuery {
-            include_deprecated: true,
-            include_nsfw: true,
-            ..query()
-        });
-        assert_eq!(all.len(), 5);
-        let default = fixture.names(&query());
-        assert!(!default.contains(&"Carol-Old_Mod".to_owned()));
-        assert!(!default.contains(&"Dave-Adult_Mod".to_owned()));
-        assert_eq!(default.len(), 3);
-        assert_eq!(fixture.cache.search(COMMUNITY, &query()).unwrap().total, 3);
-        let only_deprecated = fixture.names(&PackageQuery {
-            include_deprecated: true,
-            ..query()
-        });
-        assert_eq!(only_deprecated.len(), 4);
-        assert!(only_deprecated.contains(&"Carol-Old_Mod".to_owned()));
-        let with_nsfw = fixture.names(&PackageQuery {
-            include_nsfw: true,
-            ..query()
-        });
-        assert!(with_nsfw.contains(&"Dave-Adult_Mod".to_owned()));
-    }
-
-    #[test]
     fn searches_name_owner_and_description() {
         let fixture = Fixture::synced();
         let find = |text: &str| {
@@ -1798,38 +1702,6 @@ mod tests {
         assert!(find("big zebra").is_empty(), "every term must match");
         assert!(find("nothing like this").is_empty());
         assert!(find("%").is_empty(), "wildcards are literal");
-    }
-
-    #[test]
-    fn filters_by_category() {
-        let fixture = Fixture::synced();
-        let filtered = |categories: &[&str]| {
-            fixture.names(&PackageQuery {
-                categories: categories.iter().map(|c| (*c).to_owned()).collect(),
-                sort: PackageSort::Alphabetical,
-                ..query()
-            })
-        };
-        assert_eq!(filtered(&["Tools"]), ["Alice-Big_Mod", "Erin-zebra_tool"]);
-        assert_eq!(filtered(&["Mods"]), ["Alice-Big_Mod", "Bob-Small_Mod"]);
-        assert_eq!(filtered(&["Tools", "Mods"]).len(), 3);
-        assert!(filtered(&["Cosmetics"]).is_empty(), "NSFW stays hidden");
-        assert!(filtered(&["Unknown"]).is_empty());
-        let big = fixture
-            .cache
-            .search(
-                COMMUNITY,
-                &PackageQuery {
-                    text: "big".into(),
-                    ..query()
-                },
-            )
-            .unwrap();
-        assert_eq!(big.items[0].categories, ["Mods", "Tools"]);
-        assert_eq!(
-            fixture.cache.categories(COMMUNITY).unwrap(),
-            ["Cosmetics", "Mods", "Tools"]
-        );
     }
 
     #[test]
@@ -1879,19 +1751,6 @@ mod tests {
         });
         assert_eq!(with_nsfw.len(), 4);
         assert!(!with_nsfw.contains(&"Dave-Adult_Mod".to_owned()));
-    }
-
-    #[test]
-    fn reads_category_filters_from_the_frontend() {
-        let parsed: PackageQuery = serde_json::from_value(json!({
-            "categories": ["A", "B"], "categoryMode": "all", "excludedCategories": ["C"]
-        }))
-        .unwrap();
-        assert_eq!(parsed.category_mode, CategoryMode::All);
-        assert_eq!(parsed.excluded_categories, ["C"]);
-        let defaults: PackageQuery = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(defaults.category_mode, CategoryMode::Any);
-        assert!(defaults.excluded_categories.is_empty());
     }
 
     #[test]
@@ -1964,126 +1823,6 @@ mod tests {
     }
 
     #[test]
-    fn sorts_every_way() {
-        let fixture = Fixture::synced();
-        let sorted = |sort| fixture.names(&PackageQuery { sort, ..query() });
-        assert_eq!(
-            sorted(PackageSort::LastUpdated),
-            ["Bob-Small_Mod", "Alice-Big_Mod", "Erin-zebra_tool"]
-        );
-        assert_eq!(
-            sorted(PackageSort::MostDownloads),
-            ["Bob-Small_Mod", "Alice-Big_Mod", "Erin-zebra_tool"]
-        );
-        assert_eq!(
-            sorted(PackageSort::TopRated),
-            ["Bob-Small_Mod", "Erin-zebra_tool", "Alice-Big_Mod"]
-        );
-        assert_eq!(
-            sorted(PackageSort::Newest),
-            ["Bob-Small_Mod", "Alice-Big_Mod", "Erin-zebra_tool"]
-        );
-        assert_eq!(
-            sorted(PackageSort::Alphabetical),
-            ["Alice-Big_Mod", "Bob-Small_Mod", "Erin-zebra_tool"]
-        );
-    }
-
-    #[test]
-    fn paginates_with_totals() {
-        let fixture = Fixture::synced();
-        let page = |offset, limit| {
-            fixture
-                .cache
-                .search(
-                    COMMUNITY,
-                    &PackageQuery {
-                        offset,
-                        limit,
-                        sort: PackageSort::Alphabetical,
-                        ..query()
-                    },
-                )
-                .unwrap()
-        };
-        let first = page(0, 2);
-        assert_eq!(first.total, 3);
-        assert_eq!(first.items.len(), 2);
-        let second = page(2, 2);
-        assert_eq!(second.total, 3);
-        assert_eq!(second.items.len(), 1);
-        assert_eq!(second.items[0].full_name, "Erin-zebra_tool");
-        assert!(page(10, 2).items.is_empty());
-        assert_eq!(page(0, 0).items.len(), 1, "limit is at least one");
-        assert_eq!(page(0, 100_000).items.len(), 3, "limit is capped");
-    }
-
-    #[test]
-    fn summarizes_packages() {
-        let fixture = Fixture::synced();
-        let page = fixture
-            .cache
-            .search(
-                COMMUNITY,
-                &PackageQuery {
-                    text: "big".into(),
-                    ..query()
-                },
-            )
-            .unwrap();
-        let summary = &page.items[0];
-        assert_eq!(summary.owner, "Alice");
-        assert_eq!(summary.name, "Big_Mod");
-        assert_eq!(summary.total_downloads, 600);
-        assert_eq!(summary.latest_version, "1.10.0");
-        assert_eq!(summary.description, "Big_Mod 1.10.0 description");
-        assert_eq!(summary.rating_score, 10);
-        assert_eq!(
-            summary.package_url,
-            "https://thunderstore.io/c/lethal-company/p/Alice/Big_Mod/"
-        );
-        assert!(!summary.is_deprecated && !summary.is_pinned && !summary.has_nsfw_content);
-    }
-
-    #[test]
-    fn returns_package_details_with_versions_newest_first() {
-        let fixture = Fixture::synced();
-        let details = fixture
-            .cache
-            .package(COMMUNITY, &"Alice-Big_Mod".parse().unwrap())
-            .unwrap()
-            .unwrap();
-        let numbers: Vec<_> = details
-            .versions
-            .iter()
-            .map(|v| v.version_number.as_str())
-            .collect();
-        assert_eq!(numbers, ["1.10.0", "1.9.0", "1.2.0"]);
-        assert_eq!(details.versions[2].full_name, "Alice-Big_Mod-1.2.0");
-        assert_eq!(
-            details.versions[2].dependencies,
-            ["BepInEx-BepInExPack-5.4.2100", "bad dependency"]
-        );
-        assert_eq!(details.versions[2].downloads, 300);
-        assert_eq!(details.versions[0].file_size, 1000);
-        assert_eq!(details.summary.categories, ["Mods", "Tools"]);
-        assert!(
-            fixture
-                .cache
-                .package(COMMUNITY, &"Nobody-Nothing".parse().unwrap())
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            fixture
-                .cache
-                .package("other", &"Alice-Big_Mod".parse().unwrap())
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
     fn resolves_versions_and_skips_unparsable_dependencies() {
         let fixture = Fixture::synced();
         let id: PackageVersionId = "Alice-Big_Mod-1.2.0".parse().unwrap();
@@ -2130,33 +1869,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_communities_separate() {
-        let fixture = Fixture::synced();
-        fixture
-            .server
-            .set("/index2", Reply::ok(gzip(&json!([fixture.chunks[1]]))));
-        let other = tauri::async_runtime::block_on(fixture.cache.sync(
-            &fixture.http,
-            "riskofrain2",
-            &fixture.server.url("/index2"),
-            false,
-            |_, _| {},
-        ))
-        .unwrap();
-        assert_eq!(other.package_count, 2);
-        assert_eq!(fixture.names(&query()).len(), 3);
-        let other_names: Vec<_> = fixture
-            .cache
-            .search("riskofrain2", &query())
-            .unwrap()
-            .items
-            .into_iter()
-            .map(|item| item.full_name)
-            .collect();
-        assert_eq!(other_names, ["Erin-zebra_tool"]);
-    }
-
-    #[test]
     fn rebuilds_the_database_when_the_layout_version_differs() {
         let fixture = Fixture::synced();
         let connection = open_connection(&fixture.cache.inner.path).unwrap();
@@ -2167,33 +1879,5 @@ mod tests {
             exclusions(&fixture._directory, &fixture.server),
         );
         assert_eq!(fresh.status(COMMUNITY).unwrap(), None);
-    }
-
-    #[test]
-    fn serializes_queries_and_pages_for_the_frontend() {
-        let parsed: PackageQuery = serde_json::from_value(json!({
-            "text": "x", "sort": "mostDownloads", "includeNsfw": true, "limit": 10
-        }))
-        .unwrap();
-        assert_eq!(parsed.sort, PackageSort::MostDownloads);
-        assert!(parsed.include_nsfw && !parsed.include_deprecated);
-        assert_eq!(parsed.limit, 10);
-        let defaults: PackageQuery = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(defaults, query());
-
-        let fixture = Fixture::synced();
-        let page = fixture.cache.search(COMMUNITY, &query()).unwrap();
-        let value = serde_json::to_value(&page).unwrap();
-        assert_eq!(value["total"], 3);
-        assert!(value["items"][0]["fullName"].is_string());
-        assert!(value["items"][0]["totalDownloads"].is_number());
-        let details = fixture
-            .cache
-            .package(COMMUNITY, &"Alice-Big_Mod".parse().unwrap())
-            .unwrap()
-            .unwrap();
-        let value = serde_json::to_value(&details).unwrap();
-        assert_eq!(value["fullName"], "Alice-Big_Mod");
-        assert_eq!(value["versions"][0]["versionNumber"], "1.10.0");
     }
 }

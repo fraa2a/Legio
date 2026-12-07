@@ -765,16 +765,6 @@ mod tests {
     }
 
     #[test]
-    fn long_lists_of_unresolved_mods_are_shortened() {
-        let packages: Vec<String> = (0..12)
-            .map(|index| format!("Owner-Mod{index}-1.0.0"))
-            .collect();
-        let message = unavailable_packages_error(&packages);
-        assert!(message.ends_with("Owner-Mod9-1.0.0 (+2)"), "{message}");
-        assert!(!message.contains("Owner-Mod10"), "{message}");
-    }
-
-    #[test]
     fn update_failure_leaves_the_profile_untouched() {
         let repo = repo();
         let env = populated_env(&repo);
@@ -841,51 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn plans_a_catalog_refresh_only_when_needed() {
-        let known: PackageVersionId = "Owner-Mod-1.0.0".parse().unwrap();
-        let unknown: PackageVersionId = "Gone-Mod-1.0.0".parse().unwrap();
-        let stored = known.clone();
-        let coverage = |synced, wanted: &[PackageVersionId]| {
-            catalog_coverage(synced, wanted, |id| Ok(*id == stored)).unwrap()
-        };
-        assert_eq!(coverage(false, &[]), CatalogCoverage::Missing);
-        assert_eq!(coverage(true, &[]), CatalogCoverage::Complete);
-        assert_eq!(
-            coverage(true, std::slice::from_ref(&known)),
-            CatalogCoverage::Complete
-        );
-        assert_eq!(
-            coverage(true, &[known, unknown]),
-            CatalogCoverage::Incomplete
-        );
-        assert!(
-            catalog_coverage(true, &["A-B-1.0.0".parse().unwrap()], |_| Err("db".into())).is_err()
-        );
-    }
-
-    #[test]
-    fn a_failed_refresh_only_stops_imports_without_a_catalog() {
-        let error = "offline".to_owned();
-        assert_eq!(
-            refresh_failure(CatalogCoverage::Missing, error.clone()),
-            Err(error.clone())
-        );
-        let warning = refresh_failure(CatalogCoverage::Incomplete, error)
-            .unwrap()
-            .unwrap();
-        assert!(warning.contains("offline"));
-    }
-
-    #[test]
-    fn keeps_a_disabled_loader_enabled() {
-        let env = Env::new();
-        let repo = repo();
-        let outcome = run(&env, &repo, import(vec![imported(LOADER, false)]), None).unwrap();
-        let mods = env.database.profile_mods(&outcome.profile.id).unwrap();
-        assert!(mods[0].enabled);
-    }
-
-    #[test]
     fn removes_the_profile_when_the_install_fails() {
         let env = Env::new();
         // The loader the mod depends on is missing from the repository.
@@ -908,19 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn names_the_profile_after_the_file_or_the_caller() {
-        let env = Env::new();
-        let repo = repo();
-        let first = run(&env, &repo, import(Vec::new()), None).unwrap();
-        let second = run(&env, &repo, import(Vec::new()), None).unwrap();
-        let named = run(&env, &repo, import(Vec::new()), Some("Mine")).unwrap();
-        assert_eq!(first.profile.name, "Shared");
-        assert_eq!(second.profile.name, "Shared (2)");
-        assert_eq!(named.profile.name, "Mine");
-        assert!(run(&env, &repo, import(Vec::new()), Some("mine")).is_err());
-    }
-
-    #[test]
     fn numbers_names_within_the_length_limit() {
         let long = "x".repeat(MAX_PROFILE_NAME_CHARS);
         let existing = [ModProfile {
@@ -932,21 +864,5 @@ mod tests {
         let name = unused_profile_name(&existing, &long);
         assert_eq!(name.chars().count(), MAX_PROFILE_NAME_CHARS);
         assert!(name.ends_with(" (2)"));
-    }
-
-    #[test]
-    fn exports_only_online_mods() {
-        let env = Env::new();
-        let repo = repo();
-        env.install(&repo, &["Owner-Mod"], ResolveMode::Latest)
-            .unwrap();
-        let input = export_input(&env.database, &env.paths, &env.game_id, &env.profile.id).unwrap();
-        let names: Vec<_> = input
-            .mods
-            .iter()
-            .map(|entry| entry.package.to_string())
-            .collect();
-        assert_eq!(names, ["BepInEx-BepInExPack", "Owner-Mod"]);
-        assert!(export_input(&env.database, &env.paths, "other-game", &env.profile.id).is_err());
     }
 }

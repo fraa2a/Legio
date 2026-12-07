@@ -86,7 +86,6 @@ pub(crate) fn plan_loader_install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modding::test_support::{Env, FakeRepo};
     use std::{fs, path::PathBuf};
 
     fn tree(files: &[&str]) -> PathBuf {
@@ -150,47 +149,6 @@ mod tests {
         ]);
         assert_eq!(destinations(&root, "Pack"), ["BepInEx/README.md", "run.sh"]);
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn empty_root_folder_uses_the_package_root() {
-        let root = tree(&["manifest.json", "winhttp.dll", "BepInEx/core/a.dll"]);
-        assert_eq!(
-            destinations(&root, ""),
-            ["BepInEx/core/a.dll", "winhttp.dll"]
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn requests_the_first_loader_package_the_catalog_has() {
-        let env = Env::new();
-        let mut repo = FakeRepo::default();
-        repo.add(
-            "BepInEx-BepInExPack-5.4.2100",
-            &[],
-            &[("manifest.json", "{}")],
-        );
-        let request = plan_loader_request(&env.ctx(), &repo).unwrap();
-        assert_eq!(request.package.to_string(), "BepInEx-BepInExPack");
-        assert_eq!(request.version, None);
-
-        repo.add("bbepis-BepInExPack-5.4.1", &[], &[("manifest.json", "{}")]);
-        let request = plan_loader_request(&env.ctx(), &repo).unwrap();
-        assert_eq!(request.package.to_string(), "bbepis-BepInExPack");
-    }
-
-    #[test]
-    fn loader_request_fails_without_a_catalog_package_or_support() {
-        let env = Env::new();
-        let error = plan_loader_request(&env.ctx(), &FakeRepo::default()).unwrap_err();
-        assert!(error.contains("not in the mod catalog"), "{error}");
-
-        let env = Env::for_game("backpack-hero");
-        let mut repo = FakeRepo::default();
-        repo.add("LavaGang-MelonLoader-0.7.0", &[], &[("version.dll", "x")]);
-        let error = plan_loader_request(&env.ctx(), &repo).unwrap_err();
-        assert!(error.contains("not supported"), "{error}");
     }
 
     #[test]

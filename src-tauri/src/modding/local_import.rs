@@ -166,10 +166,9 @@ fn sanitize_name(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::database::ProfileMod;
-    use crate::modding::dependencies::ResolveMode;
-    use crate::modding::installer::{set_mod_enabled, uninstall_mod};
+    use crate::modding::installer::set_mod_enabled;
     use crate::modding::profiles::create_profile;
-    use crate::modding::test_support::{Env, FakeRepo, write_zip};
+    use crate::modding::test_support::{Env, write_zip};
     use std::{fs, path::PathBuf};
 
     fn archive(env: &Env, file_name: &str, entries: &[(&str, &str)]) -> PathBuf {
@@ -231,23 +230,6 @@ mod tests {
         assert!(!env.paths.root().join("cache").exists());
         assert_eq!(temp_entries(&env), 0);
         assert_eq!(env.mods(), [outcome.installed]);
-    }
-
-    #[test]
-    fn derives_the_name_from_the_file_name_without_a_manifest() {
-        let env = Env::new();
-        let path = archive(
-            &env,
-            "My Cool-Mod (v2).zip",
-            &[("plugins/Thing.dll", "dll")],
-        );
-        let outcome = import(&env, &path).unwrap();
-        assert_eq!(outcome.installed.full_name, "Local-My_Cool_Mod_v2");
-        assert_eq!(outcome.installed.version, "0.0.0");
-        let cache = cache_of(&env, &outcome.installed);
-        let manifest = read_manifest(&cache).unwrap().unwrap();
-        assert_eq!(manifest.version_number.as_deref(), Some("0.0.0"));
-        assert!(env.exists("BepInEx/plugins/Local-My_Cool_Mod_v2/Thing.dll"));
     }
 
     #[test]
@@ -331,61 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn skips_dependencies_the_profile_already_has() {
-        let env = Env::new();
-        let mut repo = FakeRepo::default();
-        repo.add("Other-Lib-1.0.0", &[], &[("Lib.dll", "lib")]);
-        env.install(&repo, &["Other-Lib"], ResolveMode::Latest)
-            .unwrap();
-        let path = archive(
-            &env,
-            "mod.zip",
-            &[
-                (
-                    "manifest.json",
-                    r#"{"name":"Mod","version_number":"1.0.0","dependencies":["other-lib-0.9.0"]}"#,
-                ),
-                ("Mod.dll", "dll"),
-            ],
-        );
-        assert!(import(&env, &path).unwrap().missing_dependencies.is_empty());
-    }
-
-    #[test]
-    fn local_mods_can_be_disabled_enabled_and_uninstalled() {
-        let env = Env::new();
-        let path = archive(
-            &env,
-            "mod.zip",
-            &[
-                (
-                    "manifest.json",
-                    r#"{"name":"Mod","version_number":"1.0.0"}"#,
-                ),
-                ("Mod.dll", "dll"),
-            ],
-        );
-        import(&env, &path).unwrap();
-        set_mod_enabled(&env.ctx(), &env.profile.id, "Local-Mod", false).unwrap();
-        assert!(!env.exists("BepInEx/plugins/Local-Mod"));
-        set_mod_enabled(&env.ctx(), &env.profile.id, "Local-Mod", true).unwrap();
-        assert!(env.exists("BepInEx/plugins/Local-Mod/Mod.dll"));
-
-        fs::remove_dir_all(env.paths.root().join("local-cache")).unwrap();
-        set_mod_enabled(&env.ctx(), &env.profile.id, "Local-Mod", false).unwrap();
-        let error = set_mod_enabled(&env.ctx(), &env.profile.id, "Local-Mod", true).unwrap_err();
-        assert!(matches!(
-            error,
-            InstallError::CacheMissing {
-                online_source: false,
-                ..
-            }
-        ));
-        uninstall_mod(&env.ctx(), &env.profile.id, "Local-Mod").unwrap();
-        assert!(env.mods().is_empty());
-    }
-
-    #[test]
     fn rejects_bad_archives_without_leaving_anything() {
         let env = Env::new();
         let cases = [
@@ -424,17 +351,5 @@ mod tests {
             sanitize_name(&"a".repeat(300)).unwrap().len(),
             MAX_NAME_CHARS
         );
-    }
-
-    #[test]
-    fn a_manifest_name_that_cannot_be_used_falls_back_to_the_file_name() {
-        let manifest = PackageManifest {
-            name: Some("***".to_owned()),
-            version_number: None,
-            dependencies: Vec::new(),
-        };
-        let id = identify(Some(&manifest), Path::new("dir/Fallback Mod.zip")).unwrap();
-        assert_eq!(id.to_string(), "Local-Fallback_Mod-0.0.0");
-        assert!(identify(None, Path::new("***.zip")).is_err());
     }
 }

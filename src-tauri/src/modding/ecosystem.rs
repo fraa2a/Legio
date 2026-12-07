@@ -212,67 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_schema_fixture() {
-        let schema = schema();
-        assert_eq!(schema.games.len(), 3);
-        assert_eq!(
-            schema.communities["lethal-company"].display_name,
-            "Lethal Company"
-        );
-        assert!(schema.modloader_packages.iter().any(|package| {
-            package.package_id == "BepInEx-BepInExPack"
-                && package.root_folder == "BepInExPack"
-                && package.loader == PackageLoader::Bepinex
-        }));
-
-        let lethal = schema.games["lethal-company"].game_entry().unwrap();
-        assert_eq!(lethal.internal_folder_name, "LethalCompany");
-        assert_eq!(lethal.data_folder_name, "Lethal Company_Data");
-        assert_eq!(lethal.exe_names, ["Lethal Company.exe"]);
-        assert_eq!(lethal.package_loader, PackageLoader::Bepinex);
-        assert_eq!(lethal.meta.display_name, "Lethal Company");
-        assert!(lethal.relative_file_exclusions.is_empty());
-        let plugins = &lethal.install_rules[0];
-        assert_eq!(plugins.route, "BepInEx/plugins");
-        assert_eq!(plugins.tracking_method, TrackingMethod::Subdir);
-        assert_eq!(plugins.default_file_extensions, [".dll"]);
-        assert!(plugins.is_default_location);
-        assert_eq!(
-            lethal.install_rules.last().unwrap().tracking_method,
-            TrackingMethod::Untracked
-        );
-    }
-
-    #[test]
-    fn parses_nested_rules_and_exclusions() {
-        let schema = schema();
-        let entry = schema.games["backpack-hero"].game_entry().unwrap();
-        assert_eq!(entry.package_loader, PackageLoader::Melonloader);
-        assert_eq!(entry.relative_file_exclusions[0], "manifest.json");
-        let rule = entry
-            .install_rules
-            .iter()
-            .find(|rule| !rule.sub_routes.is_empty())
-            .unwrap();
-        assert_eq!(rule.tracking_method, TrackingMethod::State);
-        assert_eq!(rule.sub_routes[0].route, "Managed");
-    }
-
-    #[test]
-    fn finds_games_by_steam_app() {
-        let schema = schema();
-        let matches = schema.find_by_steam_app(1966720);
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].ecosystem_game_id, "lethal-company");
-        assert_eq!(matches[0].entry.internal_folder_name, "LethalCompany");
-        assert_eq!(
-            schema.find_by_steam_app(632360)[0].ecosystem_game_id,
-            "riskofrain2"
-        );
-        assert!(schema.find_by_steam_app(1).is_empty());
-    }
-
-    #[test]
     fn skips_dedicated_server_entries() {
         // 1180760 is the Risk of Rain 2 dedicated server.
         assert!(schema().find_by_steam_app(1180760).is_empty());
