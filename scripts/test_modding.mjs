@@ -5,7 +5,7 @@ import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node", "Text", "Comment", "Event", "MutationObserver", "SubmitEvent", "HTMLMediaElement"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "MutationObserver", "SubmitEvent", "HTMLMediaElement"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");

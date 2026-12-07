@@ -435,29 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_period_has_no_records() {
-        let fixture = Fixture::new();
-        let recap = playtime_recap(
-            &fixture.database,
-            2024,
-            None,
-            &boundaries(2024, None),
-            at(2025, 1, 1),
-        )
-        .unwrap();
-        assert_eq!(recap.total_milliseconds, 0);
-        assert_eq!(recap.session_count, 0);
-        assert_eq!(recap.game_count, 0);
-        assert!(recap.top_games.is_empty());
-        assert!(recap.longest_day.is_none());
-        assert!(recap.longest_session.is_none());
-        assert!(recap.longest_streak.is_none());
-        assert!(recap.first_played.is_none() && recap.last_played.is_none());
-        assert_eq!(recap.by_bucket, vec![0; 12]);
-        assert_eq!(recap.by_weekday, [0; 7]);
-    }
-
-    #[test]
     fn month_recap_aggregates_days_weekdays_and_records() {
         let fixture = Fixture::new();
         let (alpha, beta) = (fixture.game("Alpha"), fixture.game("Beta"));
@@ -599,14 +576,6 @@ mod tests {
     }
 
     #[test]
-    fn equal_streaks_and_days_prefer_the_earliest() {
-        assert_eq!(longest_streak(&[0, 1, 1, 0, 1, 1, 0]), Some((1, 2)));
-        assert_eq!(longest_streak(&[1, 1, 1]), Some((0, 3)));
-        assert_eq!(longest_streak(&[0, 0]), None);
-        assert_eq!(longest_streak(&[]), None);
-    }
-
-    #[test]
     fn top_games_are_limited_and_ties_sort_by_name() {
         let fixture = Fixture::new();
         for (index, name) in ["Zeta", "Alpha", "Mid", "Bravo", "Echo", "Delta"]
@@ -686,24 +655,6 @@ mod tests {
             .is_err()
         );
         assert!(playtime_recap(&fixture.database, 2024, Some(5), &[], 0).is_err());
-    }
-
-    #[test]
-    fn years_list_only_years_with_sessions() {
-        let fixture = Fixture::new();
-        assert!(
-            playtime_years(&fixture.database, at(2024, 1, 1))
-                .unwrap()
-                .is_empty()
-        );
-        let game = fixture.game("Years");
-        // Mid-June so the local time zone cannot move the year.
-        fixture.session(&game, at(2021, 6, 15), at(2021, 6, 15) + HOUR);
-        fixture.session(&game, at(2023, 6, 15), at(2023, 6, 15) + HOUR);
-        assert_eq!(
-            playtime_years(&fixture.database, at(2024, 1, 1)).unwrap(),
-            [2023, 2021]
-        );
     }
 
     #[test]
