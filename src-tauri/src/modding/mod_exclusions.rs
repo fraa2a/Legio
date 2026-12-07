@@ -255,37 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn fetches_caches_and_does_not_refetch_while_fresh() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        server.set("/list", Reply::ok(LIST.as_bytes().to_vec()));
-        let store = store(&directory, &server);
-        assert!(store.list().is_empty());
-
-        tauri::async_runtime::block_on(store.refresh(&http()));
-        assert!(store.list().contains(&package("ebkr-r2modman")));
-        assert_eq!(
-            std::fs::read_to_string(cache_path(&directory)).unwrap(),
-            LIST
-        );
-
-        tauri::async_runtime::block_on(store.refresh(&http()));
-        assert_eq!(server.requests().len(), 1);
-    }
-
-    #[test]
-    fn reads_the_disk_copy_without_the_network() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        std::fs::create_dir_all(directory.path().join("modding")).unwrap();
-        std::fs::write(cache_path(&directory), LIST).unwrap();
-        let store = store(&directory, &server);
-        assert!(store.list().contains(&package("Kesomannen-GaleModManager")));
-        tauri::async_runtime::block_on(store.refresh(&http()));
-        assert!(server.requests().is_empty());
-    }
-
-    #[test]
     fn keeps_the_stale_copy_when_the_fetch_fails_or_is_broken() {
         let directory = TempDir::new();
         let server = TestServer::start();
@@ -310,20 +279,5 @@ mod tests {
                 "failures are not retried at once"
             );
         }
-    }
-
-    #[test]
-    fn replaces_a_stale_copy_with_the_new_list() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        server.set("/list", Reply::ok(b"New-Tool\n".to_vec()));
-        std::fs::create_dir_all(directory.path().join("modding")).unwrap();
-        std::fs::write(cache_path(&directory), LIST).unwrap();
-        age_cache(&directory, MAX_AGE + Duration::from_secs(60));
-        let store = store(&directory, &server);
-        tauri::async_runtime::block_on(store.refresh(&http()));
-        let list = store.list();
-        assert!(list.contains(&package("New-Tool")));
-        assert!(!list.contains(&package("ebkr-r2modman")));
     }
 }

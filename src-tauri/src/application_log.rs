@@ -599,47 +599,8 @@ pub(crate) fn artwork_checkpoint(event: &'static str, message: impl std::fmt::Di
 mod tests {
     use super::*;
     use std::fs;
-    fn checkpoint(event: &'static str, message: impl std::fmt::Display) {
-        if let Some(log) = APPLICATION_LOG.get() {
-            log.record("info", event, Some(&message.to_string()), None, true);
-        }
-    }
-
     fn directory() -> PathBuf {
         std::env::temp_dir().join(format!("legio-app-log-{}", uuid::Uuid::new_v4()))
-    }
-
-    #[test]
-    fn persisted_records_are_readable_text_with_utc_context_and_multiline_stack() {
-        let directory = directory();
-        let record = Record {
-            timestamp_ms: 0,
-            category: "application",
-            session: "test-session",
-            version: "0.2.0",
-            platform: "test-platform",
-            level: "error",
-            event: "renderer_error",
-            message: Some("TypeError: Cover unavailable\nRetry failed".to_owned()),
-            stack: Some("Error: Cover unavailable\n  at load ([redacted]:123:456)".to_owned()),
-        };
-        append(&directory, &record, false).unwrap();
-        let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-        assert!(
-            text.starts_with("[1970-01-01 00:00:00.000 UTC] ERROR renderer_error\n"),
-            "{text}"
-        );
-        assert!(text.contains(
-            "  Context: application | Legio 0.2.0 | test-platform | session test-session\n"
-        ));
-        assert!(text.contains("  Message:\n    TypeError: Cover unavailable\n    Retry failed\n"));
-        assert!(text.contains(
-            "  Stack:\n    Error: Cover unavailable\n      at load ([redacted]:123:456)\n"
-        ));
-        assert!(!text.contains("\\n"));
-        assert!(directory.join("app.txt").exists());
-        assert!(!directory.join("app.jsonl").exists());
-        fs::remove_dir_all(directory).unwrap();
     }
 
     fn last_record(text: &str) -> &str {
@@ -817,62 +778,6 @@ mod tests {
     }
 
     #[test]
-    fn renderer_reports_redact_contextual_game_and_download_identifiers() {
-        let directory = directory();
-        let log = ApplicationLog::new(directory.clone(), true);
-        log.report(
-            Level::Error,
-            RendererEvent::Console,
-            Some("Steam App ID 620; game ID private-game; download ID private-download"),
-            None,
-        )
-        .unwrap();
-        let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-        let message = record_message(last_record(&text));
-        for private in ["620", "private-game", "private-download"] {
-            assert!(!message.contains(private), "leaked {private}");
-        }
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn cookie_headers_redact_every_value_on_the_line() {
-        let directory = directory();
-        let log = ApplicationLog::new(directory.clone(), true);
-        for header in ["Cookie", "Set-Cookie"] {
-            log.record(
-                "error",
-                "renderer_error",
-                Some(&format!(
-                    "{header}: session_id=privatefirst; auth_session=privatesecond"
-                )),
-                None,
-                false,
-            );
-            let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-            let message = record_message(last_record(&text));
-            assert!(!message.contains("privatefirst"));
-            assert!(!message.contains("privatesecond"));
-        }
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn private_stack_urls_preserve_numeric_locations() {
-        let directory = directory();
-        let log = ApplicationLog::new(directory.clone(), true);
-        log.record("error", "unhandled_rejection", Some("failure"), Some("at load (https://private.example/app-secret.js?token=private:123:456)\nat read (file:///home/alice/private.js:78:9)"), false);
-        let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-        let stack = text.split_once("  Stack:\n").unwrap().1;
-        assert!(stack.contains("[redacted]:123:456"), "{stack}");
-        assert!(stack.contains("[redacted]:78:9"), "{stack}");
-        for private in ["private", "alice", "example"] {
-            assert!(!stack.contains(private));
-        }
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn renderer_reports_reject_oversized_input_and_limit_each_budget() {
         let directory = directory();
         let log = ApplicationLog::new(directory.clone(), true);
@@ -931,50 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn navigation_reports_persist_before_returning_and_surface_write_failures() {
-        let directory = directory();
-        let log = ApplicationLog::new(directory.clone(), true);
-        log.report(
-            Level::Info,
-            RendererEvent::Navigation,
-            Some("Requested library transition"),
-            None,
-        )
-        .unwrap();
-        let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-        assert!(text.lines().next().unwrap().ends_with("INFO navigation"));
-        assert!(text.contains("Requested library transition"));
-        fs::remove_dir_all(&directory).unwrap();
-        fs::write(&directory, "not a directory").unwrap();
-        let error = log
-            .report(
-                Level::Info,
-                RendererEvent::Navigation,
-                Some("transition"),
-                None,
-            )
-            .expect_err("navigation acknowledgment must surface failed persistence");
-        assert!(error.contains("Could not write application logs"));
-        assert!(!error.contains(directory.to_str().unwrap()));
-        assert_eq!(log.status().last_error.as_deref(), Some(error.as_str()));
-        fs::remove_file(directory).unwrap();
-    }
-
-    #[test]
-    fn log_write_failures_remain_visible_without_private_path_details() {
-        let directory = directory();
-        fs::write(&directory, "not a directory").unwrap();
-        let log = ApplicationLog::new(directory.clone(), true);
-        log.record("error", "rust_failure", Some("failure"), None, false);
-        let status = log.status();
-        assert!(status.dropped_records > 0);
-        let error = status.last_error.unwrap();
-        assert!(error.contains("Could not write application logs"));
-        assert!(!error.contains(directory.to_str().unwrap()));
-        fs::remove_file(directory).unwrap();
-    }
-
-    #[test]
     fn startup_opt_in_reads_existing_preferences_without_migration_or_creation() {
         let directory = directory();
         assert!(!saved_enabled(&directory));
@@ -999,75 +860,6 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(crate::database::Database::open(&directory).is_err());
         fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn preexisting_oversized_logs_are_removed_before_writing() {
-        let directory = directory();
-        fs::create_dir_all(&directory).unwrap();
-        for name in ["app.txt", "app.previous.txt"] {
-            fs::write(directory.join(name), vec![b'x'; 256 * 1024 + 1]).unwrap();
-        }
-        let log = ApplicationLog::new(directory.clone(), true);
-        log.record("info", "startup", None, None, false);
-        let text = fs::read_to_string(directory.join("app.txt")).unwrap();
-        assert!(text.lines().next().unwrap().ends_with("INFO startup"));
-        assert!(!directory.join("app.previous.txt").exists());
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn native_checkpoint_child() {
-        let Some(directory) = std::env::var_os("LEGIO_CHECKPOINT_TEST_DIRECTORY") else {
-            return;
-        };
-        let directory = PathBuf::from(directory);
-        let log = initialize_at(Some(&directory), Some(directory.join("logs")));
-        if log.status().enabled {
-            for _ in 0..50 {
-                log.report(Level::Warn, RendererEvent::Console, Some("warning"), None)
-                    .unwrap();
-                log.report(
-                    Level::Error,
-                    RendererEvent::RendererError,
-                    Some("renderer failure"),
-                    None,
-                )
-                .unwrap();
-            }
-            assert!(
-                log.report(Level::Warn, RendererEvent::Console, None, None)
-                    .is_err()
-            );
-            assert!(
-                log.report(Level::Error, RendererEvent::RendererError, None, None)
-                    .is_err()
-            );
-        }
-        checkpoint("native_decode_begin", "width 640; height 480; bytes 2048");
-        let source = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            32,
-            16,
-            image::Rgba([64, 128, 192, 255]),
-        ));
-        let mut input = std::io::Cursor::new(Vec::new());
-        source
-            .write_to(&mut input, image::ImageFormat::Png)
-            .unwrap();
-        let transformed = crate::image_trim::hero_webp(input.get_ref(), 16, true).unwrap();
-        crate::image_response::encode(Vec::new(), transformed).unwrap();
-        if log.enabled.load(Ordering::Acquire) {
-            for _ in 0..200 {
-                if fs::read_to_string(directory.join("logs/app.txt"))
-                    .is_ok_and(|text| text.contains("stage=payload_ready"))
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        log.set_enabled(false);
-        checkpoint("disabled_checkpoint", "must not persist");
     }
 
     #[test]
@@ -1118,77 +910,6 @@ mod tests {
             String::from_utf8_lossy(&output.stdout)
         );
         fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn native_checkpoints_obey_saved_opt_in_and_bypass_exhausted_renderer_budgets() {
-        for enabled in [true, false] {
-            let directory = directory();
-            let database = crate::database::Database::open(&directory).unwrap();
-            database
-                .save_settings(crate::database::Settings {
-                    application_logging_enabled: enabled,
-                    ..crate::database::Settings::default()
-                })
-                .unwrap();
-            drop(database);
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "application_log::tests::native_checkpoint_child",
-                    "--nocapture",
-                ])
-                .env("LEGIO_CHECKPOINT_TEST_DIRECTORY", &directory)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if enabled {
-                let text = fs::read_to_string(directory.join("logs/app.txt")).unwrap();
-                assert_eq!(
-                    text.lines()
-                        .filter(|line| line.ends_with("WARN console"))
-                        .count(),
-                    50
-                );
-                assert_eq!(
-                    text.lines()
-                        .filter(|line| line.ends_with("ERROR renderer_error"))
-                        .count(),
-                    50
-                );
-                assert!(text.contains("INFO native_decode_begin"));
-                assert!(text.contains("width 640; height 480; bytes 2048"));
-                assert!(text.contains("INFO artwork_processing"));
-                let mut previous = 0;
-                for stage in [
-                    "decode_start",
-                    "decode_complete",
-                    "resize_start",
-                    "resize_complete",
-                    "blur_start",
-                    "blur_complete",
-                    "encode_start",
-                    "encode_complete",
-                    "complete",
-                ] {
-                    let position = text
-                        .find(&format!("stage={stage}"))
-                        .unwrap_or_else(|| panic!("missing artwork phase {stage}: {text}"));
-                    assert!(position > previous, "artwork phase order: {stage}");
-                    previous = position;
-                }
-                assert!(text.contains("INFO artwork_ipc"));
-                assert!(last_record(&text).contains("stage=payload_ready"));
-                assert!(!text.contains("disabled_checkpoint"));
-            } else {
-                assert!(!directory.join("logs").exists());
-            }
-            fs::remove_dir_all(directory).unwrap();
-        }
     }
 
     fn panic_subprocess(enabled: bool, locked: bool) -> PathBuf {

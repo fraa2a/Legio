@@ -1,6 +1,6 @@
 import { t, type Language } from "../../i18n";
 import type { ModCacheKind, ModCacheUsage } from "../../services/modding";
-import { describeModdingError } from "./modding-model";
+import { describeModdingError } from "../../utils/modding-errors";
 
 export interface CacheRow {
   kind: ModCacheKind;

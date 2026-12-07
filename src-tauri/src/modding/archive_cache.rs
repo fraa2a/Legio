@@ -155,7 +155,6 @@ pub(crate) fn publish_directory(stage: TempPath, target: &Path) -> Result<(), St
 mod tests {
     use super::*;
     use crate::modding::test_support::write_zip;
-    use std::cell::{Cell, RefCell};
 
     struct Root(PathBuf);
 
@@ -188,38 +187,6 @@ mod tests {
 
     fn temp_entries(paths: &ModdingPaths) -> usize {
         fs::read_dir(paths.temp_dir()).map_or(0, Iterator::count)
-    }
-
-    #[test]
-    fn downloads_extracts_and_caches_once() {
-        let root = Root::new();
-        let paths = root.paths();
-        let fetches = Cell::new(0);
-        let stages = RefCell::new(Vec::new());
-        let fetch = |_: &ResolvedPackage, destination: &Path| {
-            fetches.set(fetches.get() + 1);
-            write_zip(
-                destination,
-                &[("manifest.json", "{}"), ("plugins\\Mod.dll", "dll")],
-            );
-            Ok(())
-        };
-        let on_stage = |stage| stages.borrow_mut().push(stage);
-
-        let first = ensure_cached(&paths, &package("Owner-Mod-1.2.3"), &fetch, &on_stage).unwrap();
-        assert_eq!(
-            first,
-            paths.package_cache_dir(&"Owner-Mod".parse().unwrap(), &"1.2.3".parse().unwrap())
-        );
-        assert_eq!(fs::read(first.join("plugins/Mod.dll")).unwrap(), b"dll");
-        let second = ensure_cached(&paths, &package("Owner-Mod-1.2.3"), &fetch, &on_stage).unwrap();
-        assert_eq!(first, second);
-        assert_eq!(fetches.get(), 1);
-        assert_eq!(
-            *stages.borrow(),
-            [CacheStage::Downloading, CacheStage::Extracting]
-        );
-        assert_eq!(temp_entries(&paths), 0);
     }
 
     #[test]

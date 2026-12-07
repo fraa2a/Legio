@@ -45,7 +45,7 @@ const literals = await rustLiterals();
 
 test("translated backend errors exist verbatim in Rust", async () => {
   const keys = [
-    ...errorKeys(await frontendTable("src/lib/features/modding/modding-model.ts", "knownErrors")),
+    ...errorKeys(await frontendTable("src/lib/utils/modding-errors.ts", "knownErrors")),
     ...errorKeys(await frontendTable("src/lib/features/modding/mod-tools-model.ts", "toolErrors")),
     ...errorKeys(await frontendTable("src/lib/utils/errors.ts", "knownErrors")),
   ];
@@ -55,7 +55,7 @@ test("translated backend errors exist verbatim in Rust", async () => {
 });
 
 test("translated backend error patterns match a Rust format template", async () => {
-  const table = await frontendTable("src/lib/features/modding/modding-model.ts", "knownPatterns", "\n];");
+  const table = await frontendTable("src/lib/utils/modding-errors.ts", "knownPatterns", "\n];");
   const patterns = [...table.matchAll(/^\s*\[\/(.+)\/([a-z]*), "/gm)].map((match) => new RegExp(match[1], match[2]));
   assert.ok(patterns.length > 3);
   // Placeholders like `{name}` or `{}` stand for the text the pattern captures.

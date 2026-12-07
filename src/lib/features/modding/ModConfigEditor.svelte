@@ -22,7 +22,7 @@
   import Spinner from "../../components/ui/Spinner.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ModConfigEntry from "./ModConfigEntry.svelte";
-  import { describeModdingError } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
   import {
     collectEdits, configSortOptions, currentValue, fileListPageSize, filterConfigFiles, filterSections, findInvalidEntries,
     initialOpenSections, sectionChangeCount, setChange, splitConfigPath, type ConfigChanges, type ConfigSort,
@@ -242,7 +242,7 @@
 <div class="flex min-h-[26rem] min-w-0 flex-1 flex-col gap-4 lg:flex-row">
   <aside class="flex max-h-80 min-h-0 shrink-0 flex-col gap-3 rounded-panel legio-glass p-3 lg:max-h-none lg:w-72" aria-label={t("File di configurazione", $language)}>
     <TextField id="mod-config-filter" label={t("Filtra file", $language)} type="search" placeholder={t("Filtra file...", $language)} bind:value={query} />
-    <SelectField id="mod-config-sort" label={t("Ordina file", $language)} labelHidden value={sort} options={configSortOptions($language)} onChange={(value) => (sort = value as ConfigSort)} />
+    <SelectField id="mod-config-sort" label={t("Ordina file", $language)} labelHidden value={sort} options={configSortOptions($language)} onChange={(value) => (sort = value)} />
     {#if listLoading && files.length === 0}
       <div class="flex items-center gap-3 p-3 text-sm text-legio-fg" role="status"><Spinner />{t("Caricamento...", $language)}</div>
     {:else if listError !== null}

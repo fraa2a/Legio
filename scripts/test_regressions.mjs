@@ -296,9 +296,9 @@ test("native launch events invalidate stale reads and reduce polling during game
       "./app-info": dataModule("export const appInfo = globalThis.legioLaunchEvents.info;"),
       "./settings": dataModule("export const settings = globalThis.legioLaunchEvents.settings;"),
       "../services/launch": dataModule("export const launchGame = async () => {};"),
-      "../services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => '';"),
+      "../services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => ''; export const usesCompatibilityRunner=(game,platform)=>platform===\"linux\"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(\".exe\"));"),
       "../services/window": dataModule("export const hideWindow = async () => {}; export const showWindow = async () => {};"),
-      "../features/modding/modding-model": dataModule("export const describeModdingError = (message) => message;"),
+      "../utils/modding-errors": dataModule("export const describeModdingError = (message) => message;"),
     });
     await launch.startLaunchEvents();
     const pending = launch.launchStates.load();

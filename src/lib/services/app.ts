@@ -13,6 +13,11 @@ export interface AppInfo {
   startupWarnings: string[];
 }
 
+// Hyprland draws no window decorations and composites transparent windows.
+export function isHyprland(info: Pick<AppInfo, "platform" | "desktopEnvironment">): boolean {
+  return info.platform === "linux" && info.desktopEnvironment === "hyprland";
+}
+
 export function getAppInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("get_app_info");
 }

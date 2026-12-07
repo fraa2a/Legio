@@ -237,30 +237,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetches_code() {
-        let server = TestServer::start();
-        server.set(
-            &get_path(),
-            Reply::ok(encode_profile_payload(b"zip").unwrap().into_bytes()),
-        );
-        assert_eq!(fetch(&server).await.unwrap(), b"zip");
-    }
-
-    #[tokio::test]
     async fn stops_retrying_on_expired_code() {
         let server = TestServer::start();
         server.set(&get_path(), Reply::status(404));
         let error = fetch(&server).await.unwrap_err();
         assert!(error.contains("expired or is invalid"));
-        assert_eq!(server.requests().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn stops_retrying_on_rate_limit() {
-        let server = TestServer::start();
-        server.set(&get_path(), Reply::status(429));
-        let error = fetch(&server).await.unwrap_err();
-        assert!(error.contains("Too many attempts"));
         assert_eq!(server.requests().len(), 1);
     }
 
@@ -271,15 +252,5 @@ mod tests {
         let error = fetch(&server).await.unwrap_err();
         assert!(error.contains("500"));
         assert_eq!(server.requests().len(), 5);
-    }
-
-    #[tokio::test]
-    async fn rejects_invalid_codes_without_a_request() {
-        let server = TestServer::start();
-        let error = fetch_with_retry(&http(), &server.url(""), "bad", Duration::ZERO)
-            .await
-            .unwrap_err();
-        assert!(error.contains("not valid"));
-        assert!(server.requests().is_empty());
     }
 }

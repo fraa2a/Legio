@@ -7,7 +7,8 @@
   import TextField from "../../components/ui/TextField.svelte";
   import type { ModProfile } from "../../services/modding";
   import { toMessage } from "../../utils/errors";
-  import { describeModdingError, maxProfileNameLength, profileNameError } from "./modding-model";
+  import { maxProfileNameLength, profileNameError } from "./modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
 
   let {
     open,

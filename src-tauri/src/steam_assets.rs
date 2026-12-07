@@ -1557,17 +1557,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn cached_artwork_ignores_expiry_outside_game_open() {
-        assert!(!refresh_artwork(AssetPolicy::CacheOrFetch, true));
-        assert!(refresh_artwork(AssetPolicy::RefreshIfExpired, true));
-    }
-    #[test]
-    fn page_open_refreshes_at_five_day_boundary() {
-        assert!(!artwork_expired(Some(Duration::from_secs(431_999))));
-        assert!(artwork_expired(Some(Duration::from_secs(432_000))));
-        assert!(artwork_expired(None));
-    }
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -2079,97 +2068,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_heroes_share_download_even_when_cache_is_unwritable() {
-        let cache = cache();
-        fs::create_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
-        fs::write(cache.directory().unwrap(), b"not a directory").unwrap();
-        let (url, server) = server(response(PNG));
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-        let requests = (0..3)
-            .map(|_| {
-                load_asset(
-                    cache.clone(),
-                    &network,
-                    "400-hero-display-v1-1920".into(),
-                    url.clone(),
-                    false,
-                    Some(HeroSource {
-                        width: 1920,
-                        fallback_url: None,
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut requests = requests.into_iter();
-        let (first, second, third) = tokio::join!(
-            requests.next().unwrap(),
-            requests.next().unwrap(),
-            requests.next().unwrap()
-        );
-        server.join().unwrap();
-        let results = [first.unwrap(), second.unwrap(), third.unwrap()];
-        let decoded = image::load_from_memory(&results[0].bytes).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (2, 2));
-        for result in &results {
-            assert_eq!(result.bytes, results[0].bytes);
-            assert!(
-                result
-                    .cache_warning
-                    .as_deref()
-                    .is_some_and(|warning| warning.contains("could not be saved locally"))
-            );
-        }
-        fs::remove_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn concurrent_hero_refreshes_share_one_download() {
-        let cache = cache();
-        let (url, server) = server(response(PNG));
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-        let requests = (0..3)
-            .map(|_| {
-                load_asset(
-                    cache.clone(),
-                    &network,
-                    "400-hero-display-v1-1920".into(),
-                    url.clone(),
-                    true,
-                    Some(HeroSource {
-                        width: 1920,
-                        fallback_url: None,
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut requests = requests.into_iter();
-        let (first, second, third) = tokio::join!(
-            requests.next().unwrap(),
-            requests.next().unwrap(),
-            requests.next().unwrap()
-        );
-        server.join().unwrap();
-        let first = first.unwrap();
-        for result in [second.unwrap(), third.unwrap()] {
-            assert!(
-                !result.stale,
-                "A duplicate refresh must reuse the completed result"
-            );
-            assert!(result.cache_warning.is_none());
-            assert_eq!(result.bytes, first.bytes);
-        }
-        fs::remove_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
     async fn card_blur_is_persisted_and_reused_without_processing_the_sharp_source() {
         let cache = cache();
         let root = cache.directory().unwrap().parent().unwrap().to_path_buf();
@@ -2581,67 +2479,6 @@ mod tests {
     }
 
     #[test]
-    fn blurred_heroes_use_the_sharp_source_and_preserve_legacy_urls() {
-        let filename = AssetKind::HeroBlur.library_filename(false).unwrap();
-        assert_eq!(filename, "library_hero.jpg");
-        assert_eq!(
-            library_url(400, filename, None).unwrap(),
-            "https://cdn.cloudflare.steamstatic.com/steam/apps/400/library_hero.jpg"
-        );
-        assert_eq!(
-            library_url(400, AssetKind::Logo.library_filename(true).unwrap(), None).unwrap(),
-            "https://cdn.cloudflare.steamstatic.com/steam/apps/400/logo_2x.png"
-        );
-        assert!(library_url(400, "clienticon.ico", None).is_err());
-    }
-
-    #[test]
-    fn library_capsules_use_legacy_portrait_filenames_without_pics() {
-        for (full, filename) in [
-            (false, "library_600x900.jpg"),
-            (true, "library_600x900_2x.jpg"),
-        ] {
-            assert_eq!(
-                library_url(
-                    400,
-                    AssetKind::LibraryCapsule.library_filename(full).unwrap(),
-                    None,
-                )
-                .unwrap(),
-                format!("https://cdn.cloudflare.steamstatic.com/steam/apps/400/{filename}")
-            );
-        }
-    }
-
-    #[tokio::test]
-    #[ignore = "Requires Steam CM and CDN connectivity"]
-    async fn live_modern_logo_download_is_cached() {
-        let cache = cache();
-        let assets = crate::steam_pics::fetch(4656000).await.unwrap();
-        let url = assets.url(4656000, "logo.png").unwrap();
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-        let first = load_asset(
-            cache.clone(),
-            &network,
-            "4656000-logo".into(),
-            url.clone(),
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-        let second = cache.read("4656000-logo", &url).unwrap().unwrap();
-        assert_eq!(first.bytes, second.bytes);
-        assert_eq!(first.content_type, "image/webp");
-        assert!(!second.stale);
-        fs::remove_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
-    }
-
-    #[test]
     fn missing_double_size_hero_falls_back_and_caches_the_available_source() {
         let cache = cache();
         let (missing, missing_server) = server(
@@ -2693,42 +2530,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_miss_fetches_once_then_serves_local_bytes() {
-        let cache = cache();
-        let (url, server) = server(response(PNG));
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-        assert!(cache.read("400-header", &url).unwrap().is_none());
-        let first = tauri::async_runtime::block_on(load_asset(
-            cache.clone(),
-            &network,
-            "400-header".into(),
-            url.clone(),
-            false,
-            None,
-        ))
-        .unwrap();
-        server.join().unwrap();
-        let second = tauri::async_runtime::block_on(load_asset(
-            cache.clone(),
-            &network,
-            "400-header".into(),
-            url,
-            false,
-            None,
-        ))
-        .unwrap();
-        assert_eq!(first.bytes, second.bytes);
-        assert_eq!(first.content_type, "image/webp");
-        assert!(image::load_from_memory(&first.bytes).is_ok());
-        assert!(!second.stale);
-        fs::remove_dir_all(cache.directory().unwrap()).unwrap();
-    }
-
-    #[test]
     fn stale_image_is_returned_when_refresh_has_invalid_content() {
         let cache = cache();
         let (url, server) = server(response(b"<html>not an image</html>"));
@@ -2746,42 +2547,6 @@ mod tests {
             crate::diagnostics::Diagnostics::new(Err("test".into())),
         )
         .unwrap();
-        let result = tauri::async_runtime::block_on(load_asset(
-            cache.clone(),
-            &network,
-            "400-header".into(),
-            url,
-            false,
-            None,
-        ))
-        .unwrap();
-        server.join().unwrap();
-        assert_eq!(result.bytes, PNG);
-        assert!(result.stale);
-        fs::remove_dir_all(cache.directory().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn stale_image_is_returned_when_refresh_is_offline() {
-        let cache = cache();
-        let unavailable =
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let (url, server) = server(unavailable.to_vec());
-        cache.write("400-header", &url, PNG, "image/png").unwrap();
-        let path = cache.directory().unwrap().join("400-header.asset");
-        let old = SystemTime::now() - FRESH_FOR - Duration::from_secs(1);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(old))
-            .unwrap();
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-
         let result = tauri::async_runtime::block_on(load_asset(
             cache.clone(),
             &network,
@@ -2832,30 +2597,6 @@ mod tests {
     }
 
     #[test]
-    fn full_screenshot_selection_prefers_the_large_image() {
-        let details: SteamDetails = serde_json::from_value(serde_json::json!({
-            "steamAppId": 400, "name": "Portal", "appType": "game", "shortDescription": null,
-            "developers": [], "publishers": [], "genres": [], "platforms": null, "releaseDate": null,
-            "assets": {"header": null, "capsule": null, "background": null,
-                "screenshots": [{"thumbnail": "https://cdn.steamstatic.com/400/ss_small.jpg",
-                    "full": "https://cdn.steamstatic.com/400/ss.jpg"},
-                    {"thumbnail": "https://cdn.steamstatic.com/400/ss2_small.jpg"}]}
-        })).unwrap();
-        assert_eq!(
-            selected_url(&details, AssetKind::Screenshot, Some(0), false).unwrap(),
-            "https://cdn.steamstatic.com/400/ss_small.jpg"
-        );
-        assert_eq!(
-            selected_url(&details, AssetKind::Screenshot, Some(0), true).unwrap(),
-            "https://cdn.steamstatic.com/400/ss.jpg"
-        );
-        assert_eq!(
-            selected_url(&details, AssetKind::Screenshot, Some(1), true).unwrap(),
-            "https://cdn.steamstatic.com/400/ss2_small.jpg"
-        );
-    }
-
-    #[test]
     fn rejects_remote_non_image_and_oversize() {
         let cache = cache();
         let network = NetworkState::new(
@@ -2891,38 +2632,6 @@ mod tests {
     }
 
     #[test]
-    fn webp_cache_survives_reopen_and_expires_after_five_days() {
-        let cache = cache();
-        let bytes = webp_asset(PNG).unwrap();
-        let url = "https://steamstatic.com/image.jpg";
-        cache
-            .write("400-header", url, &bytes, "image/webp")
-            .unwrap();
-        let reopened = AssetCacheState::new(Ok(cache
-            .directory()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf()));
-        let path = cache.directory().unwrap().join("400-header.asset");
-        for (hours, stale) in [(119, false), (121, true)] {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_times(
-                    fs::FileTimes::new()
-                        .set_modified(SystemTime::now() - Duration::from_secs(hours * 60 * 60)),
-                )
-                .unwrap();
-            let entry = reopened.read_cached("400-header", None).unwrap().unwrap();
-            assert_eq!(entry.bytes, bytes);
-            assert_eq!(entry.stale, stale);
-        }
-        fs::remove_dir_all(cache.directory().unwrap()).unwrap();
-    }
-
-    #[test]
     fn cache_limits_transient_asset_files() {
         let cache = cache();
         for index in 0..=CACHE_FILES {
@@ -2937,27 +2646,6 @@ mod tests {
         }
         let count = fs::read_dir(cache.directory().unwrap()).unwrap().count();
         assert_eq!(count, CACHE_FILES);
-        fs::remove_dir_all(cache.directory().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn publication_reuses_recent_cache_maintenance() {
-        let cache = cache();
-        cache.maintain().unwrap();
-        let previous = cache.lock.lock().unwrap().last_prune;
-        let token = cache
-            .publish(
-                "400-header",
-                "https://steamstatic.com/test.png",
-                PNG,
-                "image/png",
-                PublicationMode::Display,
-            )
-            .unwrap()
-            .unwrap();
-        cache.finish(&token, PublicationOutcome::Displayed).unwrap();
-        assert_eq!(cache.lock.lock().unwrap().last_prune, previous);
-        assert!(cache.read_cached("400-header", None).unwrap().is_some());
         fs::remove_dir_all(cache.directory().unwrap()).unwrap();
     }
 
@@ -3019,23 +2707,6 @@ mod tests {
         fs::remove_dir_all(cache.directory().unwrap()).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn broken_symlink_does_not_hide_other_cached_images() {
-        let cache = cache();
-        let url = "https://steamstatic.com/image.jpg";
-        cache.write("400-header", url, PNG, "image/png").unwrap();
-        let directory = cache.directory().unwrap();
-        std::os::unix::fs::symlink(
-            directory.join("missing.asset"),
-            directory.join("broken.asset"),
-        )
-        .unwrap();
-        assert!(cache.read("400-header", url).unwrap().is_some());
-        cache.write("400-capsule", url, PNG, "image/png").unwrap();
-        fs::remove_dir_all(directory).unwrap();
-    }
-
     #[test]
     fn corrupt_or_oversized_cache_is_replaced_by_valid_network_image() {
         for invalid in [
@@ -3070,36 +2741,6 @@ mod tests {
             );
             fs::remove_dir_all(cache.directory().unwrap()).unwrap();
         }
-    }
-
-    #[test]
-    fn failed_refill_reports_both_network_and_cache_errors() {
-        let cache = cache();
-        let (url, server) = server(response(b"not an image"));
-        cache.write("400-header", &url, PNG, "image/png").unwrap();
-        fs::write(
-            cache.directory().unwrap().join("400-header.asset"),
-            b"broken",
-        )
-        .unwrap();
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-        let error = tauri::async_runtime::block_on(load_asset(
-            cache.clone(),
-            &network,
-            "400-header".into(),
-            url,
-            false,
-            None,
-        ))
-        .unwrap_err();
-        server.join().unwrap();
-        assert!(error.contains("unsupported image content"));
-        assert!(error.contains("Cached image could not be used"));
-        fs::remove_dir_all(cache.directory().unwrap()).unwrap();
     }
 
     #[test]

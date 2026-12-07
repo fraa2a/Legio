@@ -123,7 +123,7 @@
         class="w-48"
         value={$libraryView.sort}
         options={sortKeys.map((key) => ({ value: key, label: sortLabel(key, $language) }))}
-        onChange={(value) => { if (value !== $libraryView.sort) changeView({ sort: value as LibrarySortKey, descending: defaultDescending(value as LibrarySortKey) }); }}
+        onChange={(value) => { if (value !== $libraryView.sort) changeView({ sort: value, descending: defaultDescending(value) }); }}
       />
       <IconButton
         size="md"

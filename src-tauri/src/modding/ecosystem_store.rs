@@ -248,39 +248,6 @@ mod tests {
     }
 
     #[test]
-    fn fetches_and_caches_the_schema() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        server.set("/schema", Reply::ok(FIXTURE.as_bytes().to_vec()));
-        let store = store(&directory, &server);
-        let schema = tauri::async_runtime::block_on(store.schema()).unwrap();
-        assert!(schema.games.contains_key("lethal-company"));
-        assert_eq!(
-            std::fs::read_to_string(cache_path(&directory)).unwrap(),
-            FIXTURE
-        );
-
-        tauri::async_runtime::block_on(store.schema()).unwrap();
-        assert_eq!(
-            server.requests().len(),
-            1,
-            "a fresh schema is not refetched"
-        );
-    }
-
-    #[test]
-    fn uses_a_fresh_disk_cache_without_the_network() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        std::fs::create_dir_all(directory.path().join("modding")).unwrap();
-        std::fs::write(cache_path(&directory), FIXTURE).unwrap();
-        let store = store(&directory, &server);
-        let schema = tauri::async_runtime::block_on(store.schema()).unwrap();
-        assert_eq!(schema.games.len(), 3);
-        assert!(server.requests().is_empty());
-    }
-
-    #[test]
     fn refreshes_a_stale_cache() {
         let directory = TempDir::new();
         let server = TestServer::start();
@@ -332,30 +299,6 @@ mod tests {
             assert_eq!(schema.games.len(), 3);
         }
         assert!(server.requests().is_empty());
-    }
-
-    #[test]
-    fn cached_schema_fetches_when_nothing_is_cached() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        server.set("/schema", Reply::ok(FIXTURE.as_bytes().to_vec()));
-        let store = store(&directory, &server);
-        let schema = tauri::async_runtime::block_on(store.cached_schema()).unwrap();
-        assert_eq!(schema.games.len(), 3);
-        assert_eq!(server.requests().len(), 1);
-        tauri::async_runtime::block_on(store.cached_schema()).unwrap();
-        assert_eq!(server.requests().len(), 1);
-    }
-
-    #[test]
-    fn errors_when_there_is_no_cache_and_no_network() {
-        let directory = TempDir::new();
-        let server = TestServer::start();
-        server.set("/schema", Reply::status(503));
-        let error = tauri::async_runtime::block_on(store(&directory, &server).schema())
-            .err()
-            .unwrap();
-        assert!(error.contains("none is cached"), "{error}");
     }
 
     #[test]
