@@ -2234,7 +2234,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::store::update_progress;
+    use super::store::{finished_ids, update_progress};
     use super::*;
     use crate::database::database_error;
     use rusqlite::{OptionalExtension, params};
@@ -2941,7 +2941,7 @@ mod tests {
     }
 
     fn archive_fixture() -> (&'static [u8], String) {
-        let bytes: &'static [u8] = include_bytes!("../test-fixtures/archive/safe.zip");
+        let bytes: &'static [u8] = include_bytes!("../../test-fixtures/archive/safe.zip");
         (bytes, crate::sha256::hex_digest(bytes))
     }
 
@@ -2954,7 +2954,7 @@ mod tests {
     fn install_archive_fixture() -> (&'static [u8], String) {
         // The checked-in archive holds a shell script, which Windows does not treat as a game executable.
         #[cfg(not(windows))]
-        let bytes: &'static [u8] = include_bytes!("../test-fixtures/archive/executable.zip");
+        let bytes: &'static [u8] = include_bytes!("../../test-fixtures/archive/executable.zip");
         #[cfg(windows)]
         let bytes: &'static [u8] = {
             use std::io::Write as _;
@@ -4644,15 +4644,15 @@ mod tests {
         vec![
             (
                 "Game.part1.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
             ),
             (
                 "Game.part2.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
             ),
             (
                 "Game.part3.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
             ),
         ]
     }

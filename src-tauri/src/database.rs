@@ -1297,13 +1297,12 @@ fn store_settings(
         })
         .transpose()?
         .flatten();
-    if old_path != settings.download_path {
-        if crate::download_queue::store::blocks_storage_move(&transaction)? {
-            return Err(
-                "Finish or remove active downloads before changing the download directory"
-                    .to_owned(),
-            );
-        }
+    if old_path != settings.download_path
+        && crate::download_queue::store::blocks_storage_move(&transaction)?
+    {
+        return Err(
+            "Finish or remove active downloads before changing the download directory".to_owned(),
+        );
     }
     transaction
         .execute(
