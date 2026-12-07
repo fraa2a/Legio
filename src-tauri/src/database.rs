@@ -2751,7 +2751,7 @@ mod tests {
                 steam_app_id: Some(400),
             })
             .unwrap_err();
-        assert!(error.contains("nome è già usato"));
+        assert!(error.contains("name is already used"));
 
         let second = database
             .create_game(CreateGameInput {
@@ -2767,7 +2767,7 @@ mod tests {
                 name_override: Some("Portal".to_owned()),
             })
             .unwrap_err();
-        assert!(error.contains("nome è già usato"));
+        assert!(error.contains("name is already used"));
         assert_eq!(database.game(&first.id).unwrap().name, "Portal");
         drop(database);
     }
