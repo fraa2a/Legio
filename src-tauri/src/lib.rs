@@ -760,8 +760,10 @@ fn stop_game(app: &tauri::AppHandle, game_id: String) {
 }
 
 fn prepare_shortcut(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
-    let profile_id = game_lifecycle::LaunchProfileChoice::LastUsed
-        .resolve(app.state::<database::DatabaseState>().database()?, game_id)?;
-    app.state::<game_lifecycle::GameLaunchManager>()
-        .launch_game(app.clone(), game_id.to_owned(), false, profile_id)
+    app.state::<game_lifecycle::GameLaunchManager>().launch(
+        app,
+        game_id,
+        game_lifecycle::LaunchProfileChoice::LastUsed,
+        false,
+    )
 }
