@@ -19,8 +19,8 @@ pub(crate) fn detected(database: &Database, game: &Game) -> Result<bool, String>
         None => database.with_connection(|connection| {
             connection
                 .query_row(
-                    "SELECT final_path FROM downloads WHERE id = ?1 AND status = 'installed'",
-                    [&game.id],
+                    "SELECT final_path FROM downloads WHERE id = ?1 AND status = ?2",
+                    rusqlite::params![game.id, crate::download_queue::DownloadStatus::Installed],
                     |row| row.get(0),
                 )
                 .optional()

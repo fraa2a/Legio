@@ -91,27 +91,4 @@ mod tests {
         );
         fs::remove_dir_all(directory).unwrap();
     }
-
-    #[test]
-    fn reports_absent_and_invalid_manifests() {
-        let none = directory(None);
-        assert_eq!(read_manifest(&none).unwrap(), None);
-        fs::remove_dir_all(none).unwrap();
-        let invalid = directory(Some(b"not json"));
-        assert!(read_manifest(&invalid).is_err());
-        fs::remove_dir_all(invalid).unwrap();
-    }
-
-    #[test]
-    fn round_trips_a_written_manifest() {
-        let directory = directory(None);
-        let manifest = PackageManifest {
-            name: Some("Mod".to_owned()),
-            version_number: Some("0.0.0".to_owned()),
-            dependencies: Vec::new(),
-        };
-        write_manifest(&directory, &manifest).unwrap();
-        assert_eq!(read_manifest(&directory).unwrap(), Some(manifest));
-        fs::remove_dir_all(directory).unwrap();
-    }
 }

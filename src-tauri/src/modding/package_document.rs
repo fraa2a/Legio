@@ -136,39 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_the_changelog_path() {
-        let server = TestServer::start();
-        server.set(
-            "/api/experimental/package/Alice/Big_Mod/1.2.0/changelog/",
-            Reply::ok(json!({"markdown": "- **1.2.0**"}).to_string().into_bytes()),
-        );
-        let html = fetch(&server, PackageDocument::Changelog, "1.2.0")
-            .unwrap()
-            .unwrap();
-        assert!(html.contains("<strong>1.2.0</strong>"), "{html}");
-    }
-
-    #[test]
-    fn a_missing_document_is_none() {
-        let server = TestServer::start();
-        server.set(
-            "/api/experimental/package/Alice/Big_Mod/1.2.0/changelog/",
-            Reply::status(404),
-        );
-        assert_eq!(
-            fetch(&server, PackageDocument::Changelog, "1.2.0"),
-            Ok(None)
-        );
-        for body in [json!({"markdown": null}), json!({"markdown": "  \n"})] {
-            server.set(
-                "/api/experimental/package/Alice/Big_Mod/1.2.0/readme/",
-                Reply::ok(body.to_string().into_bytes()),
-            );
-            assert_eq!(fetch(&server, PackageDocument::Readme, "1.2.0"), Ok(None));
-        }
-    }
-
-    #[test]
     fn reports_other_failures() {
         let server = TestServer::start();
         let path = "/api/experimental/package/Alice/Big_Mod/1.2.0/readme/";

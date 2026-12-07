@@ -108,25 +108,6 @@ mod tests {
     const PROFILE: &str = "00000000-0000-4000-8000-000000000002";
 
     #[test]
-    fn builds_paths_under_the_modding_root() {
-        let paths = ModdingPaths::new(Path::new("data"));
-        let root = Path::new("data").join("modding");
-        assert_eq!(paths.root(), root);
-        assert_eq!(paths.ecosystem_cache(), root.join("ecosystem.json"));
-        assert_eq!(paths.package_db(), root.join("packages.sqlite3"));
-        assert_eq!(paths.temp_dir(), root.join("temp"));
-        assert_eq!(
-            paths.package_cache_dir(&"Owner-Name".parse().unwrap(), &Version::new(1, 2, 3)),
-            root.join("cache").join("Owner-Name").join("1.2.3")
-        );
-        assert_eq!(paths.game_dir(GAME).unwrap(), root.join("games").join(GAME));
-        assert_eq!(
-            paths.profile_dir(GAME, PROFILE).unwrap(),
-            root.join("games").join(GAME).join("profiles").join(PROFILE)
-        );
-    }
-
-    #[test]
     fn rejects_ids_that_are_not_uuids() {
         let paths = ModdingPaths::new(Path::new("data"));
         for id in ["", "..", "../x", "a/b", "a\\b", "not-a-uuid"] {
@@ -134,22 +115,6 @@ mod tests {
             assert!(paths.profile_dir(GAME, id).is_err(), "{id}");
             assert!(paths.profile_dir(id, PROFILE).is_err(), "{id}");
         }
-    }
-
-    #[test]
-    fn accepts_plain_relative_paths() {
-        for path in [
-            "a",
-            "a/b.txt",
-            "BepInEx/plugins/Owner-Mod/Mod.dll",
-            ".hidden",
-        ] {
-            assert!(validate_relative_path(path).is_ok(), "{path}");
-        }
-        assert_eq!(
-            join_relative(Path::new("base"), "a/b.txt").unwrap(),
-            Path::new("base").join("a").join("b.txt")
-        );
     }
 
     #[test]

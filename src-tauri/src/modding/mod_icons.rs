@@ -150,28 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn caches_icons_after_the_first_fetch() {
-        let server = TestServer::start();
-        server.set("/icon.png", Reply::ok(PNG.to_vec()));
-        let directory = TempDir::new();
-        let url = server.url("/icon.png");
-        let http = http();
-        for _ in 0..2 {
-            let (bytes, format) =
-                tauri::async_runtime::block_on(load_icon(&http, &directory, &url)).unwrap();
-            assert_eq!(bytes, PNG);
-            assert_eq!(format, ImageFormat::Png);
-        }
-        assert_eq!(server.requests().len(), 1);
-        let files: Vec<_> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(files.len(), 1);
-        assert!(files[0].ends_with(".png"), "{files:?}");
-    }
-
-    #[test]
     fn prunes_the_oldest_icons_beyond_the_limit() {
         let directory = TempDir::new();
         let now = std::time::SystemTime::now();

@@ -16,10 +16,10 @@ import { toMessage } from "../utils/errors";
 import { createResource } from "./resource";
 import { appInfo } from "./app-info";
 import { launchGame, type LaunchProfileChoice } from "../services/launch";
-import { getCompatibilityLogsDirectory } from "../services/game-settings";
+import { getCompatibilityLogsDirectory, usesCompatibilityRunner } from "../services/game-settings";
 import { settings } from "./settings";
 import { hideWindow, showWindow } from "../services/window";
-import { describeModdingError } from "../features/modding/modding-model";
+import { describeModdingError } from "../utils/modding-errors";
 
 export const launchStates = createResource<GameLaunchState[]>([], listGameLaunchStates);
 
@@ -130,8 +130,8 @@ export async function playGame(game: Game, profile: LaunchProfileChoice = { kind
     await launchStates.load();
   } catch (error) {
     let message = toMessage(error);
-    // Only Windows executables go through a compatibility runner; native ones have no compatibility logs.
-    if (game.steamInstallPath === null && game.executablePath !== null && /\.exe$/i.test(game.executablePath) && get(appInfo).data.platform === "linux") {
+    // Native executables have no compatibility logs.
+    if (game.steamInstallPath === null && game.executablePath !== null && usesCompatibilityRunner(game, get(appInfo).data.platform)) {
       try {
         message += t(" Log compatibilità: {0}", undefined, [await getCompatibilityLogsDirectory()]);
       } catch (diagnosticsError) {

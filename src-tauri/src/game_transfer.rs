@@ -466,12 +466,11 @@ fn commit_transfer(database: &Database, intent: &TransferIntent) -> Result<(), S
                 ],
             )
             .map_err(database_error)?;
-        transaction
-            .execute(
-                "UPDATE downloads SET final_path = ?2 WHERE id = ?1 AND status = 'installed'",
-                params![intent.game_id, intent.destination.to_string_lossy()],
-            )
-            .map_err(database_error)?;
+        crate::download_queue::store::set_installed_final_path(
+            &transaction,
+            &intent.game_id,
+            &intent.destination.to_string_lossy(),
+        )?;
         transaction
             .execute(
                 "UPDATE game_transfers SET phase = 'committed' WHERE game_id = ?1",

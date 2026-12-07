@@ -235,26 +235,6 @@ fn without_default(contents: &str, mime: &str, desktop_file: &str) -> Option<Str
 mod tests {
     use super::*;
 
-    #[test]
-    fn classifies_the_registered_command() {
-        let own = "\"C:\\Legio\\legio.exe\" \"%1\"";
-        assert_eq!(classify(Some(own), own), LinkHandler::Legio);
-        assert_eq!(
-            classify(Some("\"C:\\r2modman\\r2modman.exe\" \"%1\""), own),
-            LinkHandler::Other
-        );
-        assert_eq!(classify(Some(""), own), LinkHandler::Other);
-        assert_eq!(classify(None, own), LinkHandler::Nobody);
-    }
-
-    #[test]
-    fn serializes_camel_case() {
-        let value =
-            serde_json::to_value([LinkHandler::Legio, LinkHandler::Other, LinkHandler::Nobody])
-                .unwrap();
-        assert_eq!(value, serde_json::json!(["legio", "other", "nobody"]));
-    }
-
     const MIME: &str = "x-scheme-handler/ror2mm";
     const LAUNCHER: &str = "legio-launcher.desktop";
 

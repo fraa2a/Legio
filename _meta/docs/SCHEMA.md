@@ -353,7 +353,7 @@ profiles per game. Profiles of Steam-managed games can only override `arguments`
 
 - [Store manifest parser](../../src-tauri/src/legio_source.rs) and [source cache](../../src-tauri/src/legio_source_cache.rs).
 - [Hydra catalog](../../src-tauri/src/catalog.rs) and [network client](../../src-tauri/src/network.rs).
-- [Download queue](../../src-tauri/src/download_queue.rs), [archive extraction](../../src-tauri/src/archive_install.rs), and [finalization](../../src-tauri/src/finalize_install.rs).
+- [Download queue](../../src-tauri/src/download_queue/mod.rs), [archive extraction](../../src-tauri/src/archive_install.rs), and [finalization](../../src-tauri/src/finalize_install.rs).
 - [Frontend source contract](../../src/lib/services/legio-source.ts) and [download contracts](../../src/lib/services/downloads.ts).
 - [Changelog parser and cache](../../src-tauri/src/changelog.rs).
 - [Update manifest generator](../../scripts/release_manifest.py) and [Tauri configuration](../../src-tauri/tauri.conf.json).

@@ -1,7 +1,13 @@
 import { invoke } from "./invoke";
+import type { Game } from "./local-state";
 
 export type GraphicsRenderer = "runner_default" | "wine_d3d";
 export type WaylandMode = "runner_default" | "disabled" | "native";
+
+// Windows executables, and manual games still without one, run through a compatibility runner on Linux.
+export function usesCompatibilityRunner(game: Game, platform: string): boolean {
+  return platform === "linux" && (game.executablePath === null || /\.exe$/i.test(game.executablePath));
+}
 
 export function isGraphicsRenderer(value: string): value is GraphicsRenderer {
   return value === "runner_default" || value === "wine_d3d";

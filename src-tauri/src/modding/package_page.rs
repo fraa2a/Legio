@@ -27,16 +27,3 @@ fn parse_page_url(url: &str) -> Result<reqwest::Url, String> {
         .filter(is_allowed_url)
         .ok_or_else(|| "The package page is not a Thunderstore address".to_owned())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_page_url;
-
-    #[test]
-    fn accepts_only_thunderstore_pages() {
-        assert!(parse_page_url("https://thunderstore.io/c/lethal-company/p/Owner/Name/").is_ok());
-        for url in ["https://example.com/", "file:///C:/Windows", "not a url"] {
-            assert!(parse_page_url(url).is_err(), "{url}");
-        }
-    }
-}

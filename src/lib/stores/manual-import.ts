@@ -2,13 +2,11 @@ import { t } from "../i18n";
 import { get, writable } from "svelte/store";
 import { pickExecutableFile, pickGameDirectory } from "../services/dialog";
 import {
-  identifyManualGameSteamAppId,
   importManualGame,
   scanGameExecutables,
   setGameExecutable,
   type ExecutableCandidate,
   type GameActionResult,
-  type SteamIdentificationResult,
 } from "../services/manual-import";
 import type { Game } from "../services/local-state";
 import { toMessage } from "../utils/errors";
@@ -50,11 +48,6 @@ export function setScanGameName(gameName: string): void {
 export function chooseCandidate(path: string): void {
   generation++;
   manualImport.update((state) => ({ ...state, selectedPath: path, status: "ready", error: null }));
-}
-
-export function clearSelection(): void {
-  generation++;
-  manualImport.update((state) => ({ ...state, selectedPath: null }));
 }
 
 export async function pickExecutable(startPath?: string | null): Promise<void> {
@@ -155,12 +148,6 @@ export async function importScannedGame(
   } catch (error) {
     return { game, linkingError: toMessage(error), shortcutWarning };
   }
-}
-
-export async function detectManualGameSteamAppId(gameId: string): Promise<SteamIdentificationResult> {
-  const result = await identifyManualGameSteamAppId(gameId);
-  reconcileGame(result.game);
-  return result;
 }
 
 export async function saveExecutableForGame(gameId: string, executablePath: string): Promise<GameActionResult> {

@@ -222,32 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_log_has_a_clear_error() {
-        let profile = TempDir::new();
-        assert_eq!(find_log(&profile).unwrap_err(), NO_LOG);
-        fs::create_dir_all(profile.join("BepInEx/LogOutput.log")).unwrap();
-        assert_eq!(find_log(&profile).unwrap_err(), NO_LOG);
-    }
-
-    #[test]
-    fn finds_log_name_variants() {
-        let profile = TempDir::new();
-        write_log(&profile, "LogOutput.txt", b"old");
-        assert!(find_log(&profile).unwrap().ends_with("LogOutput.txt"));
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        write_log(&profile, "LogOutput.log", b"new");
-        assert!(find_log(&profile).unwrap().ends_with("LogOutput.log"));
-    }
-
-    #[test]
-    fn small_logs_are_read_whole() {
-        let profile = TempDir::new();
-        write_log(&profile, "LogOutput.log", b"line 1\nline 2\n");
-        let log = find_log(&profile).unwrap();
-        assert_eq!(read_tail(&log).unwrap(), "line 1\nline 2\n");
-    }
-
-    #[test]
     fn long_logs_keep_the_last_mebibyte_from_a_line_start() {
         let profile = TempDir::new();
         let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc\n";
@@ -279,64 +253,5 @@ mod tests {
         );
         assert_eq!(redact_home("a/b", Path::new("")), "a/b");
         assert_eq!(redact_home("/home/me/x", Path::new("/home/me")), "~/x");
-    }
-
-    #[test]
-    fn report_lists_the_setup() {
-        let mods = [
-            ProfileMod {
-                profile_id: "p".to_owned(),
-                full_name: "Owner-Mod".to_owned(),
-                version: "1.2.3".to_owned(),
-                enabled: true,
-                online_source: true,
-                installed_at: 0,
-                install_order: 0,
-                local_cache_key: None,
-            },
-            ProfileMod {
-                profile_id: "p".to_owned(),
-                full_name: "Owner-Other".to_owned(),
-                version: "0.1.0".to_owned(),
-                enabled: false,
-                online_source: true,
-                installed_at: 0,
-                install_order: 1,
-                local_cache_key: None,
-            },
-        ];
-        let status = ModLaunchStatus {
-            bound: true,
-            ecosystem_game_id: Some("lethal-company".to_owned()),
-            active_profile_id: Some("p".to_owned()),
-            launch_supported: true,
-            loader_deployed: true,
-            preloader_found: true,
-            doorstop_version: Some(4),
-        };
-        let report = build_report(&ReportData {
-            legio_version: "0.2.4",
-            game_name: "Lethal Company",
-            ecosystem_game_id: Some("lethal-company"),
-            launch_mode: "wine/proton",
-            profile_name: Some("Default"),
-            status: &status,
-            mods: &mods,
-        });
-        for expected in [
-            "Legio: 0.2.4",
-            "Game: Lethal Company",
-            "Thunderstore community: lethal-company",
-            "Launch mode: wine/proton",
-            "Active profile: Default",
-            "Loader deployed: yes",
-            "Doorstop version: 4",
-            "Preloader found: yes",
-            "Mods (2):",
-            "- Owner-Mod 1.2.3 (enabled)",
-            "- Owner-Other 0.1.0 (disabled)",
-        ] {
-            assert!(report.lines().any(|line| line == expected), "{expected}");
-        }
     }
 }

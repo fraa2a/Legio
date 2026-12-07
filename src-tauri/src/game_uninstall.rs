@@ -68,7 +68,7 @@ fn checked_target(database: &Database, id: &str, protected: &[PathBuf]) -> Resul
         return Err("Another library game shares this installation directory".into());
     }
     let libraries = database.with_connection(|connection| {
-        let busy: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE (id=?1 OR target_game_id=?1) AND status NOT IN ('installed','cancelled')) OR EXISTS(SELECT 1 FROM game_transfers WHERE game_id=?1) OR EXISTS(SELECT 1 FROM game_update_journals WHERE game_id=?1)", [id], |row| row.get(0)).map_err(database_error)?;
+        let busy: bool = crate::download_queue::store::blocks_game_change(connection, id)? || connection.query_row("SELECT EXISTS(SELECT 1 FROM game_transfers WHERE game_id=?1) OR EXISTS(SELECT 1 FROM game_update_journals WHERE game_id=?1)", [id], |row| row.get(0)).map_err(database_error)?;
         if busy { return Err("Finish or cancel this game's download, update or transfer before uninstalling".into()); }
         let mut query = connection.prepare("SELECT root FROM game_libraries").map_err(database_error)?;
         query.query_map([], |row| row.get::<_, String>(0)).map_err(database_error)?.collect::<Result<Vec<_>, _>>().map_err(database_error)

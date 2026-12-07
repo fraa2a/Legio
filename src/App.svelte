@@ -5,6 +5,7 @@
   import { gameArtColor } from "./lib/stores/game-accent";
   import { adjustAccent } from "./lib/services/game-accent";
   import { appInfo } from "./lib/stores/app-info";
+  import { isHyprland } from "./lib/services/app";
   import AppBackground from "./lib/components/layout/AppBackground.svelte";
   import { startArtworkSelectionTracking } from "./lib/services/artwork-work";
   import { onMount } from "svelte";
@@ -87,7 +88,7 @@
 
   $effect(() => {
     applyAppearance(document.documentElement, theme, appearance, prefersDark,
-      $appInfo.data.platform === "linux" && $appInfo.data.desktopEnvironment === "hyprland", gameAccent);
+      isHyprland($appInfo.data), gameAccent);
   });
 
   function blockContextMenu(event: MouseEvent) {

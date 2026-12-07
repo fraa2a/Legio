@@ -121,7 +121,7 @@
       {/if}
       <SegmentedControl name="steamgriddb-tab" label={t("Tipo di immagine", $language)} labelHidden
         options={steamGridDbTabs.map((entry) => ({ value: entry.id, label: t(entry.label, $language) }))} value={tab} disabled={applying}
-        onChange={(value) => { tab = value as typeof tab; void loadImages(); }} />
+        onChange={(value) => { tab = value; void loadImages(); }} />
       {#if view === "loading"}
         <div class="grid grid-cols-2 gap-4 sm:grid-cols-3" role="status" aria-label={t("Caricamento...", $language)}>
           {#each [0, 1, 2, 3, 4, 5] as slot (slot)}<Skeleton class="aspect-video w-full" />{/each}

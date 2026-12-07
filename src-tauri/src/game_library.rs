@@ -1,4 +1,5 @@
 use crate::database::{Database, database_error};
+use crate::download_queue::{DownloadStatus, store};
 use crate::library_manifest::{self as manifest, Entry, FILE, Installation, Library, Update};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -192,10 +193,10 @@ pub(crate) fn available_target(
     occupied.push(FILE.into());
     {
         let mut query = connection
-            .prepare("SELECT final_path FROM downloads WHERE status = 'finalizing' UNION ALL SELECT destination FROM game_transfers")
+            .prepare("SELECT final_path FROM downloads WHERE status = ?1 UNION ALL SELECT destination FROM game_transfers")
             .map_err(database_error)?;
         for item in query
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([DownloadStatus::Finalizing], |row| row.get::<_, String>(0))
             .map_err(database_error)?
         {
             let item = PathBuf::from(item.map_err(database_error)?);
@@ -572,14 +573,7 @@ pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Resu
     }
     database.with_connection(|c| {
         let tx = c.unchecked_transaction().map_err(database_error)?;
-        let busy: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM downloads WHERE library_id = ?1 AND status NOT IN ('installed', 'cancelled', 'failed'))",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(database_error)?;
-        if busy {
+        if store::blocks_library_removal(&tx, id)? {
             return Err("Finish or cancel the downloads for this library first".into());
         }
         let mut query = tx
@@ -599,11 +593,7 @@ pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Resu
         }
         drop(query);
         // A failed job retried later installs into the default library instead.
-        tx.execute(
-            "UPDATE downloads SET library_id = NULL WHERE library_id = ?1",
-            [id],
-        )
-        .map_err(database_error)?;
+        store::detach_library(&tx, id)?;
         tx.execute("DELETE FROM game_libraries WHERE id = ?1", [id])
             .map_err(database_error)?;
         tx.commit().map_err(database_error)
@@ -660,8 +650,8 @@ type SnapshotRow = (
 fn snapshot(database: &Database, root: &Path, id: String) -> Result<(Library, i64), String> {
     // The revision is read with the rows so a change made during the path checks keeps the library dirty.
     let (rows, revision) = database.with_connection(|c| {
-        let mut q = c.prepare("SELECT g.id, COALESCE(g.name_override,g.automatic_name), g.installation_root, g.executable_path, g.steam_app_id, g.archive_layout, COALESCE(i.source_sha256,s.url_sha256), i.entry_id, COALESCE(i.installed_version,d.release_version) FROM games g LEFT JOIN game_source_installs i ON i.game_id = g.id LEFT JOIN download_sources s ON s.id = i.source_id LEFT JOIN downloads d ON d.id = g.id AND d.status = 'installed' WHERE g.steam_install_path IS NULL AND g.installation_root IS NOT NULL AND g.executable_path IS NOT NULL ORDER BY g.id").map_err(database_error)?;
-        let rows = q.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<u32>>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?))).map_err(database_error)?
+        let mut q = c.prepare("SELECT g.id, COALESCE(g.name_override,g.automatic_name), g.installation_root, g.executable_path, g.steam_app_id, g.archive_layout, COALESCE(i.source_sha256,s.url_sha256), i.entry_id, COALESCE(i.installed_version,d.release_version) FROM games g LEFT JOIN game_source_installs i ON i.game_id = g.id LEFT JOIN download_sources s ON s.id = i.source_id LEFT JOIN downloads d ON d.id = g.id AND d.status = ?1 WHERE g.steam_install_path IS NULL AND g.installation_root IS NOT NULL AND g.executable_path IS NOT NULL ORDER BY g.id").map_err(database_error)?;
+        let rows = q.query_map([DownloadStatus::Installed], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<u32>>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?))).map_err(database_error)?
             .collect::<Result<Vec<SnapshotRow>, _>>().map_err(database_error)?;
         let revision = c.query_row("SELECT dirty FROM game_libraries WHERE root=?1",[root.to_string_lossy()],|r| r.get(0)).map_err(database_error)?;
         Ok((rows, revision))
@@ -1168,8 +1158,8 @@ pub(crate) fn adopt_existing(database: &Database) -> Result<(), String> {
         }
     }
     let completed: Vec<(String, String, String)> = database.with_connection(|connection| {
-        let mut query = connection.prepare("SELECT d.id, g.installation_root, d.install_token FROM games g JOIN downloads d ON d.id = g.id WHERE d.status = 'installed' AND d.install_token IS NOT NULL AND g.installation_root IS NOT NULL").map_err(database_error)?;
-        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(database_error)?.collect::<Result<_, _>>().map_err(database_error)
+        let mut query = connection.prepare("SELECT d.id, g.installation_root, d.install_token FROM games g JOIN downloads d ON d.id = g.id WHERE d.status = ?1 AND d.install_token IS NOT NULL AND g.installation_root IS NOT NULL").map_err(database_error)?;
+        query.query_map([DownloadStatus::Installed], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(database_error)?.collect::<Result<_, _>>().map_err(database_error)
     })?;
     for (id, root, token) in completed {
         if let Err(error) = clear_install_markers(database, &id, Path::new(&root), &token) {
@@ -1198,15 +1188,7 @@ fn clear_install_markers(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("Could not inspect installation folder: {error}")),
     }
-    database.with_connection(|connection| {
-        connection
-            .execute(
-                "UPDATE downloads SET install_token = NULL WHERE id = ?1",
-                [id],
-            )
-            .map_err(database_error)?;
-        Ok(())
-    })
+    store::clear_install_token(database, id)
 }
 
 #[cfg(test)]

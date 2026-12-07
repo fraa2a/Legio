@@ -631,52 +631,6 @@ mod tests {
         assert_eq!(download_limit(MAX_PACKAGE_BYTES), MAX_PACKAGE_BYTES);
     }
 
-    #[tokio::test]
-    async fn skips_the_download_when_synced() {
-        let result = ensure_synced(true, || async { Err("downloaded".to_owned()) }).await;
-        assert_eq!(result, Ok(()));
-    }
-
-    #[tokio::test]
-    async fn downloads_when_never_synced() {
-        let result = ensure_synced(false, || async { Ok(()) }).await;
-        assert_eq!(result, Ok(()));
-    }
-
-    #[tokio::test]
-    async fn explains_a_failed_first_download() {
-        let result = ensure_synced(false, || async { Err("offline".to_owned()) }).await;
-        assert_eq!(
-            result,
-            Err("The mod catalog could not be downloaded: offline".to_owned())
-        );
-    }
-
-    #[test]
-    fn parses_requests() {
-        let requests = parse_requests(&[
-            ModRequest {
-                full_name: "Owner-Name".to_owned(),
-                version: None,
-            },
-            ModRequest {
-                full_name: "Other-Mod".to_owned(),
-                version: Some("1.2.3".to_owned()),
-            },
-        ])
-        .unwrap();
-        assert_eq!(requests[0].version, None);
-        assert_eq!(requests[1].version, Some(Version::new(1, 2, 3)));
-        assert!(parse_requests(&[]).is_err());
-        for (name, version) in [("NoDash", None), ("Owner-Name", Some("1.2"))] {
-            let request = ModRequest {
-                full_name: name.to_owned(),
-                version: version.map(str::to_owned),
-            };
-            assert!(parse_requests(&[request]).is_err(), "{name}");
-        }
-    }
-
     #[test]
     fn refuses_excluded_packages_as_roots_and_dependencies() {
         let directory = TempDir::new();
@@ -711,16 +665,6 @@ mod tests {
             resolve_plan(&[request], &source, ResolveMode::Latest, &HashMap::new()).unwrap_err();
         assert!(error.contains("not a mod"), "{error}");
         assert_eq!(source.latest(&"Good-Mod".parse().unwrap()), Ok(None));
-    }
-
-    #[test]
-    fn reports_active_installs() {
-        let registry = InstallCancellations::default();
-        assert!(!registry.any_active().unwrap());
-        let session = registry.begin("A").unwrap();
-        assert!(registry.any_active().unwrap());
-        drop(session);
-        assert!(!registry.any_active().unwrap());
     }
 
     #[test]

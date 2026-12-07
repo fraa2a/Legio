@@ -1,7 +1,6 @@
 //! Local HTTP server, zip fixtures, a fake package source and a database-backed profile for modding tests.
 
 use std::{
-    cell::Cell,
     collections::{BTreeMap, HashMap},
     io::{Cursor, Read, Write},
     net::{TcpListener, TcpStream},
@@ -54,7 +53,6 @@ struct FakePackage {
 #[derive(Default)]
 pub(super) struct FakeRepo {
     packages: BTreeMap<PackageVersionId, FakePackage>,
-    fetches: Cell<usize>,
 }
 
 impl FakeRepo {
@@ -79,7 +77,6 @@ impl FakeRepo {
         package: &ResolvedPackage,
         destination: &Path,
     ) -> Result<(), String> {
-        self.fetches.set(self.fetches.get() + 1);
         let found = self
             .packages
             .get(&package.id)
@@ -91,10 +88,6 @@ impl FakeRepo {
             .collect();
         write_zip(destination, &entries);
         Ok(())
-    }
-
-    pub(super) fn fetch_count(&self) -> usize {
-        self.fetches.get()
     }
 
     fn resolved(&self, id: &PackageVersionId) -> ResolvedPackage {

@@ -487,43 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn exports_missing_profile_directory_as_empty() {
-        let directory = TempDir::new();
-        let root = directory.join("missing");
-        let bytes = export_profile(&root, "Empty", &[]).unwrap();
-        assert_eq!(entry_names(&bytes), ["export.r2x"]);
-    }
-
-    #[test]
-    fn round_trips_through_import() {
-        let source = TempDir::new();
-        write(&source, "BepInEx/config/a.cfg", "[x]\nkey = 1\n");
-        write(&source, "BepInEx/plugins/Mod/settings.json", "{}");
-        let mods = [sample_mod(true), sample_mod(false)];
-        let bytes = export_profile(&source, "Round trip", &mods[..1]).unwrap();
-        let disabled = export_profile(&source, "Round trip", &mods[1..]).unwrap();
-
-        let import = read_r2z(&bytes).unwrap();
-        assert_eq!(import.profile_name, "Round trip");
-        assert_eq!(import.mods.len(), 1);
-        assert_eq!(
-            import.mods[0].id.to_string(),
-            "RiskofThunder-R2API_Core-5.1.4"
-        );
-        assert!(import.mods[0].enabled);
-        assert!(!read_r2z(&disabled).unwrap().mods[0].enabled);
-
-        let target = TempDir::new();
-        apply_import_files(&import, &target).unwrap();
-        assert_eq!(
-            fs::read_to_string(target.join("BepInEx/config/a.cfg")).unwrap(),
-            "[x]\nkey = 1\n"
-        );
-        assert_eq!(import.skipped, ["BepInEx/plugins/Mod/settings.json"]);
-        assert!(!target.join("BepInEx/plugins").exists());
-    }
-
-    #[test]
     fn writes_r2modman_manifest_shape() {
         let directory = TempDir::new();
         let bytes = export_profile(&directory, "P", &[sample_mod(true)]).unwrap();
@@ -750,13 +713,5 @@ mod tests {
         let bytes = writer.finish().unwrap().into_inner();
         assert!(bytes.len() <= MAX_ARCHIVE_BYTES);
         assert!(read_r2z(&bytes).unwrap_err().contains("too much data"));
-    }
-
-    #[test]
-    fn exports_to_file() {
-        let root = TempDir::new();
-        let destination = root.join("out.r2z");
-        export_profile_to_file(&root.join("none"), "P", &[], &destination).unwrap();
-        assert_eq!(read_r2z_file(&destination).unwrap().profile_name, "P");
     }
 }

@@ -5,7 +5,7 @@ import { artworkPacket, createModuleLoader, dataModule } from "./test_module_loa
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
-for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLImageElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLImageElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "CustomEvent", "customElements", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");
@@ -263,7 +263,7 @@ test("logging settings default off and application and network toggles persist i
     "src/lib/services/appearance": dataModule("export const defaultAppearance = () => ({});"),
     "src/lib/stores/downloads": dataModule("export const installedFolder = { load: async () => {} };"),
     "src/lib/stores/app-info": dataModule(storeImport + 'export const appInfo = writable({data:{platform:"windows"}});'),
-    "src/lib/services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => null;"),
+    "src/lib/services/game-settings": dataModule('export const getCompatibilityLogsDirectory = async () => null; export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
     "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
     "src/lib/components/ui/ConfirmDialog.svelte": dataModule("export default () => {};"),
   };

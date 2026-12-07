@@ -1,9 +1,11 @@
 use crate::{
     database::{Database, DatabaseState, database_error},
-    download_queue::DownloadQueueState,
+    download_queue::{
+        DownloadQueueState, DownloadStatus, PauseReason,
+        store::{self, PolicyRow},
+    },
     game_lifecycle::{GameLaunchManager, GameStatus},
 };
-use rusqlite::params;
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
@@ -83,16 +85,6 @@ pub(crate) fn external_busy(root: &std::path::Path) -> Result<bool, String> {
     }
 }
 
-struct PolicyJob {
-    id: String,
-    target: Option<String>,
-    status: String,
-    previous: Option<String>,
-    manual: bool,
-    automatic: bool,
-    interrupted: bool,
-}
-
 pub(crate) fn sync(
     database: &Database,
     manager: &GameLaunchManager,
@@ -103,10 +95,7 @@ pub(crate) fn sync(
         .list()?
         .iter()
         .any(|state| state.status != GameStatus::Idle);
-    let jobs: Vec<PolicyJob> = database.with_connection(|connection| {
-        let mut query = connection.prepare("SELECT id,target_game_id,status,pause_reason,manual_override,automatic_update,interrupted_by_game FROM downloads WHERE status IN ('queued','downloading','waiting','paused') ORDER BY queue_position,created_at,id").map_err(database_error)?;
-        query.query_map([], |row| Ok(PolicyJob { id:row.get(0)?, target:row.get(1)?, status:row.get(2)?, previous:row.get(3)?, manual:row.get(4)?, automatic:row.get(5)?, interrupted:row.get(6)? })).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
-    })?;
+    let jobs = store::policy_jobs(database)?;
     if jobs.is_empty() {
         return Ok(false);
     }
@@ -139,41 +128,70 @@ pub(crate) fn sync(
     playing |= !blocked.is_empty();
     database.with_connection(|connection| {
         let transaction = connection.unchecked_transaction().map_err(database_error)?;
-        for PolicyJob { id, target, status, previous, manual, automatic, interrupted } in &jobs {
+        for PolicyRow {
+            id,
+            target,
+            status,
+            pause_reason: previous,
+            manual,
+            automatic,
+            interrupted,
+        } in &jobs
+        {
+            let downloading = *status == DownloadStatus::Downloading;
             if let Some(error) = target.as_ref().and_then(|game| unavailable.get(game)) {
-                transaction.execute("UPDATE downloads SET status = 'failed', error = ?2, pause_reason = NULL, speed_bps = 0, eta_seconds = NULL WHERE id = ?1", params![id, error]).map_err(database_error)?;
-                if status == "downloading" { interruptions.push(id.clone()); }
+                store::fail_held(&transaction, id, error)?;
+                if downloading {
+                    interruptions.push(id.clone());
+                }
                 changed = true;
                 continue;
             }
-            let reason = if target.as_ref().is_some_and(|game| blocked.contains(game)) { Some("game_running") }
-                else if *automatic && !settings.automatic_game_updates { Some("automatic_disabled") }
-                else if playing && !settings.download_while_playing && !manual { Some("playing") } else { None };
-            if status == "paused" && previous.as_deref() == Some("game_running") && !interrupted && !target.as_ref().is_some_and(|game| blocked.contains(game)) {
-                transaction.execute("UPDATE downloads SET pause_reason = NULL WHERE id = ?1", [id]).map_err(database_error)?;
+            let held_by_game = target.as_ref().is_some_and(|game| blocked.contains(game));
+            let reason = if held_by_game {
+                Some(PauseReason::GameRunning)
+            } else if *automatic && !settings.automatic_game_updates {
+                Some(PauseReason::AutomaticDisabled)
+            } else if playing && !settings.download_while_playing && !manual {
+                Some(PauseReason::Playing)
+            } else {
+                None
+            };
+            let paused = *status == DownloadStatus::Paused;
+            if paused
+                && *previous == Some(PauseReason::GameRunning)
+                && !interrupted
+                && !held_by_game
+            {
+                store::clear_hold(&transaction, id)?;
                 changed = true;
                 continue;
             }
             if let Some(reason) = reason {
-                if status == "paused" && previous.is_none() && reason != "game_running" { continue; }
-                if status == "paused" && previous.as_deref() == Some(reason) { continue; }
-                changed = true;
-                transaction.execute("UPDATE downloads SET status = 'paused', pause_reason = ?2, speed_bps = 0, eta_seconds = NULL, interrupted_by_game = interrupted_by_game OR ?3 WHERE id = ?1", params![id,reason,reason == "game_running" && (status != "paused" || previous.is_some())]).map_err(database_error)?;
-                if status == "downloading" { interruptions.push(id.clone()); }
-            } else if previous.is_some() {
-                transaction.execute("UPDATE downloads SET status = 'queued', pause_reason = NULL, error = NULL WHERE id = ?1", [id]).map_err(database_error)?;
-                if *interrupted {
-                    transaction.execute("UPDATE downloads SET queue_position = (SELECT COALESCE(MIN(queue_position),0) - 1 FROM downloads), interrupted_by_game = 0 WHERE id = ?1", [id]).map_err(database_error)?;
-                    restored_priority = true;
+                if paused && previous.is_none() && reason != PauseReason::GameRunning {
+                    continue;
                 }
+                if paused && *previous == Some(reason) {
+                    continue;
+                }
+                changed = true;
+                let interrupted_now =
+                    reason == PauseReason::GameRunning && (!paused || previous.is_some());
+                store::hold(&transaction, id, reason, interrupted_now)?;
+                if downloading {
+                    interruptions.push(id.clone());
+                }
+            } else if previous.is_some() {
+                store::release(&transaction, id, *interrupted)?;
+                restored_priority |= *interrupted;
                 changed = true;
             }
         }
         if restored_priority {
-            for PolicyJob { id, status, .. } in &jobs {
-                if status == "downloading" && !interruptions.contains(id) {
-                    transaction.execute("UPDATE downloads SET status = 'queued', speed_bps = 0, eta_seconds = NULL WHERE id = ?1", [id]).map_err(database_error)?;
-                    interruptions.push(id.clone());
+            for job in &jobs {
+                if job.status == DownloadStatus::Downloading && !interruptions.contains(&job.id) {
+                    store::yield_transfer(&transaction, &job.id)?;
+                    interruptions.push(job.id.clone());
                 }
             }
         }
@@ -206,13 +224,7 @@ pub(crate) fn protect_launch<R: Runtime>(app: &AppHandle<R>, game_id: &str) -> R
             }
         }
     }
-    let ids: Vec<String> = database.with_connection(|connection| {
-        let mut query = connection.prepare("SELECT id FROM downloads WHERE target_game_id = ?1 AND status IN ('queued','downloading','waiting','paused')").map_err(database_error)?;
-        let ids = query.query_map([game_id], |row| row.get(0)).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)?;
-        connection.execute("UPDATE downloads SET status = 'paused', pause_reason = 'game_running', interrupted_by_game = interrupted_by_game OR (status != 'paused' OR pause_reason IS NOT NULL), speed_bps = 0, eta_seconds = NULL WHERE target_game_id = ?1 AND status IN ('queued','downloading','waiting','paused')", [game_id]).map_err(database_error)?;
-        Ok(ids)
-    })?;
-    for id in ids {
+    for id in store::hold_for_launch(database, game_id)? {
         app.state::<DownloadQueueState>().interrupt(&id)?;
     }
     Ok(())
@@ -229,15 +241,7 @@ pub(crate) fn manual_start(
             .iter()
             .any(|state| state.status != GameStatus::Idle)
     {
-        database.with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE downloads SET manual_override = 1 WHERE id = ?1",
-                    [id],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })?;
+        store::set_manual_override(database, id)?;
     }
     Ok(())
 }
@@ -292,9 +296,13 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let database = worker.state::<DatabaseState>();
                 let database = database.database()?;
-                let changed = sync(database, &worker.state::<GameLaunchManager>(), &worker.state::<DownloadQueueState>())?;
-                let pending = database.with_connection(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE status IN ('queued','downloading','waiting','paused','downloaded','staging','staged','finalizing'))",[],|row| row.get::<_,bool>(0)).map_err(database_error))?;
-                Ok::<_,String>((changed,pending))
+                let changed = sync(
+                    database,
+                    &worker.state::<GameLaunchManager>(),
+                    &worker.state::<DownloadQueueState>(),
+                )?;
+                let pending = store::has_jobs_in_progress(database)?;
+                Ok::<_, String>((changed, pending))
             })
             .await;
             match result {
@@ -319,6 +327,7 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     #[test]
     fn idle_policy_does_not_load_unused_settings() {

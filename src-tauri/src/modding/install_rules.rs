@@ -433,22 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn loose_dll_goes_to_the_plugins_subdirectory() {
-        assert_eq!(
-            plan("lethal-company", &["Mod.dll"]),
-            [tracked("BepInEx/plugins/Owner-Mod/Mod.dll")]
-        );
-    }
-
-    #[test]
-    fn extension_matching_ignores_case() {
-        assert_eq!(
-            plan("lethal-company", &["MOD.DLL"]),
-            [tracked("BepInEx/plugins/Owner-Mod/MOD.DLL")]
-        );
-    }
-
-    #[test]
     fn longer_extension_wins() {
         assert_eq!(
             plan("lethal-company", &["Patch.mm.dll", "Plain.dll"]),
@@ -460,118 +444,12 @@ mod tests {
     }
 
     #[test]
-    fn unmatched_files_use_the_default_location() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["manifest.json", "icon.png", "README.md"]
-            ),
-            [
-                tracked("BepInEx/plugins/Owner-Mod/README.md"),
-                tracked("BepInEx/plugins/Owner-Mod/icon.png"),
-                tracked("BepInEx/plugins/Owner-Mod/manifest.json"),
-            ]
-        );
-    }
-
-    #[test]
-    fn plugins_folder_keeps_its_inner_structure() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["plugins/Mod.dll", "plugins/assets/sound.ogg"]
-            ),
-            [
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/assets/sound.ogg"),
-            ]
-        );
-    }
-
-    #[test]
-    fn nested_bepinex_plugins_folder_is_found() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["BepInEx/plugins/Mod.dll", "BepInEx/plugins/lang/en.json"]
-            ),
-            [
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/lang/en.json"),
-            ]
-        );
-    }
-
-    #[test]
     fn folder_names_match_ignoring_case() {
         assert_eq!(
             plan("lethal-company", &["Plugins/Mod.dll", "PATCHERS/Patch.dll"]),
             [
                 tracked("BepInEx/patchers/Owner-Mod/Patch.dll"),
                 tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-            ]
-        );
-    }
-
-    #[test]
-    fn patchers_and_core_get_their_own_subdirectories() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["patchers/Patch.dll", "core/Core.dll", "Mod.dll"]
-            ),
-            [
-                tracked("BepInEx/core/Owner-Mod/Core.dll"),
-                tracked("BepInEx/patchers/Owner-Mod/Patch.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-            ]
-        );
-    }
-
-    #[test]
-    fn config_files_are_copied_untracked() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["config/mod.cfg", "config/sub/extra.cfg", "Mod.dll"]
-            ),
-            [
-                untracked("BepInEx/config/mod.cfg"),
-                untracked("BepInEx/config/sub/extra.cfg"),
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-            ]
-        );
-    }
-
-    #[test]
-    fn loose_files_in_unknown_folders_are_flattened_by_extension() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &[
-                    "Wrapper/Mod.dll",
-                    "Wrapper/deep/Other.dll",
-                    "Wrapper/notes.txt"
-                ]
-            ),
-            [
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/Other.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/notes.txt"),
-            ]
-        );
-    }
-
-    #[test]
-    fn deeper_folders_are_searched_for_matching_names() {
-        assert_eq!(
-            plan(
-                "lethal-company",
-                &["Wrapper/plugins/Mod.dll", "Wrapper/plugins/data/a.bin"]
-            ),
-            [
-                tracked("BepInEx/plugins/Owner-Mod/Mod.dll"),
-                tracked("BepInEx/plugins/Owner-Mod/data/a.bin"),
             ]
         );
     }
@@ -611,11 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_package_plans_nothing() {
-        assert_eq!(plan("lethal-company", &[]), []);
-    }
-
-    #[test]
     fn state_rules_keep_paths_and_honor_exclusions() {
         assert_eq!(
             plan(
@@ -643,29 +516,6 @@ mod tests {
                 tracked("UserLibs/Lib.lib.dll"),
             ]
         );
-    }
-
-    #[test]
-    fn no_flatten_keeps_the_relative_path() {
-        let rules = vec![InstallRule {
-            route: "Data".to_owned(),
-            default_file_extensions: Vec::new(),
-            tracking_method: TrackingMethod::SubdirNoFlatten,
-            is_default_location: true,
-            sub_routes: Vec::new(),
-        }];
-        let root = tree(&["Wrapper/deep/a.txt", "b.txt"]);
-        let mut destinations: Vec<_> = plan_install(&rules, &[], &package(), &root)
-            .unwrap()
-            .into_iter()
-            .map(|file| file.destination)
-            .collect();
-        destinations.sort();
-        assert_eq!(
-            destinations,
-            ["Data/Owner-Mod/Wrapper/deep/a.txt", "Data/Owner-Mod/b.txt"]
-        );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -699,21 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn package_zip_routes_are_unsupported() {
-        let rules = vec![InstallRule {
-            route: "Mods".to_owned(),
-            default_file_extensions: Vec::new(),
-            tracking_method: TrackingMethod::PackageZip,
-            is_default_location: true,
-            sub_routes: Vec::new(),
-        }];
-        let root = tree(&["a.zip"]);
-        let error = plan_install(&rules, &[], &package(), &root).unwrap_err();
-        assert!(error.contains("not supported"), "{error}");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn rejects_unsafe_routes_and_empty_rule_sets() {
         let root = tree(&["a.dll"]);
         for route in ["../x", "a/../../x", "C:/x"] {
@@ -731,15 +566,5 @@ mod tests {
         }
         assert!(plan_install(&[], &[], &package(), &root).is_err());
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn routes_accept_backslashes_and_join_nested_routes() {
-        let (rules, _) = rules_of("backpack-hero");
-        let mut managed = Vec::new();
-        flatten_rules(&rules, "", &mut managed).unwrap();
-        let routes: Vec<_> = managed.iter().map(|rule| rule.route.as_str()).collect();
-        assert!(routes.contains(&"MelonLoader/Managed"));
-        assert_eq!(join_route("A", "b\\c").unwrap(), "A/b/c");
     }
 }

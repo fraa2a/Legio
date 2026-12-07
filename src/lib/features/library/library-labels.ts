@@ -36,7 +36,7 @@ export function originLabel(origin: LibraryOrigin, language: Language): string {
   return origin === "steam" ? "Steam" : t("Locale", language);
 }
 
-export function formatPlaytime(milliseconds: number): string {
+export function formatPlaytimeShort(milliseconds: number): string {
   const hours = Math.floor(milliseconds / 3600000);
   if (hours >= 1) return `${hours}h`;
   return `${Math.floor(milliseconds / 60000)}m`;

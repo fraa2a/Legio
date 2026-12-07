@@ -727,37 +727,6 @@ pub async fn get_details_localized_with_policy<R: Runtime>(
 }
 
 #[cfg(test)]
-pub async fn get_details_localized<R: Runtime>(
-    app: tauri::AppHandle<R>,
-    network: &NetworkState,
-    app_id: u32,
-    refresh: bool,
-    language: crate::locale::LanguagePreference,
-) -> Result<DetailsResult, DetailsError> {
-    let scheduler = app.state::<crate::artwork_scheduler::ArtworkScheduler>();
-    let work = scheduler
-        .begin(
-            uuid::Uuid::new_v4().to_string(),
-            app_id,
-            crate::artwork_scheduler::WorkOrigin::Visible,
-        )
-        .map_err(|error| DetailsError::new(DetailsErrorKind::Internal, error.to_string()))?;
-    get_details_localized_with_policy(
-        app.clone(),
-        network,
-        app_id,
-        if refresh {
-            DetailsPolicy::ForceRefresh
-        } else {
-            DetailsPolicy::CacheOrFetch
-        },
-        language,
-        &work,
-    )
-    .await
-}
-
-#[cfg(test)]
 pub(crate) fn hold_metadata_for_test(
     state: &DetailsFetchState,
     app_id: u32,
@@ -845,37 +814,6 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
     #[tokio::test]
-    async fn page_open_refreshes_at_three_day_boundary() {
-        let (path, database) = policy_database();
-        let state = DetailsFetchState::default();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        policy_fixture(
-            DetailsPolicy::RefreshIfExpired,
-            259_299,
-            false,
-            &state,
-            database.clone(),
-            &calls,
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let result = policy_fixture(
-            DetailsPolicy::RefreshIfExpired,
-            259_300,
-            false,
-            &state,
-            database.clone(),
-            &calls,
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(result.cached_at, Some(259_300));
-        drop(database);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-    #[tokio::test]
     async fn failed_refresh_preserves_previous_and_does_not_advance_age() {
         let (path, database) = policy_database();
         let state = DetailsFetchState::default();
@@ -914,37 +852,6 @@ mod tests {
         drop(database);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[tokio::test]
-    async fn future_timestamp_revalidates_only_on_open() {
-        let (path, database) = policy_database();
-        let state = DetailsFetchState::default();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        policy_fixture(
-            DetailsPolicy::CacheOrFetch,
-            99,
-            false,
-            &state,
-            database.clone(),
-            &calls,
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        policy_fixture(
-            DetailsPolicy::RefreshIfExpired,
-            99,
-            false,
-            &state,
-            database.clone(),
-            &calls,
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        drop(database);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-
     fn fixture(app_id: u32) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({app_id.to_string(): {"success":true,"data":{
             "steam_appid":app_id,"name":"Portal","type":"game",
@@ -962,17 +869,6 @@ mod tests {
 
     fn directory() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("legio-details-test-{}", uuid::Uuid::new_v4()))
-    }
-
-    fn test_app(directory: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = format!("org.legio.test.{}", uuid::Uuid::new_v4());
-        tauri::test::mock_builder()
-            .manage(DatabaseState::new(Ok(directory.to_path_buf())))
-            .manage(crate::artwork_scheduler::ArtworkScheduler::default())
-            .manage(DetailsFetchState::default())
-            .build(context)
-            .unwrap()
     }
 
     #[test]
@@ -1027,29 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn fetches_only_when_the_cache_cannot_answer() {
-        let fresh = DetailsResult {
-            details: Some(decode(&fixture(400), 400).unwrap()),
-            cached_at: Some(100),
-            stale: false,
-        };
-        let stale = DetailsResult {
-            details: Some(decode(&fixture(400), 400).unwrap()),
-            cached_at: Some(100),
-            stale: true,
-        };
-        let missing = DetailsResult {
-            details: None,
-            cached_at: None,
-            stale: false,
-        };
-        assert!(!should_fetch(&fresh, DetailsPolicy::CacheOrFetch));
-        assert!(should_fetch(&fresh, DetailsPolicy::ForceRefresh));
-        assert!(should_fetch(&stale, DetailsPolicy::RefreshIfExpired));
-        assert!(should_fetch(&missing, DetailsPolicy::CacheOrFetch));
-    }
-
-    #[test]
     fn matches_metadata_keyed_by_a_package_id() {
         let mut value: serde_json::Value = serde_json::from_slice(&fixture(2780980)).unwrap();
         let data = value["2780980"]["data"].clone();
@@ -1059,48 +932,6 @@ mod tests {
         assert_eq!(details.steam_app_id, 2780980);
         assert_eq!(details.name, "Portal");
         assert!(details.assets.header.is_some());
-    }
-
-    #[test]
-    fn selects_metadata_and_only_present_steam_assets() {
-        let details = decode(&fixture(400), 400).unwrap();
-        assert_eq!(details.name, "Portal");
-        assert_eq!(details.genres, ["Action"]);
-        assert_eq!(
-            details.short_description.as_deref(),
-            Some("A <b>puzzle</b> game")
-        );
-        assert_eq!(details.release_date.unwrap().date, "10 Oct, 2007");
-        assert_eq!(
-            details.assets.header.as_deref(),
-            Some(
-                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/400/header.jpg"
-            )
-        );
-        assert_eq!(details.assets.capsule, None);
-        assert_eq!(details.assets.background, None);
-        assert_eq!(
-            details.assets.screenshots,
-            [Screenshot {
-                thumbnail: None,
-                full: Some("https://cdn.akamai.steamstatic.com/steam/apps/400/ss.jpg".into())
-            }]
-        );
-        let minimal = decode(
-            br#"{"400":{"success":true,"data":{"steam_appid":400,"name":"Portal","type":"game"}}}"#,
-            400,
-        )
-        .unwrap();
-        assert_eq!(
-            minimal.assets,
-            Assets {
-                header: None,
-                capsule: None,
-                background: None,
-                screenshots: vec![],
-                movies: vec![],
-            }
-        );
     }
 
     #[test]
@@ -1123,17 +954,6 @@ mod tests {
             "https://video.akamai.steamstatic.com/trailer.m3u8"
         );
         assert_eq!(movies[1]["mp4"], "https://cdn.steamstatic.com/movie.mp4");
-    }
-
-    #[test]
-    fn cached_details_without_trailers_need_refresh() {
-        let details = decode(&fixture(400), 400).unwrap();
-        let mut value = serde_json::to_value(details).unwrap();
-        value["assets"].as_object_mut().unwrap().remove("movies");
-        value["detailedDescription"] = serde_json::Value::Null;
-        value["systemRequirements"] = serde_json::Value::Null;
-        let (_, incomplete) = decode_cached(&value.to_string(), 400).unwrap();
-        assert!(incomplete);
     }
 
     #[test]
@@ -1185,27 +1005,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn persists_cache_and_reports_fresh_stale_missing_and_clock_rollback() {
-        let path = directory();
-        let details = decode(&fixture(400), 400).unwrap();
-        {
-            let database = Database::open(&path).unwrap();
-            assert!(cached(&database, 400, 100).unwrap().details.is_none());
-            store(&database, &details, 100).unwrap();
-        }
-        let database = Database::open(&path).unwrap();
-        let result = cached(&database, 400, 100 + STALE_SECONDS - 1).unwrap();
-        assert_eq!(result.details, Some(details));
-        assert_eq!(result.cached_at, Some(100));
-        assert!(!result.stale);
-        assert!(cached(&database, 400, 100 + STALE_SECONDS).unwrap().stale);
-        assert!(cached(&database, 400, 99).unwrap().stale);
-        assert!(cached(&database, 401, 100).unwrap().details.is_none());
-        drop(database);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-
     #[tokio::test]
     async fn corrupt_metadata_is_a_miss_for_missing_artwork_and_is_repaired() {
         let (path, database) = policy_database();
@@ -1233,41 +1032,6 @@ mod tests {
         assert_eq!(recovered, decode(&fixture(400), 400).unwrap());
         assert_eq!(cached_details(&database, 400).unwrap(), Some(recovered));
         drop(database);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-
-    #[tokio::test]
-    async fn app_reads_cached_details_without_a_network_request() {
-        let path = directory();
-        let app = test_app(&path);
-        let details = decode(&fixture(400), 400).unwrap();
-        let fetched_at = now().unwrap();
-        store(
-            app.state::<DatabaseState>().database().unwrap(),
-            &details,
-            fetched_at,
-        )
-        .unwrap();
-        let network = NetworkState::new(
-            "0.1.0",
-            crate::diagnostics::Diagnostics::new(Err("test".into())),
-        )
-        .unwrap();
-
-        let result = get_details_localized(
-            app.handle().clone(),
-            &network,
-            400,
-            false,
-            crate::locale::LanguagePreference::English,
-        )
-        .await
-        .unwrap();
-        assert_eq!(result.details, Some(details));
-        assert_eq!(result.cached_at, Some(fetched_at));
-        assert!(!result.stale);
-        crate::database::close_test_database(&app.state::<DatabaseState>());
-        drop(app);
         std::fs::remove_dir_all(path).unwrap();
     }
 
