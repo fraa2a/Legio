@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{
     database::{DatabaseState, Game},
@@ -37,50 +37,31 @@ pub(crate) struct LaunchInspection {
     pub target_account_name: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SteamLaunchResult {
-    pub game_id: String,
-    pub steam_app_id: u32,
-}
-
 pub(crate) fn inspect(app: &AppHandle, game_id: &str) -> Result<LaunchInspection, String> {
     let game = app.state::<DatabaseState>().database()?.game(game_id)?;
     inspect_game(&game)
 }
 
-pub(crate) fn launch(
-    app: &AppHandle,
+/// Starts a Steam game with its final launch arguments, switching to the game's
+/// saved Steam account first when needed.
+pub(crate) fn launch<R: Runtime>(
+    app: &AppHandle<R>,
     game_id: &str,
     confirm_account_switch: bool,
-    profile: Option<&crate::database::LaunchOverrides>,
+    arguments: &[String],
     cancel: &AtomicBool,
-) -> Result<SteamLaunchResult, String> {
+) -> Result<(), String> {
     let _guard = LAUNCH_LOCK
         .lock()
         .map_err(|_| "Steam launch is unavailable after an earlier task failed".to_owned())?;
     steam_process::check_cancelled(cancel)?;
     let game = app.state::<DatabaseState>().database()?.game(game_id)?;
     let steam_app_id = launch_app_id(&game)?;
-    let mut config = app
-        .state::<DatabaseState>()
-        .database()?
-        .steam_launch_config(game_id)?;
-    if let Some(profile) = profile {
-        config = profile.resolve_steam(config);
-    }
-    let mut arguments = config.arguments;
-    if let Some(plan) = crate::modding::launch::prepare_launch(app, &game)? {
-        arguments.extend(plan.arguments);
-    }
     let steam_root = steam_local::find_steam_root_for_game(&game)?;
     let Some(target_id) = game.steam_account_id.as_deref() else {
         steam_process::ensure_running(&steam_root, SWITCH_TIMEOUT, cancel)?;
-        steam_process::request_game_launch(&steam_root, steam_app_id, &arguments, cancel)?;
-        return Ok(SteamLaunchResult {
-            game_id: game.id,
-            steam_app_id,
-        });
+        steam_process::request_game_launch(&steam_root, steam_app_id, arguments, cancel)?;
+        return Ok(());
     };
 
     saved_account_name(&steam_root, target_id)?;
@@ -91,11 +72,8 @@ pub(crate) fn launch(
         None
     };
     if steam_running && current_id.as_deref() == Some(target_id) {
-        steam_process::request_game_launch(&steam_root, steam_app_id, &arguments, cancel)?;
-        return Ok(SteamLaunchResult {
-            game_id: game.id,
-            steam_app_id,
-        });
+        steam_process::request_game_launch(&steam_root, steam_app_id, arguments, cancel)?;
+        return Ok(());
     }
     // Closing an idle Steam loses nothing, so only a running game needs confirmation.
     if steam_running && !confirm_account_switch && steam_process::is_game_running(&steam_root)? {
@@ -127,11 +105,7 @@ pub(crate) fn launch(
         SWITCH_TIMEOUT,
         cancel,
     )?;
-    steam_process::request_game_launch(&steam_root, steam_app_id, &arguments, cancel)?;
-    Ok(SteamLaunchResult {
-        game_id: game.id,
-        steam_app_id,
-    })
+    steam_process::request_game_launch(&steam_root, steam_app_id, arguments, cancel)
 }
 
 fn inspect_game(game: &Game) -> Result<LaunchInspection, String> {
