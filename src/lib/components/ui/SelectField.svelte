@@ -1,4 +1,4 @@
-<script lang="ts">
+<script lang="ts" generics="T extends string">
   import { tick } from "svelte";
   import { placePopover } from "../../utils/popover-placement";
   import { reducedMotion } from "../../utils/motion";
@@ -19,12 +19,12 @@
     id: string;
     label: string;
     labelHidden?: boolean;
-    value: string;
-    options: { value: string; label: string }[];
+    value: T;
+    options: { value: T; label: string }[];
     disabled?: boolean;
     borderless?: boolean;
     variant?: "default" | "hero" | "toolbar";
-    onChange?: (value: string) => void;
+    onChange?: (value: T) => void;
     class?: string;
   } = $props();
 
@@ -124,7 +124,7 @@
     closing = false;
   }
 
-  function choose(next: string): void {
+  function choose(next: T): void {
     if (onChange) onChange(next);
     else value = next;
     close(true);

@@ -255,7 +255,7 @@
           { value: "dependencies", label: t("Dipendenze", $language) },
         ]}
         value={view}
-        onChange={(value) => (view = value as ModTabView)}
+        onChange={(value) => (view = value)}
       />
       {#if view === "dependencies"}
         {#if version === null || version.dependencies.length === 0}
