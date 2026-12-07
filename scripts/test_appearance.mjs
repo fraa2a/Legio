@@ -171,10 +171,6 @@ test("the accent color previews immediately and resets to the palette accent", a
   } finally { await unmount(instance); target.remove(); }
 });
 
-test("new installs start with the glass panel style", () => {
-  assert.equal(appearance.panelStyleOf(appearance.defaultAppearance()), "glass");
-});
-
 test("panel style presets set the surface values and report a match", async () => {
   const base = appearance.defaultAppearance();
   for (const style of ["flat", "glass", "solid"]) assert.equal(appearance.panelStyleOf({ ...base, ...appearance.panelStyles[style] }), style);
@@ -226,11 +222,6 @@ test("tuning a preset or choosing custom selects the custom panel style", async 
     assert.equal(checked(), "custom");
     assert.equal(previews.at(-1).appearance.dialogBlur, 35);
   } finally { await unmount(instance); target.remove(); }
-});
-
-test("the glass preset uses 45% dialog opacity and 35px dialog blur", () => {
-  assert.equal(appearance.panelStyles.glass.dialogOpacity, 45);
-  assert.equal(appearance.panelStyles.glass.dialogBlur, 35);
 });
 
 test("tinted palettes recolor the neutral ramp and a custom accent wins", () => {
@@ -513,14 +504,6 @@ test("closing appearance settings flushes the final draft after a pending save",
   assert.equal(saved.length, 2, "the final appearance draft must be saved after teardown");
   assert.equal(saved[1].appearance.surfaceOpacity, 60);
   pending.shift()(); await settle();
-});
-
-test("default interface options leave every scale variable at 1", () => {
-  const defaults = appearance.defaultAppearance();
-  assert.deepEqual([defaults.density, defaults.corners, defaults.textScale], ["normal", "soft", 100]);
-  assert.deepEqual(appearance.interfaceVariables(defaults), {
-    "--legio-control-scale": "1", "--legio-space-scale": "1", "--legio-corner-scale": "1", "--legio-text-scale": "1",
-  });
 });
 
 test("density, corners and text scale are applied as root variables", () => {

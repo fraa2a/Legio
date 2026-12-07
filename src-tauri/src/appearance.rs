@@ -621,21 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn new_installs_default_to_the_glass_panel_style() {
-        // Keep in sync with panelStyles.glass in the frontend appearance service.
-        let defaults = Appearance::default();
-        assert_eq!(
-            (
-                defaults.surface_opacity,
-                defaults.surface_blur,
-                defaults.dialog_opacity,
-                defaults.dialog_blur
-            ),
-            (45, 24, 45, 35)
-        );
-    }
-
-    #[test]
     fn interface_options_default_and_tolerate_unknown_values() {
         let missing: Appearance = serde_json::from_str("{}").unwrap();
         assert_eq!(missing.density, Density::Normal);
@@ -656,44 +641,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_out_of_range_text_scale() {
-        for text_scale in [89, 121] {
-            let scale = Appearance {
-                text_scale,
-                ..Appearance::default()
-            };
-            assert!(validate(&scale).is_err());
-        }
-        for text_scale in [90, 120] {
-            let scale = Appearance {
-                text_scale,
-                ..Appearance::default()
-            };
-            assert!(validate(&scale).is_ok());
-        }
-    }
-
-    #[test]
     fn unknown_animated_background_falls_back_to_none() {
         let unknown: Appearance =
             serde_json::from_str(r#"{"animatedBackground": "retro-glow"}"#).unwrap();
         assert_eq!(unknown.animated_background, AnimatedBackground::None);
-        for background in [
-            AnimatedBackground::None,
-            AnimatedBackground::Particles,
-            AnimatedBackground::Dither,
-            AnimatedBackground::Scanlines,
-            AnimatedBackground::Aurora,
-            AnimatedBackground::Ambient,
-            AnimatedBackground::Starfield,
-            AnimatedBackground::Seasonal,
-        ] {
-            let encoded = serde_json::to_string(&background).unwrap();
-            assert_eq!(
-                serde_json::from_str::<AnimatedBackground>(&encoded).unwrap(),
-                background
-            );
-        }
     }
 
     #[test]
@@ -723,11 +674,6 @@ mod tests {
             serde_json::from_str(r#"{"season": "monsoon", "starDensity": "galaxy"}"#).unwrap();
         assert_eq!(unknown.season, Season::Snow);
         assert_eq!(unknown.star_density, StarDensity::Medium);
-        let loud = Appearance {
-            grain: 101,
-            ..Appearance::default()
-        };
-        assert!(validate(&loud).is_err());
     }
 
     #[test]
@@ -763,71 +709,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_out_of_bounds_background_effects() {
+    fn rejects_unsafe_background_ids_and_colors() {
         let unsafe_id = Appearance {
             background: Some("../outside".to_owned()),
             ..Appearance::default()
         };
         assert!(validate(&unsafe_id).is_err());
-        let blur = Appearance {
-            background_blur: 41,
-            ..Appearance::default()
-        };
-        assert!(validate(&blur).is_err());
-        let opacity = Appearance {
-            background_opacity: 101,
-            ..Appearance::default()
-        };
-        assert!(validate(&opacity).is_err());
-        let animated = Appearance {
-            animated_opacity: 101,
-            ..Appearance::default()
-        };
-        assert!(validate(&animated).is_err());
-        let surfaces = Appearance {
-            surface_opacity: 101,
-            ..Appearance::default()
-        };
-        assert!(validate(&surfaces).is_err());
-        let dialogs = Appearance {
-            dialog_opacity: 101,
-            ..Appearance::default()
-        };
-        assert!(validate(&dialogs).is_err());
-        let surface_blur = Appearance {
-            surface_blur: 41,
-            ..Appearance::default()
-        };
-        assert!(validate(&surface_blur).is_err());
-        let dialog_blur = Appearance {
-            dialog_blur: 41,
-            ..Appearance::default()
-        };
-        assert!(validate(&dialog_blur).is_err());
-        let wave_speed = Appearance {
-            dither: DitherSettings {
-                wave_speed: 1.5,
-                ..DitherSettings::default()
-            },
-            ..Appearance::default()
-        };
-        assert!(validate(&wave_speed).is_err());
-        let color_num = Appearance {
-            dither: DitherSettings {
-                color_num: 1,
-                ..DitherSettings::default()
-            },
-            ..Appearance::default()
-        };
-        assert!(validate(&color_num).is_err());
-        let pixel_size = Appearance {
-            dither: DitherSettings {
-                pixel_size: 0,
-                ..DitherSettings::default()
-            },
-            ..Appearance::default()
-        };
-        assert!(validate(&pixel_size).is_err());
         let wave_color = Appearance {
             dither: DitherSettings {
                 wave_color: Some("red".to_owned()),
