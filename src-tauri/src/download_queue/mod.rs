@@ -9,10 +9,6 @@ use reqwest::{
     Response, StatusCode,
     header::{CONTENT_RANGE, ETAG, HeaderMap, IF_RANGE, RANGE},
 };
-use rusqlite::{
-    OptionalExtension, params,
-    types::{FromSql, FromSqlError, ValueRef},
-};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
@@ -26,6 +22,13 @@ use crate::{
     download_selection::{Layout, MirrorPlan, PartLayout},
     finalize_install,
 };
+
+mod status;
+pub(crate) mod store;
+
+pub(crate) use status::{DownloadStatus, PauseReason};
+pub(crate) use store::pause_overview;
+use store::{change_status, claim, finish, has_status, list, recover, status};
 
 /// Position of a multipart download: the part being written and how many there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,7 +55,7 @@ pub struct DownloadJob {
     error: Option<String>,
     updated_at: i64,
     target_game_id: Option<String>,
-    pause_reason: Option<String>,
+    pause_reason: Option<PauseReason>,
     automatic_update: bool,
     source_id: Option<String>,
     source_entry_id: Option<String>,
@@ -93,65 +96,9 @@ impl DownloadActions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum DownloadStatus {
-    Queued,
-    Downloading,
-    Waiting,
-    Paused,
-    Failed,
-    Downloaded,
-    Staging,
-    Staged,
-    Finalizing,
-    Installed,
-    Cancelled,
-}
-
 impl DownloadJob {
     pub(crate) fn id(&self) -> &str {
         &self.id
-    }
-}
-
-impl DownloadStatus {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::Downloading => "downloading",
-            Self::Waiting => "waiting",
-            Self::Paused => "paused",
-            Self::Failed => "failed",
-            Self::Downloaded => "downloaded",
-            Self::Staging => "staging",
-            Self::Staged => "staged",
-            Self::Finalizing => "finalizing",
-            Self::Installed => "installed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-}
-
-impl FromSql for DownloadStatus {
-    fn column_result(value: ValueRef<'_>) -> Result<Self, FromSqlError> {
-        match value.as_str()? {
-            "queued" => Ok(Self::Queued),
-            "downloading" => Ok(Self::Downloading),
-            "waiting" => Ok(Self::Waiting),
-            "paused" => Ok(Self::Paused),
-            "failed" => Ok(Self::Failed),
-            "downloaded" => Ok(Self::Downloaded),
-            "staging" => Ok(Self::Staging),
-            "staged" => Ok(Self::Staged),
-            "finalizing" => Ok(Self::Finalizing),
-            "installed" => Ok(Self::Installed),
-            "cancelled" => Ok(Self::Cancelled),
-            value => Err(FromSqlError::Other(Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Unknown download status: {value}"),
-            )))),
-        }
     }
 }
 
@@ -424,132 +371,10 @@ async fn remove_parts_async(
 }
 
 fn stored_layout(database: &Database, id: &str) -> Result<Option<PartLayout>, String> {
-    let stored: Option<String> = database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT mirror_plan FROM downloads WHERE id = ?1",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(db_error)
-    })?;
-    stored
+    store::mirror_plan(database, id)?
         .map(|stored| MirrorPlan::load(&stored).map(|plan| plan.parts))
         .transpose()
         .map(Option::flatten)
-}
-
-fn db_error(error: rusqlite::Error) -> String {
-    format!("Local download database error: {error}")
-}
-
-fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadJob> {
-    let hash: String = row.get(10)?;
-    let updated_at: i64 = row.get(12)?;
-    let app_id: i64 = row.get(1)?;
-    let size: i64 = row.get(4)?;
-    let downloaded: i64 = row.get(5)?;
-    let speed: i64 = row.get(6)?;
-    let eta: Option<i64> = row.get(7)?;
-    let plan: Option<String> = row.get(18)?;
-    let downloaded_bytes = u64::try_from(downloaded)
-        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(5, downloaded))?;
-    let status: DownloadStatus = row.get(8)?;
-    let error: Option<String> = row.get(9)?;
-    // An unreadable plan fails the transfer with its own error; the list still shows the job.
-    let parts = plan
-        .and_then(|plan| MirrorPlan::load(&plan).ok())
-        .and_then(|plan| plan.parts)
-        .map(|layout| PartProgress {
-            current: layout.current(downloaded_bytes),
-            total: layout.parts.len(),
-        });
-    Ok(DownloadJob {
-        id: row.get(0)?,
-        steam_app_id: u32::try_from(app_id)
-            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, app_id))?,
-        name: row.get(2)?,
-        release_version: row.get(3)?,
-        sha256: (!hash.is_empty()).then_some(hash),
-        url: row.get(11)?,
-        size_bytes: u64::try_from(size)
-            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, size))?,
-        downloaded_bytes,
-        speed_bps: u64::try_from(speed)
-            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(6, speed))?,
-        eta_seconds: eta
-            .map(|value| {
-                u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, value))
-            })
-            .transpose()?,
-        // Rows cannot see staging tasks; `list_downloads` adds them.
-        actions: DownloadActions::new(status, error.is_some(), false),
-        status,
-        error,
-        updated_at,
-        target_game_id: row.get(13)?,
-        pause_reason: row.get(14)?,
-        automatic_update: row.get(15)?,
-        source_id: row.get(16)?,
-        source_entry_id: row.get(17)?,
-        parts,
-    })
-}
-
-fn list(database: &Database) -> Result<Vec<DownloadJob>, String> {
-    database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare(
-                "SELECT id, steam_app_id, name, release_version, size_bytes, downloaded_bytes,
-                    speed_bps, eta_seconds, status, error, sha256, url, updated_at, target_game_id, pause_reason, automatic_update, source_id, source_entry_id, mirror_plan
-                 FROM downloads ORDER BY queue_position, created_at, id",
-            )
-            .map_err(db_error)?;
-        statement
-            .query_map([], job_from_row)
-            .map_err(db_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_error)
-    })
-}
-
-/// Moves `id` from one of `from` to `to` and returns the previous status.
-fn change_status(
-    database: &Database,
-    id: &str,
-    from: &[DownloadStatus],
-    to: DownloadStatus,
-) -> Result<String, String> {
-    change_status_with(database, id, from, to, "")
-}
-
-/// `change_status` that also applies `assignments`, a fixed `, column = value` SQL
-/// fragment, in the same UPDATE so the transition is never half applied.
-fn change_status_with(
-    database: &Database,
-    id: &str,
-    from: &[DownloadStatus],
-    to: DownloadStatus,
-    assignments: &'static str,
-) -> Result<String, String> {
-    let id = Uuid::parse_str(id)
-        .map_err(|_| "Download ID is invalid".to_owned())?
-        .to_string();
-    let updated = now_seconds()?;
-    database.with_connection(|connection| {
-        let status: Option<String> = connection.query_row(
-            "SELECT status FROM downloads WHERE id = ?1", [&id], |row| row.get(0),
-        ).optional().map_err(db_error)?;
-        let Some(status) = status else { return Err("Download was not found".to_owned()); };
-        if !from.iter().any(|candidate| candidate.as_str() == status) {
-            return Err(format!("Cannot {} a {status} download", to.as_str()));
-        }
-        connection.execute(
-            &format!("UPDATE downloads SET status = ?2, error = NULL, speed_bps = 0, eta_seconds = NULL, updated_at = ?3{assignments} WHERE id = ?1"),
-            params![id, to.as_str(), updated],
-        ).map_err(db_error)?;
-        Ok(status)
-    })
 }
 
 #[cfg(test)]
@@ -714,40 +539,26 @@ pub(crate) fn enqueue_prepared(
     }
     .map(|plan| plan.save())
     .transpose()?;
-    database.with_connection(|connection| {
-        // Checked under the same lock as the insert so a concurrent library removal cannot slip in.
-        if let Some(library) = library_id {
-            let registered: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM game_libraries WHERE id = ?1)",
-                    [library],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)?;
-            if !registered {
-                return Err(crate::game_library::UNAVAILABLE_LIBRARY.to_owned());
-            }
-        }
-        connection
-            .execute(
-                "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256,
-             size_bytes, status, created_at, updated_at, source_verified, queue_position, source_id, source_entry_id, target_game_id, automatic_update, mirror_plan, published_size_bytes, library_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?8, ?9, ?8, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                params![
-                    id,
-                    app_id,
-                    entry.name,
-                    entry.release.version,
-                    entry.download.url,
-                    entry.download.sha256.as_deref().unwrap_or(""),
-                    size,
-                    created,
-                    source_verified, source_id, entry.id, update.map(|value| value.0), update.is_some_and(|value| value.1), mirror_plan, published_size, library_id
-                ],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    })?;
+    store::insert(
+        database,
+        &store::NewRow {
+            id: &id,
+            app_id,
+            name: &entry.name,
+            release_version: &entry.release.version,
+            url: &entry.download.url,
+            sha256: entry.download.sha256.as_deref().unwrap_or(""),
+            size,
+            created,
+            source_verified,
+            source_id: &source_id,
+            source_entry_id: entry.id.as_deref(),
+            update,
+            mirror_plan,
+            published_size,
+            library_id,
+        },
+    )?;
     Ok(DownloadJob {
         id,
         steam_app_id: app_id,
@@ -769,92 +580,6 @@ pub(crate) fn enqueue_prepared(
         source_entry_id: entry.id.clone(),
         parts: None,
         actions: DownloadActions::new(DownloadStatus::Queued, false, false),
-    })
-}
-
-fn claim(database: &Database) -> Result<Option<Transfer>, String> {
-    database.with_connection(|connection| {
-        let row: Option<(String, String, i64, Option<String>, String)> = connection.query_row(
-            "SELECT id, url, size_bytes, etag, sha256 FROM downloads WHERE status = 'queued' ORDER BY queue_position, created_at, id LIMIT 1",
-            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        ).optional().map_err(db_error)?;
-        let Some((id, url, size, etag, hash)) = row else { return Ok(None); };
-        connection.execute(
-            "UPDATE downloads SET status = 'downloading', updated_at = ?2 WHERE id = ?1",
-            params![id, now_seconds()?],
-        ).map_err(db_error)?;
-        Ok(Some(Transfer { id, url, size: u64::try_from(size).map_err(|_| "Invalid stored download size".to_owned())?, etag, plain_http: PlainHttp::for_hash(Some(&hash)) }))
-    })
-}
-
-fn status(database: &Database, id: &str) -> Result<String, String> {
-    database.with_connection(|connection| {
-        connection
-            .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .map_err(db_error)
-    })
-}
-
-fn clear_error(database: &Database, id: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection
-            .execute("UPDATE downloads SET error = NULL WHERE id = ?1", [id])
-            .map_err(db_error)?;
-        Ok(())
-    })
-}
-
-fn update_progress(
-    database: &Database,
-    id: &str,
-    bytes: u64,
-    speed: u64,
-    remaining: Option<u64>,
-    etag: Option<&str>,
-) -> Result<(), String> {
-    let bytes =
-        i64::try_from(bytes).map_err(|_| "Download exceeds local storage limits".to_owned())?;
-    let speed = i64::try_from(speed).unwrap_or(i64::MAX);
-    let remaining = remaining.and_then(|value| i64::try_from(value).ok());
-    database.with_connection(|connection| {
-        connection
-            .execute(
-                "UPDATE downloads SET downloaded_bytes = ?2, speed_bps = ?3, eta_seconds = ?4,
-             etag = ?5, updated_at = ?6 WHERE id = ?1 AND status = 'downloading'",
-                params![id, bytes, speed, remaining, etag, now_seconds()?],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    })
-}
-
-fn finish(
-    database: &Database,
-    id: &str,
-    to: DownloadStatus,
-    error: Option<String>,
-) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection
-            .execute(
-                "UPDATE downloads SET status = ?2, error = ?3, speed_bps = 0, eta_seconds = NULL,
-             updated_at = ?4 WHERE id = ?1 AND status = 'downloading'",
-                params![id, to.as_str(), error, now_seconds()?],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    })
-}
-
-fn recover(database: &Database) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection.execute(
-            "UPDATE downloads SET status = 'queued', speed_bps = 0, eta_seconds = NULL WHERE status = 'downloading'",
-            [],
-        ).map_err(db_error)?;
-        Ok(())
     })
 }
 
@@ -900,27 +625,7 @@ fn stage_one(queue: &DownloadQueueState, database: &Database, id: &str) -> Resul
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (hash, verified) = database.with_connection(|connection| {
-        let row: Option<(String, String, bool)> = connection
-            .query_row(
-                "SELECT sha256, status, source_verified FROM downloads WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(db_error)?;
-        let Some((hash, status, verified)) = row else {
-            return Err("Download was not found".into());
-        };
-        if status != "downloaded" {
-            return Err(format!("Cannot stage a {status} download"));
-        }
-        connection.execute(
-            "UPDATE downloads SET status = 'staging', error = NULL, updated_at = ?2 WHERE id = ?1",
-            params![id, now_seconds()?],
-        ).map_err(db_error)?;
-        Ok((hash, verified))
-    })?;
+    let (hash, verified) = store::mark_staging(database, &id)?;
 
     let outcome: Result<PathBuf, String> = (|| {
         if verified && hash.is_empty() {
@@ -950,13 +655,7 @@ fn stage_one(queue: &DownloadQueueState, database: &Database, id: &str) -> Resul
     })();
     match outcome {
         Ok(stage) => {
-            let persisted = database.with_connection(|connection| {
-                connection.execute(
-                    "UPDATE downloads SET status = 'staged', staged_path = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'staging'",
-                    params![id, stage.to_string_lossy(), now_seconds()?],
-                ).map_err(db_error)?;
-                Ok(())
-            });
+            let persisted = store::mark_staged(database, &id, &stage.to_string_lossy());
             if let Err(error) = persisted {
                 return match remove_stage(&stage) {
                     Ok(()) => Err(format!(
@@ -970,13 +669,8 @@ fn stage_one(queue: &DownloadQueueState, database: &Database, id: &str) -> Resul
             Ok(stage)
         }
         Err(error) => {
-            database.with_connection(|connection| {
-                connection.execute(
-                    "UPDATE downloads SET status = 'failed', error = ?2, staged_path = NULL, updated_at = ?3 WHERE id = ?1 AND status = 'staging'",
-                    params![id, error, now_seconds()?],
-                ).map_err(db_error)?;
-                Ok(())
-            }).map_err(|db| format!("{error}; could not save failure: {db}"))?;
+            store::end_staging(database, &id, DownloadStatus::Failed, Some(error.as_str()))
+                .map_err(|db| format!("{error}; could not save failure: {db}"))?;
             Err(error)
         }
     }
@@ -1004,27 +698,15 @@ fn completion_notification(
     if !settings.download_notifications {
         return Ok(None);
     }
-    database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT name FROM downloads WHERE id = ?1 AND status = 'installed'",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(db_error)
-            .map(|name| {
-                name.map(|name| {
-                    (
-                        settings
-                            .language
-                            .text("Download completato", "Download complete")
-                            .to_owned(),
-                        name,
-                    )
-                })
-            })
-    })
+    Ok(store::installed_name(database, id)?.map(|name| {
+        (
+            settings
+                .language
+                .text("Download completato", "Download complete")
+                .to_owned(),
+            name,
+        )
+    }))
 }
 
 fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
@@ -1057,11 +739,11 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             {
                 return Ok(false);
             }
-            let extracted = status(database, &job_id)? == "downloaded";
+            let extracted = status(database, &job_id)? == DownloadStatus::Downloaded;
             if extracted {
                 stage_one(&worker.state::<DownloadQueueState>(), database, &job_id)?;
             }
-            if status(database, &job_id)? != "staged" {
+            if status(database, &job_id)? != DownloadStatus::Staged {
                 return Ok(extracted);
             }
             let downloads = worker.state::<DownloadQueueState>().directory()?;
@@ -1118,10 +800,13 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
         let job_id = id.clone();
         let saved_error = error.clone();
         let persisted = tauri::async_runtime::spawn_blocking(move || {
-                worker.state::<DatabaseState>().database()?.with_connection(|connection| {
-                    connection.execute("UPDATE downloads SET error = ?2, status = CASE WHEN status = 'staging' THEN 'failed' ELSE status END WHERE id = ?1", params![job_id,saved_error]).map_err(db_error)?; Ok(())
-                })
-            }).await;
+            store::record_install_failure(
+                worker.state::<DatabaseState>().database()?,
+                &job_id,
+                &saved_error,
+            )
+        })
+        .await;
         crate::application_log::failure(
             "automatic_game_installation",
             format!("{error}; failure persistence: {persisted:?}"),
@@ -1131,10 +816,10 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
 }
 
 pub(crate) fn schedule_installations<R: Runtime>(app: &AppHandle<R>) {
-    let ids = app.state::<DatabaseState>().database().and_then(|database| database.with_connection(|connection| {
-        let mut query = connection.prepare("SELECT id FROM downloads WHERE status IN ('downloaded','staged') AND error IS NULL ORDER BY queue_position,created_at,id").map_err(db_error)?;
-        query.query_map([], |row| row.get::<_, String>(0)).map_err(db_error)?.collect::<Result<Vec<_>,_>>().map_err(db_error)
-    }));
+    let ids = app
+        .state::<DatabaseState>()
+        .database()
+        .and_then(store::installable_ids);
     match ids {
         Ok(ids) => {
             for id in ids {
@@ -1146,17 +831,7 @@ pub(crate) fn schedule_installations<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn recover_staging(queue: &DownloadQueueState, database: &Database) -> Result<(), String> {
-    let ids: Vec<String> = database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare("SELECT id FROM downloads WHERE status = 'staging'")
-            .map_err(db_error)?;
-        statement
-            .query_map([], |row| row.get(0))
-            .map_err(db_error)?
-            .collect::<Result<_, _>>()
-            .map_err(db_error)
-    })?;
-    for id in ids {
+    for id in store::ids_with_status(database, DownloadStatus::Staging)? {
         let recovered = (|| {
             let stage = queue.path(&id, "stage")?;
             remove_stage(&stage)?;
@@ -1165,22 +840,16 @@ fn recover_staging(queue: &DownloadQueueState, database: &Database) -> Result<()
                 None => vec![queue.path(&id, "archive")?],
             };
             Ok::<_, String>(if files.iter().all(|file| file.is_file()) {
-                "downloaded"
+                DownloadStatus::Downloaded
             } else {
-                "queued"
+                DownloadStatus::Queued
             })
         })();
         let (next, error) = match recovered {
             Ok(next) => (next, None),
-            Err(error) => ("failed", Some(error)),
+            Err(error) => (DownloadStatus::Failed, Some(error)),
         };
-        database.with_connection(|connection| {
-            connection.execute(
-                "UPDATE downloads SET status = ?2, error = ?3, staged_path = NULL, updated_at = ?4 WHERE id = ?1 AND status = 'staging'",
-                params![id, next, error, now_seconds()?],
-            ).map_err(db_error)?;
-            Ok(())
-        })?;
+        store::end_staging(database, &id, next, error.as_deref())?;
     }
     Ok(())
 }
@@ -1191,16 +860,6 @@ fn remove_partial(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
-}
-
-fn cancellation_error(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection.execute(
-            "UPDATE downloads SET error = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'cancelled'",
-            params![id, error, now_seconds()?],
-        ).map_err(db_error)?;
-        Ok(())
-    })
 }
 
 /// A part file still open by an active transfer may refuse removal; the
@@ -1222,34 +881,12 @@ fn remove_cancelled_files(
 }
 
 fn clean_cancelled(queue: &DownloadQueueState, database: &Database) -> Result<(), String> {
-    let ids: Vec<String> = database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare("SELECT id FROM downloads WHERE status = 'cancelled'")
-            .map_err(db_error)?;
-        statement
-            .query_map([], |row| row.get(0))
-            .map_err(db_error)?
-            .collect::<Result<_, _>>()
-            .map_err(db_error)
-    })?;
-    for id in ids {
+    for id in store::ids_with_status(database, DownloadStatus::Cancelled)? {
         if let Err(error) = remove_cancelled_files(queue, &id, false) {
-            cancellation_error(database, &id, &error)?;
+            store::set_error_in(database, &id, DownloadStatus::Cancelled, &error)?;
         }
     }
     Ok(())
-}
-
-fn has_status(database: &Database, status: DownloadStatus) -> Result<bool, String> {
-    database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM downloads WHERE status = ?1)",
-                [status.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(db_error)
-    })
 }
 
 /// True while any job can still progress or finish installing. Failed jobs and
@@ -1266,31 +903,13 @@ pub(crate) fn has_unfinished_work(
     if processing {
         return Ok(true);
     }
-    database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM downloads WHERE status IN ('queued','downloading','waiting') OR (status = 'paused' AND pause_reason IS NOT 'automatic_disabled') OR (status IN ('downloaded','staging','staged','finalizing') AND error IS NULL))",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(db_error)
-    })
-}
-
-fn wake_waiting(database: &Database) -> Result<bool, String> {
-    database.with_connection(|connection| {
-        let count = connection.execute(
-            "UPDATE downloads SET status = 'queued', error = NULL, updated_at = ?1 WHERE status = 'waiting'",
-            [now_seconds()?],
-        ).map_err(db_error)?;
-        Ok(count > 0)
-    })
+    store::has_unfinished_work(database)
 }
 
 pub(crate) async fn resume_waiting<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let database_app = app.clone();
     let resumed = tauri::async_runtime::spawn_blocking(move || {
-        wake_waiting(database_app.state::<DatabaseState>().database()?)
+        store::wake_waiting(database_app.state::<DatabaseState>().database()?)
     })
     .await
     .map_err(|error| format!("Waiting download resume task failed: {error}"))??;
@@ -1400,7 +1019,7 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     spawn_staging(&app, &job.id);
                 }
                 Err(error) => {
-                    if status(&database, &job.id)? == "downloading" {
+                    if status(&database, &job.id)? == DownloadStatus::Downloading {
                         let waiting =
                             matches!(error, TransferError::Network(_) | TransferError::Server(_));
                         finish(
@@ -1416,7 +1035,7 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     }
                 }
             }
-            if status(&database, &job.id)? == "cancelled" {
+            if status(&database, &job.id)? == DownloadStatus::Cancelled {
                 let queue = app.state::<DownloadQueueState>();
                 let path = queue.path(&job.id, "part")?;
                 // A part may have finished between the cancel and the transfer stopping.
@@ -1426,7 +1045,7 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                         remove_part_files(&queue.directory()?, &job.id, PartFiles::All, false)
                     });
                 if let Err(message) = removed {
-                    cancellation_error(&database, &job.id, &message)?;
+                    store::set_error_in(&database, &job.id, DownloadStatus::Cancelled, &message)?;
                 }
             }
             Ok::<_, String>(())
@@ -1517,7 +1136,7 @@ async fn persist_progress(
     let id = id.to_owned();
     let etag = etag.map(str::to_owned);
     tauri::async_runtime::spawn_blocking(move || {
-        update_progress(&database, &id, bytes, speed, eta, etag.as_deref())
+        store::update_progress(&database, &id, bytes, speed, eta, etag.as_deref())
     })
     .await
     .map_err(|error| format!("Progress task failed: {error}"))?
@@ -1609,25 +1228,16 @@ async fn transfer<F: std::future::Future<Output = bool>>(
     if tauri::async_runtime::spawn_blocking(move || status(&checker, &check_id))
         .await
         .map_err(|error| error.to_string())??
-        != "downloading"
+        != DownloadStatus::Downloading
     {
         return Err(TransferError::Stopped);
     }
     let reader = database.clone();
     let id = job.id.clone();
-    let stored: Option<String> = tauri::async_runtime::spawn_blocking(move || {
-        reader.with_connection(|connection| {
-            connection
-                .query_row(
-                    "SELECT mirror_plan FROM downloads WHERE id=?1",
-                    [&id],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let stored: Option<String> =
+        tauri::async_runtime::spawn_blocking(move || store::mirror_plan(&reader, &id))
+            .await
+            .map_err(|error| error.to_string())??;
     let Some(stored) = stored else {
         return transfer_once(queue, database, job, &mut stopped, None).await;
     };
@@ -1729,16 +1339,11 @@ async fn save_mirror_state(
     let job = job.clone();
     let plan = plan.save()?;
     let changed = tauri::async_runtime::spawn_blocking(move || {
-        database.with_connection(|connection| {
-            let changed = if reset {
-                connection.execute("UPDATE downloads SET url=?2,size_bytes=?3,downloaded_bytes=0,speed_bps=0,eta_seconds=NULL,etag=NULL,mirror_plan=?4 WHERE id=?1 AND status='downloading'", params![job.id,job.url,i64::try_from(job.size).map_err(|_| "Download exceeds local storage limits")?,plan]).map_err(db_error)?
-            } else {
-                connection.execute("UPDATE downloads SET mirror_plan=?2 WHERE id=?1 AND status='downloading'", params![job.id,plan]).map_err(db_error)?
-            };
-            Ok(changed)
-        })
-    }).await.map_err(|error| error.to_string())??;
-    if changed == 0 {
+        store::save_mirror_state(&database, &job, &plan, reset)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if !changed {
         return Err(TransferError::Stopped);
     }
     Ok(())
@@ -1821,19 +1426,10 @@ async fn accept_archive_size(
 ) -> Result<(), TransferError> {
     let reader = database.clone();
     let id = job.id.clone();
-    let published: Option<i64> = tauri::async_runtime::spawn_blocking(move || {
-        reader.with_connection(|connection| {
-            connection
-                .query_row(
-                    "SELECT published_size_bytes FROM downloads WHERE id=?1",
-                    [&id],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let published: Option<i64> =
+        tauri::async_runtime::spawn_blocking(move || store::published_size(&reader, &id))
+            .await
+            .map_err(|error| error.to_string())??;
     let published = published
         .map(u64::try_from)
         .transpose()
@@ -1847,19 +1443,9 @@ async fn accept_archive_size(
         let writer = database.clone();
         let id = job.id.clone();
         let size = i64::try_from(actual).map_err(|_| "Download exceeds local storage limits")?;
-        tauri::async_runtime::spawn_blocking(move || {
-            writer.with_connection(|connection| {
-                connection
-                    .execute(
-                        "UPDATE downloads SET size_bytes=?2 WHERE id=?1",
-                        params![id, size],
-                    )
-                    .map_err(db_error)?;
-                Ok(())
-            })
-        })
-        .await
-        .map_err(|error| error.to_string())??;
+        tauri::async_runtime::spawn_blocking(move || store::set_size(&writer, &id, size))
+            .await
+            .map_err(|error| error.to_string())??;
         job.size = actual;
     }
     Ok(())
@@ -2313,13 +1899,7 @@ const RESUMABLE: [DownloadStatus; 2] = [DownloadStatus::Paused, DownloadStatus::
 fn pause_job(app: &AppHandle, id: &str) -> Result<(), String> {
     let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
     let _operation = manager.operation()?;
-    change_status_with(
-        app.state::<DatabaseState>().database()?,
-        id,
-        &PAUSABLE,
-        DownloadStatus::Paused,
-        ", pause_reason = NULL, interrupted_by_game = 0",
-    )?;
+    store::pause_manual(app.state::<DatabaseState>().database()?, id, &PAUSABLE)?;
     app.state::<DownloadQueueState>().interrupt(id)
 }
 
@@ -2329,13 +1909,7 @@ fn resume_job(app: &AppHandle, id: &str) -> Result<(), String> {
     let database_state = app.state::<DatabaseState>();
     let database = database_state.database()?;
     crate::download_policy::require_resumable(database, &manager, id)?;
-    change_status_with(
-        database,
-        id,
-        &RESUMABLE,
-        DownloadStatus::Queued,
-        ", manual_override = 1, automatic_update = 0, pause_reason = NULL",
-    )?;
+    store::resume_manual(database, id, &RESUMABLE)?;
     Ok(())
 }
 
@@ -2358,36 +1932,6 @@ pub async fn resume_download(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether any download can be paused, and whether any was paused by the user.
-pub(crate) fn pause_overview(database: &Database) -> Result<(bool, bool), String> {
-    database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT COALESCE(MAX(status IN ('queued','downloading','waiting')), 0),
-                    COALESCE(MAX(status = 'paused' AND pause_reason IS NULL), 0)
-                 FROM downloads",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(db_error)
-    })
-}
-
-fn ids_where(database: &Database, condition: &str) -> Result<Vec<String>, String> {
-    database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT id FROM downloads WHERE {condition} ORDER BY queue_position, created_at, id"
-            ))
-            .map_err(db_error)?;
-        statement
-            .query_map([], |row| row.get(0))
-            .map_err(db_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_error)
-    })
-}
-
 /// Applies `change` to every job and reports the first failure after trying all of them.
 fn change_each(
     app: &AppHandle,
@@ -2407,10 +1951,7 @@ fn change_each(
 pub(crate) async fn pause_all(app: AppHandle) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let ids = ids_where(
-            app.state::<DatabaseState>().database()?,
-            "status IN ('queued','downloading','waiting')",
-        )?;
+        let ids = store::active_ids(app.state::<DatabaseState>().database()?)?;
         change_each(&app, ids, pause_job)
     })
     .await
@@ -2422,10 +1963,7 @@ pub(crate) async fn resume_all(app: AppHandle) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     let worker_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let ids = ids_where(
-            app.state::<DatabaseState>().database()?,
-            "status = 'paused' AND pause_reason IS NULL",
-        )?;
+        let ids = store::user_paused_ids(app.state::<DatabaseState>().database()?)?;
         change_each(&app, ids, resume_job)
     })
     .await
@@ -2449,17 +1987,17 @@ pub async fn retry_download<R: Runtime>(app: AppHandle<R>, id: String) -> Result
         let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
         let _operation = manager.operation()?;
         crate::download_policy::require_resumable(database, &manager, &id)?;
-        match status(database, &id)?.as_str() {
+        match status(database, &id)? {
             // Clearing the error lets schedule_installations stage the archive again.
-            "downloaded" => return clear_error(database, &id),
-            "staged" => {
+            DownloadStatus::Downloaded => return store::clear_error(database, &id),
+            DownloadStatus::Staged => {
                 crate::overlay_update::recover(database)?;
                 if let Some(game) = crate::game_updates::target(database, &id)? {
                     crate::overlay_update::ensure_launchable(database, &game)?;
                 }
-                return clear_error(database, &id);
+                return store::clear_error(database, &id);
             }
-            "finalizing" => {
+            DownloadStatus::Finalizing => {
                 let data_dir = app
                     .path()
                     .app_data_dir()
@@ -2480,26 +2018,7 @@ pub async fn retry_download<R: Runtime>(app: AppHandle<R>, id: String) -> Result
             &[DownloadStatus::Failed],
             DownloadStatus::Queued,
         )?;
-        database.with_connection(|connection| {
-            let stored: Option<String> = connection
-                .query_row(
-                    "SELECT mirror_plan FROM downloads WHERE id=?1",
-                    [&id],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)?;
-            if let Some(stored) = stored {
-                let mut plan = MirrorPlan::load(&stored)?;
-                plan.restart();
-                connection
-                    .execute(
-                        "UPDATE downloads SET mirror_plan=?2 WHERE id=?1",
-                        params![id, plan.save()?],
-                    )
-                    .map_err(db_error)?;
-            }
-            Ok(())
-        })
+        store::restart_mirror_plan(database, &id)
     })
     .await
     .map_err(|error| format!("Retry task failed: {error}"))??;
@@ -2528,10 +2047,15 @@ pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
             &CANCELLABLE,
             DownloadStatus::Cancelled,
         )?;
-        let was_downloading = previous == DownloadStatus::Downloading.as_str();
+        let was_downloading = previous == DownloadStatus::Downloading;
         queue.interrupt(&id)?;
         if let Err(message) = remove_cancelled_files(&queue, &id, was_downloading) {
-            cancellation_error(database.database()?, &id, &message)?;
+            store::set_error_in(
+                database.database()?,
+                &id,
+                DownloadStatus::Cancelled,
+                &message,
+            )?;
             return Err(message);
         }
         Ok(())
@@ -2560,10 +2084,6 @@ const REMOVABLE: [DownloadStatus; 3] = [
     DownloadStatus::Installed,
 ];
 
-/// Statuses that carry no pending work and no error worth reading, so bulk
-/// cleanup may drop them without a confirmation.
-const FINISHED: [DownloadStatus; 2] = [DownloadStatus::Cancelled, DownloadStatus::Installed];
-
 /// A downloaded job whose staging failed before it started is no longer
 /// scheduled, so it is removable once no staging task still holds it.
 fn is_removable(status: DownloadStatus, has_error: bool, processing: bool) -> bool {
@@ -2575,17 +2095,9 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (status, has_error): (DownloadStatus, bool) = database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT status, error IS NOT NULL FROM downloads WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(db_error)
-    })?;
+    let (status, has_error) = store::status_and_error(database, &id)?;
     if !is_removable(status, has_error, queue.is_processing(&id)?) {
-        return Err(format!("Cannot remove a {} download", status.as_str()));
+        return Err(format!("Cannot remove a {status} download"));
     }
     // Files are removed before the row so a cleanup failure keeps the entry and
     // its error visible instead of leaking files silently. The installed game
@@ -2596,14 +2108,7 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
     }
     remove_part_files(&queue.directory()?, &id, PartFiles::All, false)?;
     finalize_install::remove_stage_directory(&queue.path(&id, "stage")?)?;
-    database.with_connection(|connection| {
-        let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        transaction.execute("UPDATE games SET installation_root = COALESCE(installation_root, (SELECT final_path FROM downloads WHERE id = ?1 AND status = 'installed')) WHERE id = ?1", [&id]).map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM downloads WHERE id = ?1", [&id])
-            .map_err(db_error)?;
-        transaction.commit().map_err(db_error)
-    })
+    store::delete(database, &id)
 }
 
 #[tauri::command]
@@ -2627,7 +2132,7 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, St
         let queue = app.state::<DownloadQueueState>();
         let state = app.state::<DatabaseState>();
         let database = state.database()?;
-        let ids = finished_ids(database)?;
+        let ids = store::finished_ids(database)?;
         let mut removed = Vec::with_capacity(ids.len());
         for id in ids {
             remove_entry(&queue, database, &id)?;
@@ -2637,24 +2142,6 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, St
     })
     .await
     .map_err(|error| format!("Cleanup task failed: {error}"))?
-}
-
-fn finished_ids(database: &Database) -> Result<Vec<String>, String> {
-    let placeholders = FINISHED.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let query = format!(
-        "SELECT id FROM downloads WHERE status IN ({placeholders}) ORDER BY queue_position, created_at, id"
-    );
-    database.with_connection(|connection| {
-        let mut statement = connection.prepare(&query).map_err(db_error)?;
-        statement
-            .query_map(
-                rusqlite::params_from_iter(FINISHED.map(DownloadStatus::as_str)),
-                |row| row.get(0),
-            )
-            .map_err(db_error)?
-            .collect::<Result<_, _>>()
-            .map_err(db_error)
-    })
 }
 
 const REORDERABLE: [DownloadStatus; 4] = [
@@ -2687,37 +2174,7 @@ fn reorder(database: &Database, ids: &[String]) -> Result<(), String> {
         }
         parsed.push(id);
     }
-    database.with_connection(|connection| {
-        let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        for id in &parsed {
-            let status: Option<String> = transaction
-                .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
-                    row.get(0)
-                })
-                .optional()
-                .map_err(db_error)?;
-            let Some(status) = status else {
-                return Err("Download was not found".to_owned());
-            };
-            if !REORDERABLE
-                .iter()
-                .any(|candidate| candidate.as_str() == status)
-            {
-                return Err(format!("Cannot reorder a {status} download"));
-            }
-        }
-        for (index, id) in parsed.iter().enumerate() {
-            let position =
-                i64::try_from(index).map_err(|_| "The queue is too long to reorder".to_owned())?;
-            transaction
-                .execute(
-                    "UPDATE downloads SET queue_position = ?2 WHERE id = ?1",
-                    params![id, position],
-                )
-                .map_err(db_error)?;
-        }
-        transaction.commit().map_err(db_error)
-    })
+    store::reorder(database, &parsed, &REORDERABLE)
 }
 
 #[tauri::command]
@@ -2777,7 +2234,10 @@ pub fn start(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::store::{finished_ids, update_progress};
     use super::*;
+    use crate::database::database_error;
+    use rusqlite::{OptionalExtension, params};
 
     #[tokio::test]
     async fn cancellation_interrupts_a_silent_response_and_is_not_lost_before_waiting() {
@@ -2921,7 +2381,7 @@ mod tests {
                         "UPDATE downloads SET url=?2,mirror_plan=?3,published_size_bytes=NULL WHERE id=?1",
                         params![job.id, first, serde_json::to_string(&plan).unwrap()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -2980,7 +2440,7 @@ mod tests {
                         "UPDATE downloads SET url=?2,size_bytes=10,mirror_plan=?3,published_size_bytes=NULL WHERE id=?1",
                         params![job.id, first, serde_json::to_string(&plan).unwrap()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3007,7 +2467,7 @@ mod tests {
                         [&job.id],
                         |row| row.get::<_, String>(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .map(|plan| serde_json::from_str(&plan).unwrap())
             .unwrap();
@@ -3083,7 +2543,7 @@ mod tests {
                         "UPDATE downloads SET url=?2,mirror_plan=?3,published_size_bytes=NULL WHERE id=?1",
                         params![job.id, first, serde_json::to_string(&plan).unwrap()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3137,7 +2597,7 @@ mod tests {
                             "UPDATE downloads SET status = ?2 WHERE id = ?1",
                             params![job.id, state],
                         )
-                        .map_err(db_error)?;
+                        .map_err(database_error)?;
                     Ok(())
                 })
                 .unwrap();
@@ -3154,7 +2614,7 @@ mod tests {
                         "UPDATE downloads SET status = 'installed' WHERE id = ?1",
                         [&job.id],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3225,7 +2685,7 @@ mod tests {
                 .running
                 .load(Ordering::Acquire)
         );
-        assert_eq!(status_of(&database, &job.id).as_deref(), Some("queued"));
+        assert_eq!(status_of(&database, &job.id), Some(DownloadStatus::Queued));
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         drop(database);
@@ -3245,7 +2705,7 @@ mod tests {
         }
     }
 
-    fn wait_for_status(database: &Database, id: &str, expected: &str) {
+    fn wait_for_status(database: &Database, id: &str, expected: DownloadStatus) {
         let started = Instant::now();
         loop {
             let current = status(database, id).unwrap();
@@ -3266,7 +2726,7 @@ mod tests {
         let database = Database::open(&directory).unwrap();
         let manifest = br#"{"schemaVersion":1,"generatedAt":"2026-09-22T00:00:00Z","verified":[{"steamAppId":400,"name":"Portal","release":{"version":"1","publishedAt":"2026-09-22T00:00:00Z"},"download":{"url":"https://example.invalid/portal.zip","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","sizeBytes":10}}],"unverified":[]}"#;
         database.with_connection(|connection| {
-            connection.execute("INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('test-source', 'https://example.invalid/games.json', ?1, 1)", [manifest.as_slice()]).map_err(db_error)?;
+            connection.execute("INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('test-source', 'https://example.invalid/games.json', ?1, 1)", [manifest.as_slice()]).map_err(database_error)?;
             Ok(())
         }).unwrap();
         (database, directory)
@@ -3286,7 +2746,7 @@ mod tests {
                         "UPDATE download_sources SET manifest = ?1 WHERE id = 'test-source'",
                         [manifest.as_bytes()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3407,7 +2867,7 @@ mod tests {
                     .query_row("SELECT COUNT(*) FROM downloads", [], |row| {
                         row.get::<_, i64>(0)
                     })
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3420,7 +2880,7 @@ mod tests {
             .with_connection(|connection| {
                 connection
                     .execute("DELETE FROM downloads WHERE id = ?1", [&job.id])
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3443,13 +2903,13 @@ mod tests {
         let mut second = first.clone();
         second.id = Uuid::new_v4().to_string();
         database.with_connection(|connection| {
-            connection.execute("INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256, size_bytes, status, created_at, updated_at) SELECT ?2, steam_app_id, name, release_version, url, sha256, size_bytes, status, created_at, updated_at FROM downloads WHERE id = ?1", params![first.id, second.id]).map_err(db_error)?;
+            connection.execute("INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256, size_bytes, status, created_at, updated_at) SELECT ?2, steam_app_id, name, release_version, url, sha256, size_bytes, status, created_at, updated_at FROM downloads WHERE id = ?1", params![first.id, second.id]).map_err(database_error)?;
             Ok(())
         }).unwrap();
         database.with_connection(|connection| {
-            connection.execute("UPDATE downloads SET queue_position = 5 WHERE id = ?1", [&first.id]).map_err(db_error)?;
-            connection.execute("UPDATE downloads SET queue_position = 6 WHERE id = ?1", [&second.id]).map_err(db_error)?;
-            connection.execute_batch(&format!("CREATE TRIGGER fail_reorder BEFORE UPDATE OF queue_position ON downloads WHEN OLD.id = '{}' BEGIN SELECT RAISE(ABORT, 'injected'); END;", second.id)).map_err(db_error)
+            connection.execute("UPDATE downloads SET queue_position = 5 WHERE id = ?1", [&first.id]).map_err(database_error)?;
+            connection.execute("UPDATE downloads SET queue_position = 6 WHERE id = ?1", [&second.id]).map_err(database_error)?;
+            connection.execute_batch(&format!("CREATE TRIGGER fail_reorder BEFORE UPDATE OF queue_position ON downloads WHEN OLD.id = '{}' BEGIN SELECT RAISE(ABORT, 'injected'); END;", second.id)).map_err(database_error)
         }).unwrap();
         assert!(reorder(&database, &[first.id.clone(), second.id.clone()]).is_err());
         let position: i64 = database
@@ -3460,7 +2920,7 @@ mod tests {
                         [&first.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert_eq!(position, 5);
@@ -3481,7 +2941,7 @@ mod tests {
     }
 
     fn archive_fixture() -> (&'static [u8], String) {
-        let bytes: &'static [u8] = include_bytes!("../test-fixtures/archive/safe.zip");
+        let bytes: &'static [u8] = include_bytes!("../../test-fixtures/archive/safe.zip");
         (bytes, crate::sha256::hex_digest(bytes))
     }
 
@@ -3494,7 +2954,7 @@ mod tests {
     fn install_archive_fixture() -> (&'static [u8], String) {
         // The checked-in archive holds a shell script, which Windows does not treat as a game executable.
         #[cfg(not(windows))]
-        let bytes: &'static [u8] = include_bytes!("../test-fixtures/archive/executable.zip");
+        let bytes: &'static [u8] = include_bytes!("../../test-fixtures/archive/executable.zip");
         #[cfg(windows)]
         let bytes: &'static [u8] = {
             use std::io::Write as _;
@@ -3517,7 +2977,7 @@ mod tests {
         database: &Database,
         id: &str,
     ) {
-        wait_for_status(database, id, "installed");
+        wait_for_status(database, id, DownloadStatus::Installed);
         let started = Instant::now();
         while app
             .state::<DownloadQueueState>()
@@ -3574,7 +3034,7 @@ mod tests {
             connection.execute(
                 "UPDATE downloads SET status = 'downloaded', sha256 = ?2, size_bytes = ?3, published_size_bytes = ?3, downloaded_bytes = ?3 WHERE id = ?1",
                 params![job.id, hash, bytes.len() as i64],
-            ).map_err(db_error)?;
+            ).map_err(database_error)?;
             Ok(())
         }).unwrap();
         (database, queue, job, directory)
@@ -3594,7 +3054,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert_eq!(stored, stage.to_string_lossy());
@@ -3615,7 +3075,7 @@ mod tests {
                         "UPDATE downloads SET sha256 = ?2 WHERE id = ?1",
                         params![job.id, "0".repeat(64)],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3635,7 +3095,7 @@ mod tests {
     fn database_failure_removes_stage_and_restart_recovers() {
         let (database, queue, job, directory) = downloaded_fixture();
         database.with_connection(|connection| {
-            connection.execute_batch("CREATE TRIGGER reject_staged BEFORE UPDATE ON downloads WHEN NEW.status = 'staged' BEGIN SELECT RAISE(FAIL, 'db failure'); END;").map_err(db_error)
+            connection.execute_batch("CREATE TRIGGER reject_staged BEFORE UPDATE ON downloads WHEN NEW.status = 'staged' BEGIN SELECT RAISE(FAIL, 'db failure'); END;").map_err(database_error)
         }).unwrap();
         assert!(
             stage_one(&queue, &database, &job.id)
@@ -3676,7 +3136,7 @@ mod tests {
                         "UPDATE download_sources SET manifest = ?1",
                         [serde_json::to_vec(&manifest).unwrap()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3695,9 +3155,12 @@ mod tests {
             archive_fixture().0,
         )
         .unwrap();
-        set_status(&database, &first.id, "downloaded");
+        set_status(&database, &first.id, DownloadStatus::Downloaded);
         stage_one(&queue, &database, &first.id).unwrap();
-        assert_eq!(status(&database, &first.id).unwrap(), "staged");
+        assert_eq!(
+            status(&database, &first.id).unwrap(),
+            DownloadStatus::Staged
+        );
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3715,8 +3178,8 @@ mod tests {
         manifest["unverified"] = manifest["verified"].clone();
         manifest["verified"] = serde_json::json!([]);
         database.with_connection(|connection| {
-            connection.execute("INSERT INTO legio_source_cache (id, manifest, fetched_at) VALUES (1, ?1, 1)", [serde_json::to_vec(&manifest).unwrap()]).map_err(db_error)?;
-            connection.execute_batch("ALTER TABLE downloads DROP COLUMN source_verified; PRAGMA user_version = 19;").map_err(db_error)
+            connection.execute("INSERT INTO legio_source_cache (id, manifest, fetched_at) VALUES (1, ?1, 1)", [serde_json::to_vec(&manifest).unwrap()]).map_err(database_error)?;
+            connection.execute_batch("ALTER TABLE downloads DROP COLUMN source_verified; PRAGMA user_version = 19;").map_err(database_error)
         }).unwrap();
         drop(database);
         let database = Database::open(&directory).unwrap();
@@ -3728,7 +3191,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert!(!verified);
@@ -3754,7 +3217,7 @@ mod tests {
                             "UPDATE downloads SET sha256 = ?1, source_verified = ?2 WHERE id = ?3",
                             params![TEST_HASH, verified, job.id],
                         )
-                        .map_err(db_error)?;
+                        .map_err(database_error)?;
                     Ok(())
                 })
                 .unwrap();
@@ -3763,7 +3226,11 @@ mod tests {
             assert_eq!(queue.path(&job.id, "archive").unwrap().exists(), skipped);
             assert_eq!(
                 status(&database, &job.id).unwrap(),
-                if skipped { "staged" } else { "failed" }
+                if skipped {
+                    DownloadStatus::Staged
+                } else {
+                    DownloadStatus::Failed
+                }
             );
             drop(database);
             fs::remove_dir_all(directory).unwrap();
@@ -3783,7 +3250,7 @@ mod tests {
             .with_connection(|connection| {
                 connection
                     .execute("UPDATE downloads SET sha256 = '' WHERE id = ?1", [&job.id])
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3792,7 +3259,7 @@ mod tests {
                 .unwrap_err()
                 .contains("required")
         );
-        assert_eq!(status(&database, &job.id).unwrap(), "failed");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Failed);
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3806,7 +3273,7 @@ mod tests {
                     "UPDATE downloads SET status='staging' WHERE id=?1",
                     [&job.id],
                 )
-                .map_err(db_error)?;
+                .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -3814,7 +3281,7 @@ mod tests {
         fs::write(&blocked, b"not a directory").unwrap();
         queue.set_storage_root(&blocked).unwrap();
         recover_staging(&queue, &database).unwrap();
-        assert_eq!(status(&database, &job.id).unwrap(), "failed");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Failed);
         queue.set_storage_root(&directory).unwrap();
         change_status(
             &database,
@@ -3824,7 +3291,7 @@ mod tests {
         )
         .unwrap();
         stage_one(&queue, &database, &job.id).unwrap();
-        assert_eq!(status(&database, &job.id).unwrap(), "staged");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Staged);
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3853,10 +3320,13 @@ mod tests {
 
         spawn_staging(app.handle(), &job.id);
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(status(&database, &job.id).unwrap(), "downloaded");
+        assert_eq!(
+            status(&database, &job.id).unwrap(),
+            DownloadStatus::Downloaded
+        );
 
         drop(staging);
-        wait_for_status(&database, &job.id, "staged");
+        wait_for_status(&database, &job.id, DownloadStatus::Staged);
         assert_eq!(
             fs::read(queue.path(&job.id, "stage").unwrap().join("Game/data.bin")).unwrap(),
             b"hello"
@@ -3880,15 +3350,15 @@ mod tests {
         };
 
         // Nothing to stage, as when extraction is deferred.
-        set_status(&database, &job.id, "queued");
+        set_status(&database, &job.id, DownloadStatus::Queued);
         spawn_staging(app.handle(), &job.id);
         settle().await;
         assert!(!changes.has_changed().unwrap());
 
-        set_status(&database, &job.id, "downloaded");
+        set_status(&database, &job.id, DownloadStatus::Downloaded);
         spawn_staging(app.handle(), &job.id);
         settle().await;
-        assert_eq!(status(&database, &job.id).unwrap(), "staged");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Staged);
         assert!(changes.has_changed().unwrap());
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
@@ -3905,7 +3375,7 @@ mod tests {
             connection.execute(
                 "UPDATE downloads SET sha256 = ?2, size_bytes = ?3, published_size_bytes = ?3, downloaded_bytes = ?3 WHERE id = ?1",
                 params![completed.id, hash, archive.len() as i64],
-            ).map_err(db_error)?;
+            ).map_err(database_error)?;
             Ok(())
         }).unwrap();
         let queued = enqueue(
@@ -3924,7 +3394,7 @@ mod tests {
             false,
         )
         .unwrap();
-        set_status(&database, &failed.id, "failed");
+        set_status(&database, &failed.id, DownloadStatus::Failed);
         let app = test_app(&directory);
 
         schedule_installations(app.handle());
@@ -3935,8 +3405,14 @@ mod tests {
             fs::read(game.executable_path.unwrap()).unwrap(),
             FIXTURE_EXECUTABLE.1
         );
-        assert_eq!(status_of(&database, &queued.id).as_deref(), Some("queued"));
-        assert_eq!(status_of(&database, &failed.id).as_deref(), Some("failed"));
+        assert_eq!(
+            status_of(&database, &queued.id),
+            Some(DownloadStatus::Queued)
+        );
+        assert_eq!(
+            status_of(&database, &failed.id),
+            Some(DownloadStatus::Failed)
+        );
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         drop(database);
@@ -3963,7 +3439,7 @@ mod tests {
                          DROP TABLE compatibility_defaults;
                          PRAGMA user_version = 7;",
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         drop(database);
@@ -3981,7 +3457,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert_eq!(staged_path, None);
@@ -4059,7 +3535,7 @@ mod tests {
                          sha256 = ?3, size_bytes = ?4, published_size_bytes = ?4 WHERE id = ?1",
                         params![job.id, url, hash, archive.len() as i64],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4072,7 +3548,7 @@ mod tests {
             request_received.recv_timeout(Duration::from_millis(100)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        assert_eq!(status(&database, &job.id).unwrap(), "waiting");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Waiting);
         assert!(
             app.state::<DownloadQueueState>()
                 .running
@@ -4130,7 +3606,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2, sha256 = ?3, size_bytes = ?4, published_size_bytes = ?4 WHERE id = ?1",
                         params![job.id, url, hash, archive.len() as i64],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4215,7 +3691,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2, sha256 = ?3, size_bytes = ?4, published_size_bytes = ?4 WHERE id = ?1",
                         params![job.id, url, hash, archive.len() as i64],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4227,20 +3703,20 @@ mod tests {
             .expect("first remote request should reach the controlled server");
         assert_eq!(index, 0);
         assert!(request.starts_with("GET /archive HTTP/1.1"));
-        wait_for_status(&database, &job.id, "waiting");
+        wait_for_status(&database, &job.id, DownloadStatus::Waiting);
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(matches!(
             request_received.recv_timeout(Duration::from_millis(100)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        assert_eq!(status(&database, &job.id).unwrap(), "waiting");
+        assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Waiting);
 
         resume_waiting(app_handle.clone()).await.unwrap();
         let (index, _) = request_received
             .recv_timeout(Duration::from_secs(3))
             .expect("connectivity retry should issue one request");
         assert_eq!(index, 1);
-        wait_for_status(&database, &job.id, "failed");
+        wait_for_status(&database, &job.id, DownloadStatus::Failed);
         assert!(
             list(&database).unwrap()[0]
                 .error
@@ -4258,7 +3734,10 @@ mod tests {
         assert_eq!(index, 2);
         wait_for_installation(&app, &database, &job.id);
         assert!(retry_download(app_handle, job.id.clone()).await.is_err());
-        assert_eq!(status(&database, &job.id).unwrap(), "installed");
+        assert_eq!(
+            status(&database, &job.id).unwrap(),
+            DownloadStatus::Installed
+        );
         server.join().unwrap();
 
         crate::database::close_test_database(&app.state::<DatabaseState>());
@@ -4313,7 +3792,7 @@ mod tests {
             )
             .unwrap();
             database.with_connection(|connection| {
-                connection.execute("UPDATE downloads SET mirror_plan=NULL,url=?2,size_bytes=100,published_size_bytes=100 WHERE id=?1",params![job.id,url]).map_err(db_error)?;
+                connection.execute("UPDATE downloads SET mirror_plan=NULL,url=?2,size_bytes=100,published_size_bytes=100 WHERE id=?1",params![job.id,url]).map_err(database_error)?;
                 Ok(())
             }).unwrap();
             let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
@@ -4340,7 +3819,7 @@ mod tests {
                                 [&job.id],
                                 |row| Ok((row.get(0)?, row.get(1)?)),
                             )
-                            .map_err(db_error)
+                            .map_err(database_error)
                     })
                     .unwrap();
                 assert_eq!(sizes, (actual as i64, 100));
@@ -4386,7 +3865,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2, etag = '\"abc\"' WHERE id = ?1",
                         params![job.id, url],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4445,7 +3924,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2 WHERE id = ?1",
                         params![job.id, url],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4507,7 +3986,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2, etag = '\"abc\"' WHERE id = ?1",
                         params![job.id, url],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4565,7 +4044,7 @@ mod tests {
                         "UPDATE downloads SET mirror_plan = NULL, url = ?2, etag = '\"abc\"' WHERE id = ?1",
                         params![job.id, url],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4593,7 +4072,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert_eq!(etag, None);
@@ -4629,7 +4108,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         let stored: crate::download_selection::MirrorPlan =
@@ -4669,7 +4148,7 @@ mod tests {
                         "INSERT INTO game_libraries (id, root) VALUES ('library', '/library')",
                         [],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4682,7 +4161,7 @@ mod tests {
                         [&job.id],
                         |row| row.get(0),
                     )
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap();
         assert_eq!(stored.as_deref(), Some("library"));
@@ -4690,7 +4169,7 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
-    fn set_status(database: &Database, id: &str, status: &str) {
+    fn set_status(database: &Database, id: &str, status: DownloadStatus) {
         database
             .with_connection(|connection| {
                 connection
@@ -4698,13 +4177,13 @@ mod tests {
                         "UPDATE downloads SET status = ?2 WHERE id = ?1",
                         params![id, status],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
     }
 
-    fn status_of(database: &Database, id: &str) -> Option<String> {
+    fn status_of(database: &Database, id: &str) -> Option<DownloadStatus> {
         database
             .with_connection(|connection| {
                 connection
@@ -4712,7 +4191,7 @@ mod tests {
                         row.get(0)
                     })
                     .optional()
-                    .map_err(db_error)
+                    .map_err(database_error)
             })
             .unwrap()
     }
@@ -4735,7 +4214,7 @@ mod tests {
                     connection.execute(
                     "UPDATE downloads SET status = ?2, pause_reason = ?3, error = ?4 WHERE id = ?1",
                     params![job.id, status, reason, error],
-                ).map_err(db_error)?;
+                ).map_err(database_error)?;
                     Ok(())
                 })
                 .unwrap();
@@ -4771,7 +4250,7 @@ mod tests {
     #[test]
     fn removes_a_cancelled_entry_with_its_queued_files() {
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "cancelled");
+        set_status(&database, &job.id, DownloadStatus::Cancelled);
         let partial = queue.path(&job.id, "part").unwrap();
         let stage = queue.path(&job.id, "stage").unwrap();
         fs::write(&partial, b"partial").unwrap();
@@ -4792,7 +4271,7 @@ mod tests {
     #[test]
     fn cancelling_a_failed_job_removes_its_archive_and_stage() {
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "failed");
+        set_status(&database, &job.id, DownloadStatus::Failed);
         let archive = queue.path(&job.id, "archive").unwrap();
         let stage = queue.path(&job.id, "stage").unwrap();
         fs::create_dir_all(stage.join("Game")).unwrap();
@@ -4810,7 +4289,7 @@ mod tests {
     #[test]
     fn startup_cleanup_removes_the_archive_of_a_cancelled_job() {
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "cancelled");
+        set_status(&database, &job.id, DownloadStatus::Cancelled);
         let archive = queue.path(&job.id, "archive").unwrap();
         let stage = queue.path(&job.id, "stage").unwrap();
         fs::create_dir_all(&stage).unwrap();
@@ -4826,7 +4305,7 @@ mod tests {
     #[test]
     fn removes_a_failed_entry_without_a_confirmation() {
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "failed");
+        set_status(&database, &job.id, DownloadStatus::Failed);
 
         remove_entry(&queue, &database, &job.id).unwrap();
 
@@ -4838,11 +4317,16 @@ mod tests {
     #[test]
     fn refuses_to_remove_an_entry_that_can_still_progress() {
         let (database, queue, job, directory) = downloaded_fixture();
-        for status in ["downloaded", "staged", "finalizing", "downloading"] {
+        for status in [
+            DownloadStatus::Downloaded,
+            DownloadStatus::Staged,
+            DownloadStatus::Finalizing,
+            DownloadStatus::Downloading,
+        ] {
             set_status(&database, &job.id, status);
             let error = remove_entry(&queue, &database, &job.id).unwrap_err();
             assert_eq!(error, format!("Cannot remove a {status} download"));
-            assert_eq!(status_of(&database, &job.id).as_deref(), Some(status));
+            assert_eq!(status_of(&database, &job.id), Some(status));
         }
         drop(database);
         fs::remove_dir_all(directory).unwrap();
@@ -4856,7 +4340,7 @@ mod tests {
                         "UPDATE downloads SET error = ?2 WHERE id = ?1",
                         params![id, error],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -4957,7 +4441,7 @@ mod tests {
             .await
             .unwrap();
 
-        wait_for_status(&database, &job.id, "staged");
+        wait_for_status(&database, &job.id, DownloadStatus::Staged);
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         drop(database);
@@ -4967,15 +4451,15 @@ mod tests {
     #[test]
     fn removing_an_installed_entry_keeps_the_installed_game() {
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "installed");
+        set_status(&database, &job.id, DownloadStatus::Installed);
         let installed = directory.join("installed").join(&job.id);
         fs::create_dir_all(installed.join("bin")).unwrap();
         let executable = installed.join("bin/game.exe");
         fs::write(&executable, b"binary").unwrap();
         fs::write(installed.join("OnlineFix64.dll"), b"fix").unwrap();
         database.with_connection(|connection| {
-            connection.execute("INSERT INTO games (id, automatic_name, executable_path) VALUES (?1, 'Game', ?2)", params![job.id, executable.to_string_lossy()]).map_err(db_error)?;
-            connection.execute("UPDATE downloads SET final_path = ?2 WHERE id = ?1", params![job.id, installed.to_string_lossy()]).map_err(db_error)?;
+            connection.execute("INSERT INTO games (id, automatic_name, executable_path) VALUES (?1, 'Game', ?2)", params![job.id, executable.to_string_lossy()]).map_err(database_error)?;
+            connection.execute("UPDATE downloads SET final_path = ?2 WHERE id = ?1", params![job.id, installed.to_string_lossy()]).map_err(database_error)?;
             Ok(())
         }).unwrap();
 
@@ -5009,9 +4493,9 @@ mod tests {
         }
         let installed = ids[1].clone();
         let failed = ids[2].clone();
-        set_status(&database, &cancelled.id, "cancelled");
-        set_status(&database, &installed, "installed");
-        set_status(&database, &failed, "failed");
+        set_status(&database, &cancelled.id, DownloadStatus::Cancelled);
+        set_status(&database, &installed, DownloadStatus::Installed);
+        set_status(&database, &failed, DownloadStatus::Failed);
 
         let mut selected = finished_ids(&database).unwrap();
         selected.sort();
@@ -5024,7 +4508,7 @@ mod tests {
 
         assert_eq!(status_of(&database, &cancelled.id), None);
         assert_eq!(status_of(&database, &installed), None);
-        assert_eq!(status_of(&database, &failed).as_deref(), Some("failed"));
+        assert_eq!(status_of(&database, &failed), Some(DownloadStatus::Failed));
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -5035,7 +4519,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let (database, queue, job, directory) = downloaded_fixture();
-        set_status(&database, &job.id, "cancelled");
+        set_status(&database, &job.id, DownloadStatus::Cancelled);
         let outside = directory.join("outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("keep.bin"), b"keep").unwrap();
@@ -5045,7 +4529,10 @@ mod tests {
         assert!(error.contains("preserved for inspection"), "{error}");
 
         assert_eq!(fs::read(outside.join("keep.bin")).unwrap(), b"keep");
-        assert_eq!(status_of(&database, &job.id).as_deref(), Some("cancelled"));
+        assert_eq!(
+            status_of(&database, &job.id),
+            Some(DownloadStatus::Cancelled)
+        );
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -5157,15 +4644,15 @@ mod tests {
         vec![
             (
                 "Game.part1.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
             ),
             (
                 "Game.part2.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
             ),
             (
                 "Game.part3.rar".into(),
-                include_bytes!("../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
+                include_bytes!("../../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
             ),
         ]
     }
@@ -5202,7 +4689,7 @@ mod tests {
                         "UPDATE downloads SET url=?2, size_bytes=?3, sha256=?4, mirror_plan=?5, published_size_bytes=NULL WHERE id=?1",
                         params![job.id, folder, total as i64, hash, plan.save().unwrap()],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -5329,7 +4816,7 @@ mod tests {
                         "UPDATE downloads SET status='downloading', mirror_plan=?2, downloaded_bytes=?3 WHERE id=?1",
                         params![job.id, plan.save().unwrap(), done as i64],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -5400,7 +4887,7 @@ mod tests {
             .part_path(&Uuid::new_v4().to_string(), 0, true)
             .unwrap();
         fs::write(&unrelated, b"other").unwrap();
-        set_status(&database, &job.id, "cancelled");
+        set_status(&database, &job.id, DownloadStatus::Cancelled);
         clean_cancelled(&queue, &database).unwrap();
         assert!(files.iter().all(|file| !file.exists()));
         assert!(!queue.path(&job.id, "archive").unwrap().exists());
@@ -5445,7 +4932,7 @@ mod tests {
                         "UPDATE downloads SET url=?2, mirror_plan=?3, published_size_bytes=NULL WHERE id=?1",
                         params![job.id, url, stored],
                     )
-                    .map_err(db_error)?;
+                    .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();

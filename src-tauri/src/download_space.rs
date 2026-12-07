@@ -11,7 +11,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     archive_install::FREE_SPACE_MARGIN,
-    database::{Database, DatabaseState, database_error},
+    database::{Database, DatabaseState},
+    download_queue::DownloadStatus,
 };
 
 /// Extracted bytes per archive byte assumed before an archive can be read. Game
@@ -82,22 +83,27 @@ pub(crate) struct Demand {
 
 impl Demand {
     /// A job in `status` with `size` archive bytes of which `downloaded` are on disk.
-    pub(crate) fn for_job(status: &str, size: u64, downloaded: u64) -> Self {
+    pub(crate) fn for_job(status: DownloadStatus, size: u64, downloaded: u64) -> Self {
         let extracted = Need::extracted(size);
         match status {
-            "queued" | "downloading" | "waiting" | "paused" => Self {
+            DownloadStatus::Queued
+            | DownloadStatus::Downloading
+            | DownloadStatus::Waiting
+            | DownloadStatus::Paused => Self {
                 downloads: Need::exact(size.saturating_sub(downloaded)).plus(extracted),
                 library: extracted,
             },
-            "downloaded" | "staging" => Self {
+            DownloadStatus::Downloaded | DownloadStatus::Staging => Self {
                 downloads: extracted,
                 library: extracted,
             },
-            "staged" | "finalizing" => Self {
+            DownloadStatus::Staged | DownloadStatus::Finalizing => Self {
                 downloads: Need::default(),
                 library: extracted,
             },
-            _ => Self::default(),
+            DownloadStatus::Failed | DownloadStatus::Installed | DownloadStatus::Cancelled => {
+                Self::default()
+            }
         }
     }
 }
@@ -207,7 +213,7 @@ pub(crate) fn forecast(
     library: &Volume,
     reservations: &[Reservation],
 ) -> SpaceForecast {
-    let demand = size_bytes.map(|size| Demand::for_job("queued", size, 0));
+    let demand = size_bytes.map(|size| Demand::for_job(DownloadStatus::Queued, size, 0));
     let mut volumes = vec![(downloads, demand.map(|demand| demand.downloads), 0u64)];
     if same_volume(downloads, library) {
         volumes[0].1 = demand.map(|demand| demand.downloads.plus(demand.library));
@@ -291,25 +297,17 @@ pub(crate) fn check_install_space(
     Ok(())
 }
 
-const RESERVING: &str =
-    "'queued','downloading','waiting','paused','downloaded','staging','staged','finalizing'";
-
 fn reservations(database: &Database, storage_root: &Path) -> Result<Vec<Reservation>, String> {
-    let rows: Vec<(String, i64, i64, Option<String>)> = database.with_connection(|connection| {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT status, size_bytes, downloaded_bytes, library_id FROM downloads WHERE status IN ({RESERVING})"
-            ))
-            .map_err(database_error)?;
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-            .map_err(database_error)?
-            .collect::<Result<_, _>>()
-            .map_err(database_error)
-    })?;
+    let rows = crate::download_queue::store::reserving_jobs(database)?;
     let mut volumes: Vec<(Option<String>, Volume)> = Vec::new();
     let mut reserved = Vec::with_capacity(rows.len());
-    for (status, size, downloaded, library) in rows {
+    for crate::download_queue::store::Reservation {
+        status,
+        size,
+        downloaded,
+        library,
+    } in rows
+    {
         let library = match volumes.iter().find(|(id, _)| *id == library) {
             Some((_, volume)) => volume.clone(),
             None => {
@@ -325,7 +323,7 @@ fn reservations(database: &Database, storage_root: &Path) -> Result<Vec<Reservat
         };
         reserved.push(Reservation {
             demand: Demand::for_job(
-                &status,
+                status,
                 u64::try_from(size).unwrap_or(0),
                 u64::try_from(downloaded).unwrap_or(0),
             ),
@@ -383,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_job_needs_less_as_it_progresses() {
-        let queued = Demand::for_job("queued", 10, 4);
+        let queued = Demand::for_job(DownloadStatus::Queued, 10, 4);
         assert_eq!(
             queued.downloads,
             Need {
@@ -398,7 +396,7 @@ mod tests {
                 estimate: 20
             }
         );
-        let downloaded = Demand::for_job("downloaded", 10, 10);
+        let downloaded = Demand::for_job(DownloadStatus::Downloaded, 10, 10);
         assert_eq!(
             downloaded.downloads,
             Need {
@@ -406,7 +404,7 @@ mod tests {
                 estimate: 20
             }
         );
-        let staged = Demand::for_job("staged", 10, 10);
+        let staged = Demand::for_job(DownloadStatus::Staged, 10, 10);
         assert_eq!(staged.downloads, Need::default());
         assert_eq!(
             staged.library,
@@ -415,7 +413,11 @@ mod tests {
                 estimate: 20
             }
         );
-        for status in ["installed", "failed", "cancelled"] {
+        for status in [
+            DownloadStatus::Installed,
+            DownloadStatus::Failed,
+            DownloadStatus::Cancelled,
+        ] {
             assert_eq!(
                 Demand::for_job(status, 10, 0),
                 Demand::default(),
@@ -488,11 +490,11 @@ mod tests {
         let other = at("c", Some(100 * GB));
         let reservations = [
             Reservation {
-                demand: Demand::for_job("queued", 10 * GB, 0),
+                demand: Demand::for_job(DownloadStatus::Queued, 10 * GB, 0),
                 library: library.clone(),
             },
             Reservation {
-                demand: Demand::for_job("staged", 10 * GB, 10 * GB),
+                demand: Demand::for_job(DownloadStatus::Staged, 10 * GB, 10 * GB),
                 library: other,
             },
         ];

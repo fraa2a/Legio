@@ -1,4 +1,5 @@
 use crate::database::{Database, database_error};
+use crate::download_queue::{DownloadStatus, store};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -281,8 +282,8 @@ pub(crate) fn apply(
     let stored: Option<String> = database.with_connection(|connection| {
         connection
             .query_row(
-                "SELECT staged_path FROM downloads WHERE id = ?1 AND status = 'staged'",
-                [&job],
+                "SELECT staged_path FROM downloads WHERE id = ?1 AND status = ?2",
+                params![job, DownloadStatus::Staged],
                 |row| row.get(0),
             )
             .optional()
@@ -386,11 +387,22 @@ pub(crate) fn apply(
         }
         database.with_connection(|connection| {
             let transaction = connection.unchecked_transaction().map_err(database_error)?;
-            let changed = transaction.execute("UPDATE downloads SET status = 'installed', error = NULL, updated_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ?1 AND status = 'staged'", [&job]).map_err(database_error)?;
-            if changed != 1 { return Err("Update state changed before commit".into()); }
-            transaction.execute("UPDATE games SET executable_path = ?2 WHERE id = ?1", params![game_id,target.join(&executable).to_string_lossy()]).map_err(database_error)?;
+            if !store::mark_installed(&transaction, &job, DownloadStatus::Staged)? {
+                return Err("Update state changed before commit".into());
+            }
+            transaction
+                .execute(
+                    "UPDATE games SET executable_path = ?2 WHERE id = ?1",
+                    params![game_id, target.join(&executable).to_string_lossy()],
+                )
+                .map_err(database_error)?;
             crate::game_updates::record_install_on(&transaction, &job, &game_id)?;
-            transaction.execute("UPDATE game_update_journals SET committed = 1 WHERE job_id = ?1", [&job]).map_err(database_error)?;
+            transaction
+                .execute(
+                    "UPDATE game_update_journals SET committed = 1 WHERE job_id = ?1",
+                    [&job],
+                )
+                .map_err(database_error)?;
             transaction.commit().map_err(database_error)
         })
     })();
@@ -406,15 +418,7 @@ pub(crate) fn apply(
     cleanup(database, &job, &backup)?;
     crate::game_library::flush_registered(database);
     crate::finalize_install::remove_stage_directory(&archive_stage)?;
-    database.with_connection(|connection| {
-        connection
-            .execute(
-                "UPDATE downloads SET staged_path = NULL WHERE id = ?1",
-                [&job],
-            )
-            .map_err(database_error)?;
-        Ok(())
-    })
+    store::finish_stage_cleanup(database, &job)
 }
 
 pub(crate) fn recover(database: &Database) -> Result<(), String> {
@@ -446,20 +450,17 @@ pub(crate) fn recover(database: &Database) -> Result<(), String> {
                     return Err("Close the game before recovering its interrupted update".into());
                 }
                 rollback(&target, &backup, &overlay, &job)?;
-                database.with_connection(|connection| { connection.execute("UPDATE downloads SET status = 'staged', error = 'Interrupted update restored. Retry installation.' WHERE id = ?1", [&job]).map_err(database_error)?; Ok(()) })?;
+                store::restore_staged(
+                    database,
+                    &job,
+                    "Interrupted update restored. Retry installation.",
+                )?;
             }
             cleanup(database, &job, &backup)?;
             Ok(())
         })();
         if let Err(error) = result {
-            database.with_connection(|c| {
-                c.execute(
-                    "UPDATE downloads SET error=?2 WHERE id=?1",
-                    params![job, error],
-                )
-                .map_err(database_error)?;
-                Ok(())
-            })?;
+            store::set_error(database, &job, &error)?;
             crate::application_log::failure("recover_game_update", error);
         }
     }
