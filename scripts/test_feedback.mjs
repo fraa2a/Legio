@@ -4,13 +4,15 @@ import { JSDOM } from "jsdom";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLDialogElement", "HTMLMediaElement", "HTMLInputElement", "Element", "Node", "Text", "Comment", "Event", "MouseEvent", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLDialogElement", "HTMLMediaElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "MouseEvent", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame = clearTimeout;
 HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+// jsdom has no Web Animations API; Svelte applies zero-duration outros through animate().
+HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 const { mount, unmount, flushSync } = await import("svelte");
 const { get, writable } = await import("svelte/store");
 const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;

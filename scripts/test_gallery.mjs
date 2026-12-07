@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "MutationObserver"]) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLMediaElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "MutationObserver"]) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 dom.window.HTMLElement.prototype.scrollIntoView = function () {};
 globalThis.matchMedia = () => ({ matches: true });
 const { mount, unmount, flushSync } = await import("svelte");

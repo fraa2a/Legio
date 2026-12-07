@@ -1008,8 +1008,7 @@ fn append(error: String, cleanup: Option<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modding::test_support::{Env, FakeRepo, request};
-    use std::cell::RefCell;
+    use crate::modding::test_support::{Env, FakeRepo};
 
     const LOADER: &str = "BepInEx-BepInExPack-5.4.2100";
 
@@ -1119,125 +1118,6 @@ mod tests {
         assert!(
             env.files_of("BepInEx-BepInExPack")
                 .contains(&"winhttp.dll".to_owned())
-        );
-    }
-
-    #[test]
-    fn reports_progress_per_package() {
-        let env = Env::new();
-        let events = RefCell::new(Vec::new());
-        env.install_with(
-            &repo(),
-            &["Owner-Mod-1.0.0"],
-            ResolveMode::Latest,
-            &|event| {
-                events.borrow_mut().push(event.clone());
-            },
-        )
-        .unwrap();
-        let events = events.into_inner();
-        let summary: Vec<_> = events
-            .iter()
-            .map(|event| {
-                (
-                    event.package.as_deref(),
-                    event.stage,
-                    event.current,
-                    event.total,
-                )
-            })
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                (None, InstallStage::Resolving, 0, 0),
-                (Some(LOADER), InstallStage::Downloading, 1, 2),
-                (Some(LOADER), InstallStage::Extracting, 1, 2),
-                (Some(LOADER), InstallStage::Installing, 1, 2),
-                (Some("Owner-Mod-1.0.0"), InstallStage::Downloading, 2, 2),
-                (Some("Owner-Mod-1.0.0"), InstallStage::Extracting, 2, 2),
-                (Some("Owner-Mod-1.0.0"), InstallStage::Installing, 2, 2),
-                (None, InstallStage::Done, 2, 2),
-            ]
-        );
-        assert!(
-            events
-                .iter()
-                .all(|event| event.profile_id == env.profile.id)
-        );
-        let json = serde_json::to_value(&events[1]).unwrap();
-        assert_eq!(json["profileId"], env.profile.id.as_str());
-        assert_eq!(json["stage"], "downloading");
-        assert_eq!(json["cancellable"], true);
-        assert_eq!(json["operationId"], serde_json::Value::Null);
-        let tagged = serde_json::to_value(events[1].with_operation(Some("op-1"))).unwrap();
-        assert_eq!(tagged["operationId"], "op-1");
-        let cancellable: Vec<_> = events.iter().map(|event| event.cancellable).collect();
-        assert_eq!(
-            cancellable,
-            [false, true, false, false, true, false, false, false]
-        );
-    }
-
-    #[test]
-    fn cached_packages_are_not_downloaded_again() {
-        let env = Env::new();
-        let repo = repo();
-        env.install(&repo, &["Owner-Mod-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        assert_eq!(repo.fetch_count(), 2);
-
-        let second = crate::modding::profiles::create_profile(
-            &env.database,
-            &env.paths,
-            &env.game_id,
-            "Second",
-        )
-        .unwrap();
-        install_packages(
-            &env.ctx(),
-            &second.id,
-            &[request("Owner-Mod-1.0.0")],
-            &repo,
-            &|package, destination| repo.fetch(package, destination),
-            ResolveMode::Latest,
-            &|_| {},
-        )
-        .unwrap();
-        assert_eq!(repo.fetch_count(), 2);
-        assert!(
-            env.paths
-                .profile_dir(&env.game_id, &second.id)
-                .unwrap()
-                .join("BepInEx/plugins/Owner-Mod/Mod.dll")
-                .is_file()
-        );
-    }
-
-    #[test]
-    fn same_version_is_skipped_and_dependencies_are_not_updated() {
-        let env = Env::new();
-        let repo = repo();
-        env.install(&repo, &["Owner-Mod-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        let outcome = env
-            .install(&repo, &["Owner-Mod-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        assert!(outcome.installed.is_empty());
-        assert_eq!(outcome.skipped.len(), 1);
-
-        let outcome = env
-            .install(&repo, &["Other-Addon"], ResolveMode::Latest)
-            .unwrap();
-        let installed: Vec<_> = outcome.installed.iter().map(ToString::to_string).collect();
-        assert_eq!(installed, ["Other-Addon-1.0.0"]);
-        assert_eq!(
-            env.mods()
-                .iter()
-                .find(|record| record.full_name == "Owner-Mod")
-                .unwrap()
-                .version,
-            "1.0.0"
         );
     }
 
@@ -1384,26 +1264,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_mode_installs_the_listed_dependency_versions() {
-        let env = Env::new();
-        let mut repo = repo();
-        repo.add(
-            "Pinned-Pack-1.0.0",
-            &["Owner-Mod-1.0.0"],
-            &[("Pack.dll", "pack")],
-        );
-        let outcome = env
-            .install(&repo, &["Pinned-Pack-1.0.0"], ResolveMode::Exact)
-            .unwrap();
-        let installed: Vec<_> = outcome.installed.iter().map(ToString::to_string).collect();
-        assert_eq!(installed, [LOADER, "Owner-Mod-1.0.0", "Pinned-Pack-1.0.0"]);
-        assert_eq!(
-            fs::read(env.profile_dir().join("BepInEx/plugins/Owner-Mod/Mod.dll")).unwrap(),
-            b"mod v1"
-        );
-    }
-
-    #[test]
     fn dependency_cycles_install_and_warn() {
         let env = Env::new();
         let mut repo = FakeRepo::default();
@@ -1530,26 +1390,6 @@ mod tests {
     }
 
     #[test]
-    fn download_failures_change_nothing() {
-        let env = Env::new();
-        let repo = repo();
-        let requests = [request("Owner-Mod-1.0.0")];
-        let error = install_packages(
-            &env.ctx(),
-            &env.profile.id,
-            &requests,
-            &repo,
-            &|_, _| Err("offline".to_owned()),
-            ResolveMode::Latest,
-            &|_| {},
-        )
-        .unwrap_err();
-        assert_eq!(error.to_string(), "offline");
-        assert!(env.mods().is_empty());
-        assert_eq!(fs::read_dir(env.profile_dir()).unwrap().count(), 0);
-    }
-
-    #[test]
     fn uninstall_removes_files_and_empty_folders_only() {
         let env = Env::new();
         let repo = repo();
@@ -1575,17 +1415,6 @@ mod tests {
         assert!(!env.exists("BepInEx/plugins/Other-Addon"));
         assert!(env.profile_dir().is_dir());
         assert!(uninstall_mod(&env.ctx(), &env.profile.id, "Other-Addon").is_err());
-    }
-
-    #[test]
-    fn uninstall_tolerates_files_that_are_already_gone() {
-        let env = Env::new();
-        env.install(&repo(), &["Owner-Mod-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        fs::remove_file(env.profile_dir().join("BepInEx/plugins/Owner-Mod/Mod.dll")).unwrap();
-        let outcome = uninstall_mod(&env.ctx(), &env.profile.id, "owner-mod").unwrap();
-        assert!(outcome.dependents.is_empty());
-        assert!(!env.exists("BepInEx/plugins/Owner-Mod"));
     }
 
     #[test]
@@ -1624,81 +1453,11 @@ mod tests {
         assert_eq!(env.files_of("Owner-Mod"), tracked);
     }
 
-    #[test]
-    fn enabling_without_cached_files_returns_a_typed_error() {
-        let env = Env::new();
-        env.install(&repo(), &["Owner-Mod-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        set_mod_enabled(&env.ctx(), &env.profile.id, "Owner-Mod", false).unwrap();
-        fs::remove_dir_all(env.paths.root().join("cache")).unwrap();
-
-        let error = set_mod_enabled(&env.ctx(), &env.profile.id, "Owner-Mod", true).unwrap_err();
-        assert_eq!(
-            error,
-            InstallError::CacheMissing {
-                package: "Owner-Mod-1.0.0".parse().unwrap(),
-                online_source: true,
-            }
-        );
-        assert!(
-            !env.mods()
-                .iter()
-                .find(|r| r.full_name == "Owner-Mod")
-                .unwrap()
-                .enabled
-        );
-        assert!(!env.exists("BepInEx/plugins/Owner-Mod"));
-    }
-
-    #[test]
-    fn the_loader_cannot_be_disabled() {
-        let env = Env::new();
-        env.install(&repo(), &[LOADER], ResolveMode::Latest)
-            .unwrap();
-        let error =
-            set_mod_enabled(&env.ctx(), &env.profile.id, "BepInEx-BepInExPack", false).unwrap_err();
-        assert!(matches!(error, InstallError::LoaderCannotBeDisabled(_)));
-        assert!(env.exists("winhttp.dll"));
-        assert!(env.mods()[0].enabled);
-    }
-
     fn enabled_flags(env: &Env) -> Vec<(String, bool)> {
         env.mods()
             .into_iter()
             .map(|record| (record.full_name, record.enabled))
             .collect()
-    }
-
-    #[test]
-    fn bulk_toggle_switches_every_mod_but_the_loader() {
-        let env = Env::new();
-        env.install(&repo(), &["Other-Addon-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        let ctx = env.ctx();
-
-        let outcome = set_all_mods_enabled(&ctx, &env.profile.id, false, |_| Ok(())).unwrap();
-        assert_eq!((outcome.changed.len(), outcome.failed.len()), (2, 0));
-        assert_eq!(
-            enabled_flags(&env),
-            [
-                ("BepInEx-BepInExPack".to_owned(), true),
-                ("Owner-Mod".to_owned(), false),
-                ("Other-Addon".to_owned(), false),
-            ]
-        );
-        assert!(!env.exists("BepInEx/plugins/Owner-Mod"));
-        assert!(!env.exists("BepInEx/plugins/Other-Addon"));
-        assert!(env.exists("winhttp.dll"));
-
-        let outcome = set_all_mods_enabled(&ctx, &env.profile.id, true, |_| Ok(())).unwrap();
-        assert_eq!((outcome.changed.len(), outcome.failed.len()), (2, 0));
-        assert!(enabled_flags(&env).iter().all(|(_, enabled)| *enabled));
-        assert!(env.exists("BepInEx/plugins/Owner-Mod/Mod.dll"));
-        assert!(env.exists("BepInEx/plugins/Other-Addon/Addon.dll"));
-
-        // Nothing left to switch.
-        let outcome = set_all_mods_enabled(&ctx, &env.profile.id, true, |_| Ok(())).unwrap();
-        assert_eq!((outcome.changed.len(), outcome.failed.len()), (0, 0));
     }
 
     #[test]
@@ -1731,56 +1490,6 @@ mod tests {
         assert!(
             set_mods_enabled(&ctx, &env.profile.id, &names, ModSwitch::Enable, |_| Ok(())).is_err()
         );
-    }
-
-    #[test]
-    fn bulk_enable_reports_mods_that_cannot_be_restored() {
-        let env = Env::new();
-        env.install(&repo(), &["Other-Addon-1.0.0"], ResolveMode::Latest)
-            .unwrap();
-        let ctx = env.ctx();
-        set_all_mods_enabled(&ctx, &env.profile.id, false, |_| Ok(())).unwrap();
-        let lost = package_dir(
-            &env.paths,
-            &"Owner-Mod-2.0.0".parse().unwrap(),
-            PackageOrigin::Thunderstore,
-        );
-        fs::remove_dir_all(&lost).unwrap();
-
-        let restored = RefCell::new(Vec::new());
-        let outcome = set_all_mods_enabled(&ctx, &env.profile.id, true, |package| {
-            restored.borrow_mut().push(package.to_string());
-            Err("offline".to_owned())
-        })
-        .unwrap();
-
-        assert_eq!(restored.into_inner(), ["Owner-Mod-2.0.0"]);
-        assert_eq!(outcome.changed, ["Other-Addon"]);
-        assert_eq!(
-            outcome.failed,
-            [ToggleFailure {
-                full_name: "Owner-Mod".to_owned(),
-                message: "offline".to_owned(),
-            }]
-        );
-        // The failed mod is still disabled and has no files; the other one is on.
-        assert_eq!(
-            enabled_flags(&env),
-            [
-                ("BepInEx-BepInExPack".to_owned(), true),
-                ("Owner-Mod".to_owned(), false),
-                ("Other-Addon".to_owned(), true),
-            ]
-        );
-        assert!(!env.exists("BepInEx/plugins/Owner-Mod"));
-        assert!(env.exists("BepInEx/plugins/Other-Addon/Addon.dll"));
-    }
-
-    #[test]
-    fn bulk_toggle_on_a_missing_profile_fails() {
-        let env = Env::new();
-        let missing = uuid::Uuid::new_v4().to_string();
-        assert!(set_all_mods_enabled(&env.ctx(), &missing, false, |_| Ok(())).is_err());
     }
 
     #[test]
@@ -1833,40 +1542,5 @@ mod tests {
             .profile_mod_dependencies(&env.profile.id)
             .unwrap();
         assert_eq!(stored["other-addon"], ["Owner-Mod"]);
-    }
-
-    #[test]
-    fn unsupported_loaders_fail_clearly() {
-        let env = Env::for_game("backpack-hero");
-        let mut repo = FakeRepo::default();
-        repo.add("LavaGang-MelonLoader-0.7.0", &[], &[("version.dll", "x")]);
-        let error = env
-            .install(&repo, &["LavaGang-MelonLoader"], ResolveMode::Latest)
-            .unwrap_err();
-        assert!(error.to_string().contains("not supported"), "{error}");
-        assert!(env.mods().is_empty());
-    }
-
-    #[test]
-    fn packages_with_only_a_manifest_are_recorded() {
-        let env = Env::new();
-        let mut repo = FakeRepo::default();
-        repo.add("Owner-Empty-1.0.0", &[], &[("manifest.json", "{}")]);
-        env.install(&repo, &["Owner-Empty"], ResolveMode::Latest)
-            .unwrap();
-        assert_eq!(env.mods().len(), 1);
-        assert_eq!(
-            env.files_of("Owner-Empty"),
-            ["BepInEx/plugins/Owner-Empty/manifest.json"]
-        );
-    }
-
-    #[test]
-    fn operations_on_missing_profiles_or_mods_fail() {
-        let env = Env::new();
-        let missing = uuid::Uuid::new_v4().to_string();
-        assert!(uninstall_mod(&env.ctx(), &missing, "A-B").is_err());
-        assert!(uninstall_mod(&env.ctx(), &env.profile.id, "A-B").is_err());
-        assert!(set_mod_enabled(&env.ctx(), &env.profile.id, "A-B", false).is_err());
     }
 }

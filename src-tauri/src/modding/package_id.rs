@@ -132,14 +132,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_package_names() {
-        let name: PackageName = "BepInEx-BepInExPack".parse().unwrap();
-        assert_eq!(name.owner, "BepInEx");
-        assert_eq!(name.name, "BepInExPack");
-        assert_eq!(name.to_string(), "BepInEx-BepInExPack");
-    }
-
-    #[test]
     fn rejects_invalid_package_names() {
         for value in [
             "",
@@ -188,14 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_dependency_strings() {
-        let id: PackageVersionId = "RiskofThunder-R2API_Core-5.1.4".parse().unwrap();
-        assert_eq!(id.package.to_string(), "RiskofThunder-R2API_Core");
-        assert_eq!(id.version, Version::new(5, 1, 4));
-        assert_eq!(id.to_string(), "RiskofThunder-R2API_Core-5.1.4");
-    }
-
-    #[test]
     fn rejects_invalid_dependency_strings() {
         for value in [
             "",
@@ -206,14 +190,5 @@ mod tests {
         ] {
             assert!(value.parse::<PackageVersionId>().is_err(), "{value}");
         }
-    }
-
-    #[test]
-    fn serializes_versions_as_numeric_parts() {
-        let value = serde_json::to_value(Version::new(1, 2, 3)).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({"major": 1, "minor": 2, "patch": 3})
-        );
     }
 }

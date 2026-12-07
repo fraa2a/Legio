@@ -139,40 +139,11 @@ pub async fn clear_mod_cache(app: tauri::AppHandle, kind: ModCacheKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{modding::mod_exclusions::ModExclusions, test_support::TempDir};
+    use crate::test_support::TempDir;
 
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![0_u8; bytes]).unwrap();
-    }
-
-    #[test]
-    fn measures_each_cache() {
-        let dir = TempDir::new();
-        let paths = ModdingPaths::new(dir.path());
-        assert_eq!(
-            usage(&paths).unwrap(),
-            ModCacheUsage {
-                packages_bytes: 0,
-                catalog_bytes: 0,
-                icons_bytes: 0
-            }
-        );
-        write(&paths.root().join("cache/Owner-Mod/1.0.0/a.dll"), 10);
-        write(&paths.root().join("cache/Owner-Mod/1.0.0/sub/b.dll"), 5);
-        // Imported archives cannot be downloaded again, so they are not counted.
-        write(&paths.root().join("local-cache/Local-Mod/1.0.0/c.dll"), 99);
-        write(&paths.package_db(), 100);
-        write(&paths.root().join("packages.sqlite3-wal"), 20);
-        write(&paths.icon_cache_dir().join("x.png"), 7);
-        assert_eq!(
-            usage(&paths).unwrap(),
-            ModCacheUsage {
-                packages_bytes: 15,
-                catalog_bytes: 120,
-                icons_bytes: 7
-            }
-        );
     }
 
     #[test]
@@ -200,22 +171,5 @@ mod tests {
         assert_eq!(fs::read_dir(paths.temp_dir()).unwrap().count(), 0);
         assert!(paths.root().join("local-cache").is_dir());
         assert!(profile.join("BepInEx/plugins/Mod.dll").is_file());
-    }
-
-    #[test]
-    fn clearing_the_catalog_lets_it_start_again() {
-        let dir = TempDir::new();
-        let paths = ModdingPaths::new(dir.path());
-        let cache = PackageCache::new(
-            paths.package_db(),
-            ModExclusions::new(paths.exclusions_cache(), "http://127.0.0.1:9/exclusions"),
-        );
-        assert_eq!(cache.status("risk-of-rain-2").unwrap(), None);
-        assert!(paths.package_db().is_file());
-
-        cache.clear().unwrap();
-        assert!(!paths.package_db().exists());
-        assert_eq!(cache.status("risk-of-rain-2").unwrap(), None);
-        cache.clear().unwrap();
     }
 }

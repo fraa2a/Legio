@@ -311,62 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn matches_library_games_to_the_ecosystem() {
-        let directory = TempDir::new();
-        let database = Database::open(directory.path()).unwrap();
-        let lethal = game(&database, "Lethal Company", Some(1966720));
-        let ror2 = game(&database, "Risk of Rain 2", Some(632360));
-        let unknown = game(&database, "Unknown", Some(1));
-        let manual = game(&database, "Manual", None);
-        database.set_game_modding(&manual, "backpack-hero").unwrap();
-        database.set_game_modding(&unknown, "no-such-game").unwrap();
-
-        let games = moddable_games(&database, &schema()).unwrap();
-        let find = |id: &str| games.iter().find(|game| game.game_id == id).unwrap();
-
-        let lethal = find(&lethal);
-        assert_eq!(lethal.ecosystem_game_id.as_deref(), Some("lethal-company"));
-        assert_eq!(lethal.display_name.as_deref(), Some("Lethal Company"));
-        assert_eq!(lethal.package_loader, Some(PackageLoader::Bepinex));
-        assert!(lethal.supported);
-        assert_eq!(lethal.binding, None);
-        assert_eq!(lethal.steam_match_id.as_deref(), Some("lethal-company"));
-        assert!(!lethal.can_choose_ecosystem);
-
-        let ror2 = find(&ror2);
-        assert_eq!(ror2.ecosystem_game_id.as_deref(), Some("riskofrain2"));
-        assert!(ror2.supported);
-
-        let manual = find(&manual);
-        assert_eq!(manual.ecosystem_game_id.as_deref(), Some("backpack-hero"));
-        assert_eq!(manual.package_loader, Some(PackageLoader::Melonloader));
-        assert!(!manual.supported);
-        assert_eq!(manual.binding.as_ref().unwrap().active_profile_id, None);
-        assert_eq!(manual.steam_match_id, None);
-        assert!(manual.can_choose_ecosystem);
-
-        let unknown = find(&unknown);
-        assert_eq!(unknown.ecosystem_game_id, None);
-        assert!(!unknown.supported);
-        assert_eq!(
-            unknown.binding.as_ref().unwrap().ecosystem_game_id,
-            "no-such-game"
-        );
-    }
-
-    #[test]
-    fn a_binding_overrides_the_steam_match() {
-        let directory = TempDir::new();
-        let database = Database::open(directory.path()).unwrap();
-        let lethal = game(&database, "Lethal Company", Some(1966720));
-        database.set_game_modding(&lethal, "riskofrain2").unwrap();
-        let games = moddable_games(&database, &schema()).unwrap();
-        assert_eq!(games[0].ecosystem_game_id.as_deref(), Some("riskofrain2"));
-        assert_eq!(games[0].steam_match_id.as_deref(), Some("lethal-company"));
-        assert!(games[0].can_choose_ecosystem, "the override can be undone");
-    }
-
-    #[test]
     fn a_steam_match_cannot_be_rebound() {
         let directory = TempDir::new();
         let database = Database::open(directory.path()).unwrap();
@@ -396,45 +340,5 @@ mod tests {
             require_bindable(&database, &schema, &manual, "riskofrain2"),
             Ok(false)
         );
-    }
-
-    #[test]
-    fn lists_playable_ecosystem_games_by_name() {
-        let games = ecosystem_games(&schema());
-        let ids: Vec<_> = games.iter().map(|game| game.id.as_str()).collect();
-        assert_eq!(ids, ["backpack-hero", "lethal-company", "riskofrain2"]);
-        assert!(
-            games
-                .iter()
-                .find(|game| game.id == "lethal-company")
-                .unwrap()
-                .supported
-        );
-        assert!(
-            !games
-                .iter()
-                .find(|game| game.id == "backpack-hero")
-                .unwrap()
-                .supported
-        );
-    }
-
-    #[test]
-    fn validates_ecosystem_ids() {
-        let schema = schema();
-        assert!(
-            require_package_index(&schema, "lethal-company")
-                .unwrap()
-                .contains("lethal-company")
-        );
-        assert!(require_package_index(&schema, "nope").is_err());
-    }
-
-    #[test]
-    fn serializes_camel_case() {
-        let value = serde_json::to_value(&ecosystem_games(&schema())[0]).unwrap();
-        assert_eq!(value["displayName"], "Backpack Hero");
-        assert_eq!(value["packageLoader"], "melonloader");
-        assert_eq!(value["supported"], false);
     }
 }

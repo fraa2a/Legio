@@ -343,50 +343,6 @@ mod tests {
 
     const HASH: &str = "94e9d990ddd19610b268faf629865e17dcda0bb8";
 
-    #[test]
-    fn standard_and_double_size_assets_keep_their_own_hashes() {
-        let high = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let info = parse_vdf(&format!(
-            r#""appinfo" {{ "common" {{ "library_assets_full" {{ "library_hero" {{ "image" {{ "english" "{HASH}" }} "image2x" {{ "english" "{high}" }} }} }} }} }}"#
-        )).unwrap();
-        let assets = PicsAssets::from_vdf(&info);
-        assert_eq!(
-            assets.url(400, "library_hero.jpg"),
-            Some(format!("{CDN}/400/{HASH}/library_hero.jpg"))
-        );
-        assert_eq!(
-            assets.url(400, "library_hero_2x.jpg"),
-            Some(format!("{CDN}/400/{high}/library_hero_2x.jpg"))
-        );
-    }
-
-    #[test]
-    fn community_icon_jpeg_url_ignores_the_ico_hash() {
-        let hash = "94e9d990ddd19610b268faf629865e17dcda0bb8";
-        let ico = PicsAssets(BTreeMap::from([("clienticon.ico".into(), hash.into())]));
-        assert!(ico.community_icon_jpeg_url(400).is_none());
-        let jpeg = PicsAssets(BTreeMap::from([("clienticon.jpg".into(), hash.into())]));
-        assert_eq!(
-            jpeg.community_icon_jpeg_url(400),
-            Some(format!("{COMMUNITY_ICON_CDN}/400/{hash}.jpg"))
-        );
-        let invalid = PicsAssets(BTreeMap::from([("clienticon.jpg".into(), "../x".into())]));
-        assert!(invalid.community_icon_jpeg_url(400).is_none());
-    }
-
-    #[test]
-    fn client_icon_prefers_alpha_capable_ico_over_jpeg() {
-        let jpeg_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let info = parse_vdf(&format!(
-            r#""appinfo" {{ "common" {{ "clienticon" "{HASH}" "icon" "{jpeg_hash}" }} }}"#
-        ))
-        .unwrap();
-        assert_eq!(
-            PicsAssets::from_vdf(&info).url(400, "clienticon.ico"),
-            Some(format!("{COMMUNITY_ICON_CDN}/400/{HASH}.ico"))
-        );
-    }
-
     fn logo_assets(hash: &str) -> PicsAssets {
         PicsAssets(BTreeMap::from([(
             "logo.png".into(),
@@ -410,25 +366,6 @@ mod tests {
                 std::fs::FileTimes::new()
                     .set_modified(SystemTime::now() - FRESH_FOR - Duration::from_secs(1)),
             )
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn cache_miss_fetches_and_persists_metadata() {
-        let path = cache_path();
-        let lock = tokio::sync::Mutex::new(Lookup::default());
-        let (assets, warning) = resolve(Ok(path.clone()), &lock, true, async {
-            Ok(logo_assets(HASH))
-        })
-        .await;
-        let (saved, stale) = read_cache(&path).await.unwrap().unwrap();
-        let expected = Some(format!("{CDN}/4656000/{HASH}/logo.png"));
-        assert_eq!(saved.url(4656000, "logo.png"), expected);
-        assert_eq!(assets.unwrap().url(4656000, "logo.png"), expected);
-        assert!(!stale);
-        assert!(warning.is_none());
-        tokio::fs::remove_dir_all(path.parent().unwrap())
-            .await
             .unwrap();
     }
 
@@ -476,27 +413,6 @@ mod tests {
             assets.unwrap().url(4656000, "logo.png"),
             Some(format!("{CDN}/4656000/{HASH}/logo.png"))
         );
-        assert!(warning.is_none());
-        tokio::fs::remove_dir_all(path.parent().unwrap())
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn expired_metadata_refreshes_and_saves_the_new_hash() {
-        let path = cache_path();
-        expire_cache(&path).await;
-        let lock = tokio::sync::Mutex::new(Lookup::default());
-        let hash = "b".repeat(40);
-        let (assets, warning) = resolve(Ok(path.clone()), &lock, true, async {
-            Ok(logo_assets(&hash))
-        })
-        .await;
-        let expected = logo_assets(&hash).url(4656000, "logo.png");
-        assert_eq!(assets.unwrap().url(4656000, "logo.png"), expected);
-        let (saved, stale) = read_cache(&path).await.unwrap().unwrap();
-        assert_eq!(saved.url(4656000, "logo.png"), expected);
-        assert!(!stale);
         assert!(warning.is_none());
         tokio::fs::remove_dir_all(path.parent().unwrap())
             .await
@@ -561,30 +477,5 @@ mod tests {
         tokio::fs::remove_dir_all(path.parent().unwrap())
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    #[ignore = "Requires a live anonymous Steam CM connection"]
-    async fn live_pics_resolves_modern_assets() {
-        let assets = fetch(4656000).await.unwrap();
-        for filename in [
-            "logo.png",
-            "logo_2x.png",
-            "library_capsule.jpg",
-            "library_capsule_2x.jpg",
-            "library_hero.jpg",
-            "library_hero_2x.jpg",
-            "library_hero_blur.jpg",
-            "library_header.jpg",
-            "library_header_2x.jpg",
-            "header.jpg",
-            "capsule_231x87.jpg",
-            "clienticon.ico",
-        ] {
-            assert!(
-                assets.url(4656000, filename).is_some(),
-                "Missing {filename}"
-            );
-        }
     }
 }

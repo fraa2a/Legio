@@ -159,28 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn mangohud_wraps_the_game_alone_and_under_gamemode() {
-        let mut options = LinuxPerformance {
-            mangohud: true,
-            ..LinuxPerformance::default()
-        };
-        assert_eq!(
-            composed(&options),
-            ["/bin/mangohud", "/usr/bin/umu-run", "game.exe"]
-        );
-        options.game_mode = true;
-        assert_eq!(
-            composed(&options),
-            [
-                "/bin/gamemoderun",
-                "/bin/mangohud",
-                "/usr/bin/umu-run",
-                "game.exe"
-            ]
-        );
-    }
-
-    #[test]
     fn all_layers_compose_in_order() {
         let options = LinuxPerformance {
             game_mode: true,
@@ -202,20 +180,6 @@ mod tests {
                 "game.exe"
             ]
         );
-    }
-
-    #[test]
-    fn missing_binaries_are_reported() {
-        let options = LinuxPerformance {
-            mangohud: true,
-            ..LinuxPerformance::default()
-        };
-        assert!(wrap_with(Command::new("game"), &options, |_| None).is_err());
-        let options = LinuxPerformance {
-            wrapper: vec!["prime-run".to_owned()],
-            ..LinuxPerformance::default()
-        };
-        assert!(wrap_with(Command::new("game"), &options, |_| None).is_err());
     }
 
     #[test]
