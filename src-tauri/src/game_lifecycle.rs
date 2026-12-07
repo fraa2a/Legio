@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod compatibility_command;
+mod strategy;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -9,7 +10,6 @@ use std::path::PathBuf;
 use std::process::Child;
 #[cfg(target_os = "linux")]
 use std::process::Command;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,15 +24,12 @@ use crate::database::{Database, DatabaseState};
 #[cfg(target_os = "linux")]
 use crate::runner_discovery::RunnerKind;
 use serde::Serialize;
+use strategy::{LaunchStrategy, RunnerSource, StartAction};
 use tauri::{AppHandle, Manager, Runtime};
 
-#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
-use crate::runner_discovery;
-use crate::{game_process, steam_local, steam_process, steam_switch};
+use crate::{game_process, steam_process};
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-// Covers starting Steam and signing in, which can wait for the user to enter credentials.
-const STEAM_READY_TIMEOUT: Duration = Duration::from_secs(180);
 #[cfg(target_os = "linux")]
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 #[cfg(windows)]
@@ -41,24 +38,6 @@ const EXIT_GRACE: Duration = Duration::from_secs(3);
 const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const LOG_READ_LIMIT: u64 = 128 * 1024;
 const LOG_LINE_LIMIT: usize = 8 * 1024;
-
-/// The Steam client to start before a game with a Steam App ID, when the game's setting asks for it.
-/// Without a local Steam client the game starts on its own, as there is nothing to open.
-fn steam_root_to_start(
-    database: &Database,
-    game: &crate::database::Game,
-) -> Result<Option<PathBuf>, String> {
-    if game.steam_app_id.is_none() || !database.start_steam_before_launch(&game.id)? {
-        return Ok(None);
-    }
-    match steam_client_root() {
-        Ok(root) => Ok(Some(root)),
-        Err(error) => {
-            crate::application_log::failure("start_steam_before_launch", error);
-            Ok(None)
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,24 +83,31 @@ struct Entry {
     prefix: Option<PathBuf>,
 }
 
-struct LaunchTarget {
-    install_path: PathBuf,
-    steam_root: PathBuf,
-}
-
 struct SessionTracking {
     database: Arc<Database>,
     game_id: String,
     last_heartbeat: Instant,
 }
 
-#[derive(Default)]
+/// What the launch worker needs to follow a launch.
 struct LaunchContext {
-    steam_app_id: Option<u32>,
+    strategy: LaunchStrategy,
     steam_log_path: Option<PathBuf>,
     session_database: Option<Arc<Database>>,
     #[cfg(target_os = "linux")]
     compatibility_log: Option<CompatibilityLog>,
+}
+
+impl LaunchContext {
+    fn new(strategy: LaunchStrategy, session_database: Option<Arc<Database>>) -> Self {
+        Self {
+            strategy,
+            steam_log_path: None,
+            session_database,
+            #[cfg(target_os = "linux")]
+            compatibility_log: None,
+        }
+    }
 }
 
 impl SessionTracking {
@@ -147,21 +133,6 @@ impl SessionTracking {
     fn finish(self) -> Result<(), String> {
         self.database
             .end_game_session(&self.game_id, crate::database::now_milliseconds()?)
-    }
-}
-
-impl LaunchTarget {
-    fn prepare(app_id: u32, install_path: PathBuf, steam_root: PathBuf) -> Result<Self, String> {
-        if app_id == 0 {
-            return Err("This game has no valid Steam App ID".to_owned());
-        }
-        if !install_path.is_dir() {
-            return Err("This game has no available Steam installation".to_owned());
-        }
-        Ok(Self {
-            install_path,
-            steam_root,
-        })
     }
 }
 
@@ -342,504 +313,84 @@ impl GameLaunchManager {
         Err("Compatibility logs are supported on Linux only".to_owned())
     }
 
-    pub(crate) fn launch(
+    /// Launches a game the way its installation needs: through Steam, directly,
+    /// or through a compatibility runner on Linux.
+    pub(crate) fn launch_game<R: Runtime>(
         &self,
-        app: AppHandle,
+        app: AppHandle<R>,
         game_id: String,
         confirm_account_switch: bool,
         profile_id: Option<String>,
-    ) -> Result<steam_switch::SteamLaunchResult, String> {
+    ) -> Result<(), String> {
+        self.launch_game_with(
+            app,
+            game_id,
+            confirm_account_switch,
+            profile_id,
+            RunnerSource::Installed,
+        )
+    }
+
+    fn launch_game_with<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        game_id: String,
+        confirm_account_switch: bool,
+        profile_id: Option<String>,
+        runners: RunnerSource,
+    ) -> Result<(), String> {
         crate::startup_recovery::require_ready(&app)?;
         let _operation = self.operation()?;
-        let state = app.state::<DatabaseState>();
-        let database = state.database()?;
+        let database = app.state::<DatabaseState>().shared_database()?;
+        // Recovering an interrupted transfer can move the game, so it runs before the game is read.
+        self.require_idle(&game_id)?;
+        crate::game_transfer::ensure_launchable(&database, &game_id)?;
         let game = database.game(&game_id)?;
-        let overrides = database
+        let profile = database
             .launch_profile(&game_id, profile_id.as_deref())?
             .map(|profile| profile.overrides);
-        let app_id = game
-            .steam_app_id
-            .ok_or_else(|| "This game has no valid Steam App ID".to_owned())?;
-        let install_path = game
-            .steam_install_path
-            .as_deref()
-            .map(PathBuf::from)
-            .ok_or_else(|| "This game has no available Steam installation".to_owned())?;
-        let steam_root = steam_local::find_steam_root_for_game(&game)?;
-        let target = LaunchTarget::prepare(app_id, install_path, steam_root)?;
-        let process_target = game_process::ProcessTarget::Steam {
-            app_id,
-            install_path: target.install_path.clone(),
-        };
+        let plan = strategy::plan_launch(
+            &app,
+            &database,
+            &game,
+            profile.as_ref(),
+            confirm_account_switch,
+            runners,
+        )?;
         crate::download_policy::protect_launch(&app, &game_id)?;
-        let cancel = self.reserve_launch(&game_id, Some(app_id), process_target.clone(), None)?;
-
-        let worker_id = game_id.clone();
-        let manager = self.clone();
-        let launch_game_id = worker_id.clone();
-        let session_database = app.state::<DatabaseState>().shared_database()?;
-        let steam_log_path = target.steam_root.join("logs/console_log.txt");
-        if let Err(error) = thread::Builder::new()
-            .name(format!("legio-game-{app_id}"))
-            .spawn(move || {
-                manager.run_launch(
-                    worker_id,
-                    process_target,
-                    cancel,
-                    LaunchContext {
-                        steam_app_id: Some(app_id),
-                        steam_log_path: Some(steam_log_path),
-                        session_database: Some(session_database),
-                        #[cfg(target_os = "linux")]
-                        compatibility_log: None,
-                    },
-                    move |cancel| {
-                        steam_switch::launch(
-                            &app,
-                            &launch_game_id,
-                            confirm_account_switch,
-                            overrides.as_ref(),
-                            cancel,
-                        )
-                        .map(|_| None)
-                    },
-                );
-            })
-        {
-            self.set_state(&game_id, GameStatus::Idle, Some(error.to_string()));
-            return Err(format!("Could not start game launch task: {error}"));
-        }
-        Ok(steam_switch::SteamLaunchResult {
-            game_id,
-            steam_app_id: app_id,
-        })
+        let cancel = self.reserve_launch(
+            &game_id,
+            plan.strategy.steam_app_id(),
+            plan.process_target.clone(),
+            plan.applied_options.clone(),
+            plan.prefix.as_deref(),
+        )?;
+        let process_target = plan.process_target.clone();
+        let context = LaunchContext::new(plan.strategy, Some(database));
+        let (start, context) =
+            self.release_on_error(&game_id, plan.prepare_start(&app, &game, self, context))?;
+        self.spawn_launch(game_id, process_target, cancel, context, start)
     }
 
-    /// Launches a game the way its installation needs: through Steam, through a
-    /// compatibility runner on Linux (which starts native executables directly),
-    /// or natively on Windows.
-    pub(crate) fn launch_game(
+    fn spawn_launch<R: Runtime>(
         &self,
-        app: AppHandle,
         game_id: String,
-        confirm_account_switch: bool,
-        profile_id: Option<String>,
+        process_target: game_process::ProcessTarget,
+        cancel: Arc<AtomicBool>,
+        context: LaunchContext,
+        start: StartAction<R>,
     ) -> Result<(), String> {
-        let game = app.state::<DatabaseState>().database()?.game(&game_id)?;
-        if game.steam_install_path.is_some() {
-            return self
-                .launch(app, game_id, confirm_account_switch, profile_id)
-                .map(|_| ());
-        }
-        #[cfg(target_os = "linux")]
-        {
-            self.launch_configured(app, game_id, profile_id)
-        }
-        #[cfg(windows)]
-        {
-            self.launch_native(app, game_id, profile_id)
-        }
-        #[cfg(not(any(target_os = "linux", windows)))]
-        {
-            Err("Launching manually added games is not available on this platform".to_owned())
-        }
-    }
-
-    pub(crate) fn launch_native<R: Runtime>(
-        &self,
-        app: AppHandle<R>,
-        game_id: String,
-        profile_id: Option<String>,
-    ) -> Result<(), String> {
-        crate::startup_recovery::require_ready(&app)?;
-        let _operation = self.operation()?;
-        let database = app.state::<DatabaseState>().shared_database()?;
-        self.require_idle(&game_id)?;
-        crate::game_transfer::ensure_launchable(&database, &game_id)?;
-        let game = database.game(&game_id)?;
-        let profile = database.launch_profile(&game_id, profile_id.as_deref())?;
-        if game.steam_install_path.is_some() {
-            return Err("Steam-managed games must launch through Steam".to_owned());
-        }
-        let executable = game
-            .executable_path
-            .as_deref()
-            .ok_or_else(|| "This game has no selected executable".to_owned())?;
-        let executable = dunce::canonicalize(executable)
-            .map_err(|error| format!("Could not inspect game executable: {error}"))?;
-        #[cfg(windows)]
-        if !executable.is_file()
-            || !executable
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            return Err("Selected file is not a Windows executable".to_owned());
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let metadata = fs::metadata(&executable)
-                .map_err(|error| format!("Could not inspect executable: {error}"))?;
-            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-                return Err("Selected native file is not executable".to_owned());
-            }
-        }
-        let parent = executable
-            .parent()
-            .ok_or_else(|| "Game executable has no parent directory".to_owned())?;
-        let game_directory = game
-            .installation_root
-            .as_deref()
-            .map(dunce::canonicalize)
-            .transpose()
-            .map_err(|error| format!("Could not inspect installation root: {error}"))?
-            .unwrap_or_else(|| parent.to_path_buf());
-        if !game_directory.is_dir() || !executable.starts_with(&game_directory) {
-            return Err("Executable is outside the installation root".to_owned());
-        }
-        let mut config = database.native_launch_config(&game_id)?;
-        if let Some(profile) = &profile {
-            config = profile.overrides.resolve_native(config);
-        }
-        validate_launch_arguments(&config.arguments)?;
-        game_process::validate_environment_variables(&config.environment, "Launch environment")?;
-        let steam_root = steam_root_to_start(&database, &game)?;
-        let working_directory =
-            game_working_directory(config.working_directory.as_deref(), parent)?;
-        #[cfg(windows)]
-        let process_target = game_process::ProcessTarget::Native {
-            game_directory: game_directory.to_path_buf(),
-            started_after_ms: crate::database::now_milliseconds()?,
-            launcher_pid: None,
-            known_pids: Arc::default(),
-        };
-        #[cfg(target_os = "linux")]
-        let token = uuid::Uuid::new_v4().to_string();
-        #[cfg(target_os = "linux")]
-        let process_target = game_process::ProcessTarget::Runner {
-            token: token.clone(),
-            executable_path: executable.clone(),
-            installation_root: Some(game_directory.clone()),
-            launcher_pid: None,
-        };
-        crate::download_policy::protect_launch(&app, &game_id)?;
-        let cancel = self.reserve_launch(&game_id, None, process_target.clone(), None)?;
-        // Mod preparation writes into the game folder, so it runs only once the launch is reserved.
-        if let Some(plan) = self.release_on_error(&game_id, prepare_mod_launch(&app, &game))? {
-            config.arguments.extend(plan.arguments);
-        }
-        let mut command = crate::background_process::command(&executable);
-        command
-            .args(&config.arguments)
-            .envs(&config.environment)
-            .current_dir(working_directory)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "linux")]
-        command.env(game_process::LAUNCH_TOKEN_ENV, &token);
         let manager = self.clone();
         let worker_id = game_id.clone();
-        let wait_manager = self.clone();
-        let wait_game_id = game_id.clone();
-        if let Err(error) = thread::Builder::new()
-            .name(format!("legio-native-{game_id}"))
+        let spawned = thread::Builder::new()
+            .name(format!("legio-launch-{game_id}"))
             .spawn(move || {
-                manager.run_launch(
-                    worker_id,
-                    process_target,
-                    cancel,
-                    LaunchContext {
-                        session_database: Some(database),
-                        ..LaunchContext::default()
-                    },
-                    move |cancel| {
-                        if let Some(root) = steam_root.as_deref() {
-                            steam_process::ensure_signed_in(
-                                root,
-                                STEAM_READY_TIMEOUT,
-                                cancel,
-                                &mut |wait| wait_manager.set_steam_wait(&wait_game_id, wait),
-                            )?;
-                        }
-                        steam_process::check_cancelled(cancel)?;
-                        command
-                            .spawn()
-                            .map(Some)
-                            .map_err(|error| format!("Could not start native game: {error}"))
-                    },
-                );
-            })
-        {
-            self.set_state(&game_id, GameStatus::Idle, Some(error.to_string()));
-            return Err(format!("Could not start game launch task: {error}"));
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn launch_configured(
-        &self,
-        app: AppHandle,
-        game_id: String,
-        profile_id: Option<String>,
-    ) -> Result<(), String> {
-        let state = app.state::<DatabaseState>();
-        let database = state.database()?;
-        let game = database.game(&game_id)?;
-        if game.executable_path.as_deref().is_some_and(|path| {
-            !Path::new(path)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-        }) {
-            return self.launch_native(app, game_id, profile_id);
-        }
-        let mut config = database.effective_compatibility_config(&game_id)?;
-        if let Some(profile) = database.launch_profile(&game_id, profile_id.as_deref())? {
-            config = profile.overrides.resolve_compatibility(config);
-        }
-        if config
-            .runner_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-        {
-            self.launch_with_compatibility_config(
-                app,
-                game_id,
-                config,
-                runner_discovery::resolve_runner,
-            )
-        } else {
-            let runner = runner_discovery::discover()
-                .runners
-                .into_iter()
-                .next()
-                .ok_or_else(|| "No compatible Proton or Wine runner is installed".to_owned())?;
-            let config = EffectiveCompatibilityConfig {
-                runner_path: Some(runner.path.clone()),
-                ..config
-            };
-            self.launch_with_compatibility_config(app, game_id, config, move |_| Ok(runner))
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn launch_with_compatibility_config<R: Runtime>(
-        &self,
-        app: AppHandle<R>,
-        game_id: String,
-        mut config: EffectiveCompatibilityConfig,
-        resolve_runner: impl FnOnce(&str) -> Result<runner_discovery::InstalledRunner, String>,
-    ) -> Result<(), String> {
-        crate::startup_recovery::require_ready(&app)?;
-        let _operation = self.operation()?;
-        let database = app.state::<DatabaseState>().shared_database()?;
-        self.require_idle(&game_id)?;
-        crate::game_transfer::ensure_launchable(&database, &game_id)?;
-        let game = database.game(&game_id)?;
-        if game.steam_install_path.is_some() {
-            return Err("Compatibility runners can only launch manually imported games".to_owned());
-        }
-        let overrides = database.game_compatibility_overrides(&game_id)?;
-        let launch_via_steam = overrides
-            .launch_via_steam
-            .unwrap_or(game.steam_app_id.is_some());
-        let executable_path = game
-            .executable_path
-            .as_deref()
-            .ok_or_else(|| "This manual game has no selected executable".to_owned())?;
-        let executable_path = dunce::canonicalize(executable_path)
-            .map_err(|error| format!("Could not inspect game executable: {error}"))?;
-        if !executable_path.is_file()
-            || !executable_path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-        {
-            return Err("Selected file is not a Windows executable".to_owned());
-        }
-        let detected_online_fix = if overrides.online_fix.is_some() {
-            false
-        } else {
-            crate::online_fix::detected(&database, &game)?
-        };
-        config.online_fix = crate::online_fix::enabled(
-            game.steam_install_path.is_some(),
-            overrides.online_fix,
-            detected_online_fix,
-        );
-        let runner_path = config
-            .runner_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| "No compatibility runner is selected".to_owned())?;
-        let runner = resolve_runner(runner_path)?;
-        if launch_via_steam && !matches!(runner.kind, RunnerKind::Proton | RunnerKind::GeProton) {
-            return Err("Launch via Steam requires a Proton runner".to_owned());
-        }
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("Could not resolve application data directory: {error}"))?;
-        validate_launch_arguments(&config.arguments_before)?;
-        validate_launch_arguments(&config.arguments_after)?;
-        validate_launch_environment(&config.environment)?;
-        validate_dll_overrides(&config.dll_overrides)?;
-        let working_directory = game_working_directory(
-            config.working_directory.as_deref(),
-            executable_path
-                .parent()
-                .ok_or_else(|| "Game executable has no parent directory".to_owned())?,
-        )?;
-        let compat_data_path = game_compatdata_path(
-            &data_dir,
-            &game.id,
-            config.prefix_root.as_deref(),
-            config.prefix_path.as_deref(),
-        )?;
-        let wine_prefix = game_wine_prefix(&compat_data_path, runner.kind)?;
-        let steam_root = if config.online_fix || launch_via_steam {
-            Some(steam_client_root()?)
-        } else {
-            None
-        };
-        // Launch via Steam and Online Fix always need Steam; otherwise the game's setting decides.
-        let steam_root_to_start = match &steam_root {
-            Some(root) => Some(root.clone()),
-            None => steam_root_to_start(&database, &game)?,
-        };
-        let token = uuid::Uuid::new_v4().to_string();
-        let installation_root = game
-            .installation_root
-            .as_deref()
-            .map(dunce::canonicalize)
-            .transpose()
-            .map_err(|error| format!("Could not inspect installation root: {error}"))?;
-        if installation_root
-            .as_ref()
-            .is_some_and(|root| !root.is_dir() || !executable_path.starts_with(root))
-        {
-            return Err("Executable is outside the installation root".to_owned());
-        }
-        let process_target = game_process::ProcessTarget::Runner {
-            token: token.clone(),
-            installation_root,
-            executable_path: executable_path.clone(),
-            launcher_pid: None,
-        };
-        let applied_options = crate::compatibility_options::PreparedOptions::diagnostic(
-            &runner,
-            &config,
-            launch_via_steam,
-        );
-        crate::download_policy::protect_launch(&app, &game_id)?;
-        let cancel = self.reserve_launch_with_prefix(
-            &game_id,
-            None,
-            process_target.clone(),
-            Some(applied_options.clone()),
-            Some(&wine_prefix),
-        )?;
-        // Mod preparation writes into the game folder, so it runs only once the launch is reserved.
-        if let Some(plan) = self.release_on_error(&game_id, prepare_mod_launch(&app, &game))? {
-            config.arguments_after.extend(plan.arguments);
-            if plan.wine_dll_override {
-                config
-                    .dll_overrides
-                    .insert("winhttp".to_owned(), "n,b".to_owned());
-            }
-        }
-        let mut command = self.release_on_error(
-            &game_id,
-            compatibility_command::prepare(
-                &app,
-                &game.id,
-                &runner,
-                &config,
-                compatibility_command::LaunchPaths {
-                    executable: &executable_path,
-                    working_directory: &working_directory,
-                    compat_data: &compat_data_path,
-                    wine_prefix: &wine_prefix,
-                    steam_root: steam_root.as_deref(),
-                },
-                launch_via_steam,
-            ),
-        )?;
-        command.env(game_process::LAUNCH_TOKEN_ENV, &token);
-        let mut compatibility_log = {
-            let result = self
-                .compatibility_logs_directory()
-                .and_then(|log_directory| {
-                    CompatibilityLog::create(
-                        &log_directory,
-                        &game.id,
-                        &compat_data_path,
-                        &runner,
-                        &config,
-                        &applied_options,
-                        &command,
-                    )
+                let start_id = worker_id.clone();
+                manager.run_launch(worker_id, process_target, cancel, context, |cancel| {
+                    start.run(&manager, &start_id, cancel)
                 });
-            match result {
-                Ok(log) => Some(log),
-                Err(error) => {
-                    let mut entries = self.lock()?;
-                    if let Some(entry) = entries.get_mut(&game_id) {
-                        entry.compatibility_log_error = Some(error);
-                    }
-                    None
-                }
-            }
-        };
-        if let Some(log) = compatibility_log.as_mut() {
-            crate::compatibility_options::PreparedOptions::apply_debug_logging(
-                &mut command,
-                &config,
-                &runner,
-                log.state().directory(),
-            );
-            command.stdout(Stdio::piped()).stderr(Stdio::piped());
-            if let Err(error) = self.set_compatibility_log_state(&game_id, Some(log.state())) {
-                self.set_state(&game_id, GameStatus::Idle, Some(error.clone()));
-                return Err(error);
-            }
-        } else {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        let manager = self.clone();
-        let worker_id = game_id.clone();
-        let wait_manager = self.clone();
-        let wait_game_id = game_id.clone();
-        let session_database = database;
-        if let Err(error) = thread::Builder::new()
-            .name(format!("legio-game-runner-{}", game.id))
-            .spawn(move || {
-                manager.run_launch(
-                    worker_id,
-                    process_target,
-                    cancel,
-                    LaunchContext {
-                        session_database: Some(session_database),
-                        compatibility_log,
-                        ..LaunchContext::default()
-                    },
-                    move |cancel| {
-                        if let Some(root) = steam_root_to_start.as_deref() {
-                            steam_process::ensure_signed_in(
-                                root,
-                                STEAM_READY_TIMEOUT,
-                                cancel,
-                                &mut |wait| wait_manager.set_steam_wait(&wait_game_id, wait),
-                            )?;
-                        }
-                        steam_process::check_cancelled(cancel)?;
-                        command.spawn().map(Some).map_err(|error| {
-                            format!("Could not start compatibility runner: {error}")
-                        })
-                    },
-                );
-            })
-        {
+            });
+        if let Err(error) = spawned {
             self.set_state(&game_id, GameStatus::Idle, Some(error.to_string()));
             return Err(format!("Could not start game launch task: {error}"));
         }
@@ -879,7 +430,7 @@ impl GameLaunchManager {
         launch: impl FnOnce(&AtomicBool) -> Result<Option<Child>, String>,
     ) {
         let LaunchContext {
-            steam_app_id,
+            strategy,
             steam_log_path,
             session_database,
             #[cfg(target_os = "linux")]
@@ -967,10 +518,8 @@ impl GameLaunchManager {
             }
         }
         let started = Instant::now();
-        #[cfg(windows)]
-        let native_launch = matches!(process_target, game_process::ProcessTarget::Native { .. });
-        #[cfg(not(windows))]
-        let native_launch = false;
+        // On Linux a native game is tracked like a runner game, so only Windows waits for a launcher.
+        let native_launch = cfg!(windows) && strategy == LaunchStrategy::Native;
         let mut native_helper_exited_at = None;
         let mut steam_progress = SteamLaunchProgress::default();
         let mut process_monitor = game_process::ProcessMonitor::new();
@@ -1020,7 +569,8 @@ impl GameLaunchManager {
                     return;
                 }
             }
-            if let (Some(steam_log), Some(app_id)) = (&mut steam_log, steam_app_id) {
+            if let (Some(steam_log), LaunchStrategy::Steam { app_id }) = (&mut steam_log, strategy)
+            {
                 while let Some(event) = steam_log.launch_event(app_id) {
                     if let Some(error) = steam_progress.observe(event) {
                         let error = (!cancel.load(Ordering::Acquire))
@@ -1085,7 +635,7 @@ impl GameLaunchManager {
                     }
                 }
             }
-            if cancel.load(Ordering::Acquire) && steam_app_id.is_none() {
+            if cancel.load(Ordering::Acquire) && !matches!(strategy, LaunchStrategy::Steam { .. }) {
                 let cleanup_error = terminate_child(&mut child).err();
                 let error = game_process::stop(&process_target).err();
                 let error = error
@@ -1121,18 +671,18 @@ impl GameLaunchManager {
                 cancelled_without_process_since = None;
             }
             if started.elapsed() >= START_TIMEOUT {
-                let error = if steam_app_id.is_none() {
-                    Some("Monitor stage failed: compatibility runner did not start a detectable game process within two minutes".to_owned())
-                } else if cancel.load(Ordering::Acquire) {
-                    (steam_progress.active_processes > 0).then_some(
-                        "Monitor stage failed: Steam did not confirm that the game launch stopped within two minutes"
-                            .to_owned(),
-                    )
-                } else {
-                    Some(
+                let error = match strategy {
+                    LaunchStrategy::Steam { .. } if cancel.load(Ordering::Acquire) => {
+                        (steam_progress.active_processes > 0).then_some(
+                            "Monitor stage failed: Steam did not confirm that the game launch stopped within two minutes"
+                                .to_owned(),
+                        )
+                    }
+                    LaunchStrategy::Steam { .. } => Some(
                         "Monitor stage failed: Steam did not start a detectable game process within two minutes"
                             .to_owned(),
-                    )
+                    ),
+                    _ => Some("Monitor stage failed: compatibility runner did not start a detectable game process within two minutes".to_owned()),
                 };
                 let cleanup_error = terminate_child(&mut child).err();
                 self.set_state(
@@ -1243,22 +793,6 @@ impl GameLaunchManager {
         app_id: Option<u32>,
         process_target: game_process::ProcessTarget,
         compatibility_options: Option<AppliedCompatibilityOptions>,
-    ) -> Result<Arc<AtomicBool>, String> {
-        self.reserve_launch_with_prefix(
-            game_id,
-            app_id,
-            process_target,
-            compatibility_options,
-            None,
-        )
-    }
-
-    fn reserve_launch_with_prefix(
-        &self,
-        game_id: &str,
-        app_id: Option<u32>,
-        process_target: game_process::ProcessTarget,
-        compatibility_options: Option<AppliedCompatibilityOptions>,
         prefix: Option<&Path>,
     ) -> Result<Arc<AtomicBool>, String> {
         if self
@@ -1340,6 +874,14 @@ impl GameLaunchManager {
             .get_mut(game_id)
             .ok_or_else(|| "Game launch state disappeared".to_owned())?;
         entry.compatibility_log = log;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_compatibility_log_error(&self, game_id: &str, error: String) -> Result<(), String> {
+        if let Some(entry) = self.lock()?.get_mut(game_id) {
+            entry.compatibility_log_error = Some(error);
+        }
         Ok(())
     }
 
@@ -1616,36 +1158,6 @@ fn game_wine_prefix(compatdata: &Path, kind: RunnerKind) -> Result<PathBuf, Stri
     Ok(compatdata.to_path_buf())
 }
 
-fn game_working_directory(path: Option<&str>, game_directory: &Path) -> Result<PathBuf, String> {
-    let Some(path) = path.filter(|path| !path.is_empty()) else {
-        return Ok(game_directory.to_path_buf());
-    };
-    let path = Path::new(path);
-    if !path.is_absolute() || path.to_string_lossy().chars().any(char::is_control) {
-        return Err(
-            "Working directory must be an absolute path without control characters".to_owned(),
-        );
-    }
-    let path = dunce::canonicalize(path)
-        .map_err(|error| format!("Could not resolve working directory: {error}"))?;
-    if !path.is_dir() {
-        return Err("Working directory is not a directory".to_owned());
-    }
-    Ok(path)
-}
-
-/// Mod launch plan with its loader arguments validated. May write into the game folder.
-fn prepare_mod_launch<R: Runtime>(
-    app: &AppHandle<R>,
-    game: &crate::database::Game,
-) -> Result<Option<crate::modding::launch::ModLaunchPlan>, String> {
-    let plan = crate::modding::launch::prepare_launch(app, game)?;
-    if let Some(plan) = &plan {
-        validate_launch_arguments(&plan.arguments)?;
-    }
-    Ok(plan)
-}
-
 pub(crate) fn validate_launch_arguments(arguments: &[String]) -> Result<(), String> {
     if arguments.iter().any(|argument| argument.contains('\0')) {
         return Err("Launch arguments cannot contain null characters".to_owned());
@@ -1757,29 +1269,6 @@ fn format_dll_overrides(overrides: &std::collections::BTreeMap<String, String>) 
         .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
         .join(";")
-}
-
-#[cfg(windows)]
-fn steam_client_root() -> Result<PathBuf, String> {
-    steam_local::default_steam_roots()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|root| dunce::canonicalize(root).ok())
-        .find(|root| root.join("steam.exe").is_file())
-        .ok_or_else(|| "No local Steam client installation was found".to_owned())
-}
-
-#[cfg(target_os = "linux")]
-fn steam_client_root() -> Result<PathBuf, String> {
-    steam_local::default_steam_roots()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|root| dunce::canonicalize(root).ok())
-        .find(|root| {
-            root.join("steamapps").is_dir()
-                && (root.join("steam.sh").is_file() || root.join("steam").is_dir())
-        })
-        .ok_or_else(|| "Proton requires an available local Steam client installation".to_owned())
 }
 
 fn terminate_child(child: &mut Option<Child>) -> Result<(), String> {
@@ -2029,6 +1518,8 @@ fn parse_launch_event(line: &str, app_id: u32) -> Option<SteamLaunchEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::runner_discovery;
     use std::io::Write;
     use tauri::Manager;
 
@@ -2065,11 +1556,11 @@ mod tests {
         };
         assert!(
             manager
-                .reserve_launch("one", Some(400), target.clone(), None)
+                .reserve_launch("one", Some(400), target.clone(), None, None)
                 .is_err()
         );
         manager
-            .reserve_launch("two", Some(400), target.clone(), None)
+            .reserve_launch("two", Some(400), target.clone(), None, None)
             .unwrap();
         manager.cancel("two").unwrap();
         assert!(!manager.set_running("two", None));
@@ -2077,7 +1568,7 @@ mod tests {
         drop(reservation);
         manager.require_idle("one").unwrap();
         manager
-            .reserve_launch("one", Some(401), target, None)
+            .reserve_launch("one", Some(401), target, None, None)
             .unwrap();
         assert!(manager.set_running("one", None));
         assert!(manager.cancel("one").is_err());
@@ -2149,22 +1640,22 @@ mod tests {
             launcher_pid: None,
         };
         manager
-            .reserve_launch_with_prefix("one", None, target.clone(), None, Some(prefix))
+            .reserve_launch("one", None, target.clone(), None, Some(prefix))
             .unwrap();
         assert!(
             manager
-                .reserve_launch_with_prefix("two", None, target.clone(), None, Some(prefix))
+                .reserve_launch("two", None, target.clone(), None, Some(prefix))
                 .is_err()
         );
         manager.set_state("one", GameStatus::Running, None);
         assert!(
             manager
-                .reserve_launch_with_prefix("two", None, target.clone(), None, Some(prefix))
+                .reserve_launch("two", None, target.clone(), None, Some(prefix))
                 .is_err()
         );
         manager.set_state("one", GameStatus::Idle, None);
         manager
-            .reserve_launch_with_prefix("two", None, target, None, Some(prefix))
+            .reserve_launch("two", None, target, None, Some(prefix))
             .unwrap();
     }
 
@@ -2182,6 +1673,7 @@ mod tests {
                     app_id: 42,
                     install_path: root.clone(),
                 },
+                None,
                 None,
             )
             .unwrap();
@@ -2296,6 +1788,7 @@ mod tests {
                     install_path: root.clone(),
                 },
                 None,
+                None,
             )
             .unwrap();
         crate::download_policy::sync(&database, &manager, &queue).unwrap();
@@ -2371,6 +1864,7 @@ mod tests {
                     install_path: root.clone(),
                 },
                 None,
+                None,
             )
             .unwrap();
         crate::download_policy::sync(&database, &manager, &queue).unwrap();
@@ -2393,7 +1887,7 @@ mod tests {
         };
         manager.require_idle("game").unwrap();
         manager
-            .reserve_launch("game", Some(400), target, None)
+            .reserve_launch("game", Some(400), target, None, None)
             .unwrap();
         assert!(manager.require_idle("game").is_err());
         manager.require_idle("other-game").unwrap();
@@ -2509,6 +2003,7 @@ mod tests {
                     wayland: crate::database::WaylandMode::Native,
                     debug_logging: true,
                 }),
+                None,
             )
             .unwrap();
         let state = manager.list().unwrap().pop().unwrap();
@@ -2615,7 +2110,7 @@ mod tests {
 
         let manager = app.state::<GameLaunchManager>().inner().clone();
         manager
-            .launch_native(app.handle().clone(), game.id.clone(), None)
+            .launch_game(app.handle().clone(), game.id.clone(), false, None)
             .unwrap();
         let state = wait_for_native_status(&manager, &game.id, GameStatus::Running);
         assert_eq!(state.error, None);
@@ -2688,7 +2183,7 @@ mod tests {
                 })
                 .unwrap();
             let error = manager
-                .launch_native(app.handle().clone(), game.id.clone(), None)
+                .launch_game(app.handle().clone(), game.id.clone(), false, None)
                 .unwrap_err();
             assert!(error.starts_with("Launch environment"), "{error}");
         }
@@ -2740,7 +2235,12 @@ mod tests {
             "invalid".to_owned(),
         ] {
             let error = manager
-                .launch_native(app.handle().clone(), game.id.clone(), Some(profile_id))
+                .launch_game(
+                    app.handle().clone(),
+                    game.id.clone(),
+                    false,
+                    Some(profile_id),
+                )
                 .unwrap_err();
             assert!(error.contains("launch profile"), "{error}");
         }
@@ -2856,10 +2356,10 @@ mod tests {
         let game_directory = base.join("game");
         fs::create_dir_all(&game_directory).unwrap();
         assert_eq!(
-            game_working_directory(None, &game_directory).unwrap(),
+            strategy::game_working_directory(None, &game_directory).unwrap(),
             game_directory
         );
-        assert!(game_working_directory(Some("relative"), &game_directory).is_err());
+        assert!(strategy::game_working_directory(Some("relative"), &game_directory).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -2873,9 +2373,9 @@ mod tests {
                 executable_name,
             ])
             .env(game_process::LAUNCH_TOKEN_ENV, token)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap()
     }
@@ -2906,7 +2406,7 @@ mod tests {
         };
         let manager = GameLaunchManager::new();
         let cancel = manager
-            .reserve_launch(&game.id, None, target.clone(), None)
+            .reserve_launch(&game.id, None, target.clone(), None, None)
             .unwrap();
         assert_eq!(manager.list().unwrap()[0].status, GameStatus::Launching);
         let worker_manager = manager.clone();
@@ -2917,10 +2417,7 @@ mod tests {
                 game_id,
                 target,
                 cancel,
-                LaunchContext {
-                    session_database: Some(session_database),
-                    ..LaunchContext::default()
-                },
+                LaunchContext::new(LaunchStrategy::Runner, Some(session_database)),
                 move |_| Ok(Some(runner_stub(&executable_name, &token))),
             );
         });
@@ -2973,7 +2470,7 @@ mod tests {
              bash -c 'exec -a \"$1\" sleep 60' _ \"$(basename \"$1\")\" &\n\
              wait\n",
         );
-        let config = EffectiveCompatibilityConfig {
+        let defaults = crate::database::CompatibilityDefaults {
             runner_path: Some(runner.path.clone()),
             prefix_root: Some(base.join("prefixes").to_string_lossy().into_owned()),
             environment: std::collections::BTreeMap::from([
@@ -2986,18 +2483,17 @@ mod tests {
                     gate.to_string_lossy().into_owned(),
                 ),
             ]),
-            ..EffectiveCompatibilityConfig::default()
+            ..crate::database::CompatibilityDefaults::default()
         };
+        database.save_compatibility_defaults(defaults).unwrap();
         let manager = app.state::<GameLaunchManager>().inner().clone();
         manager
-            .launch_with_compatibility_config(
+            .launch_game_with(
                 app.handle().clone(),
                 game.id.clone(),
-                config,
-                move |selected_path| {
-                    assert_eq!(selected_path, runner.path);
-                    Ok(runner)
-                },
+                false,
+                None,
+                RunnerSource::Given(runner),
             )
             .unwrap();
 
@@ -3116,7 +2612,7 @@ mod tests {
             .unwrap();
             (database, game)
         };
-        let config = EffectiveCompatibilityConfig {
+        let defaults = crate::database::CompatibilityDefaults {
             runner_path: Some(runner.path.clone()),
             prefix_root: Some(base.join("prefixes").to_string_lossy().into_owned()),
             debug_logging: proton_logging,
@@ -3130,18 +2626,17 @@ mod tests {
             } else {
                 Default::default()
             },
-            ..EffectiveCompatibilityConfig::default()
+            ..crate::database::CompatibilityDefaults::default()
         };
+        database.save_compatibility_defaults(defaults).unwrap();
         let manager = app.state::<GameLaunchManager>().inner().clone();
         manager
-            .launch_with_compatibility_config(
+            .launch_game_with(
                 app.handle().clone(),
                 game.id.clone(),
-                config,
-                move |selected_path| {
-                    assert_eq!(selected_path, runner.path);
-                    Ok(runner)
-                },
+                false,
+                None,
+                RunnerSource::Given(runner),
             )
             .unwrap();
 
@@ -3388,12 +2883,14 @@ mod tests {
             })
             .unwrap();
         let manager = app.state::<GameLaunchManager>().inner().clone();
+        // Runner selection follows executable preparation, so no runner is needed.
         let error = manager
-            .launch_with_compatibility_config(
+            .launch_game_with(
                 app.handle().clone(),
                 game.id,
-                EffectiveCompatibilityConfig::default(),
-                |_| unreachable!("runner resolution follows executable preparation"),
+                false,
+                None,
+                RunnerSource::Installed,
             )
             .unwrap_err();
 
@@ -3418,22 +2915,21 @@ mod tests {
             &base.join("failed-wine"),
             "printf 'runner failure stdout\\n'; printf 'runner failure stderr\\n' >&2\nexit 7\n",
         );
-        let config = EffectiveCompatibilityConfig {
+        let defaults = crate::database::CompatibilityDefaults {
             runner_path: Some(runner.path.clone()),
             prefix_root: Some(base.join("prefixes").to_string_lossy().into_owned()),
             debug_logging: true,
-            ..EffectiveCompatibilityConfig::default()
+            ..crate::database::CompatibilityDefaults::default()
         };
+        database.save_compatibility_defaults(defaults).unwrap();
         let manager = app.state::<GameLaunchManager>().inner().clone();
         manager
-            .launch_with_compatibility_config(
+            .launch_game_with(
                 app.handle().clone(),
                 game.id.clone(),
-                config,
-                move |selected_path| {
-                    assert_eq!(selected_path, runner.path);
-                    Ok(runner)
-                },
+                false,
+                None,
+                RunnerSource::Given(runner),
             )
             .unwrap();
 
@@ -3481,13 +2977,13 @@ mod tests {
         let token = uuid::Uuid::new_v4().to_string();
         let target = runner_test_target(&base, &token);
         let cancel = manager
-            .reserve_launch("runner", None, target.clone(), None)
+            .reserve_launch("runner", None, target.clone(), None, None)
             .unwrap();
         manager.run_launch(
             "runner".to_owned(),
             target,
             cancel,
-            LaunchContext::default(),
+            LaunchContext::new(LaunchStrategy::Runner, None),
             |_| {
                 std::process::Command::new("/bin/bash")
                     .args(["-c", "exit 7"])
@@ -3518,7 +3014,7 @@ mod tests {
         let token = uuid::Uuid::new_v4().to_string();
         let target = runner_test_target(&base, &token);
         let cancel = manager
-            .reserve_launch("runner", None, target.clone(), None)
+            .reserve_launch("runner", None, target.clone(), None, None)
             .unwrap();
         let worker_manager = manager.clone();
         let ready_path = ready.to_string_lossy().into_owned();
@@ -3527,7 +3023,7 @@ mod tests {
                 "runner".to_owned(),
                 target,
                 cancel,
-                LaunchContext::default(),
+                LaunchContext::new(LaunchStrategy::Runner, None),
                 move |_| {
                     std::process::Command::new("/bin/bash")
                         .args([
@@ -3601,10 +3097,7 @@ mod tests {
                     install_path: worker_install_path,
                 },
                 cancel,
-                LaunchContext {
-                    steam_app_id: Some(APP_ID),
-                    ..LaunchContext::default()
-                },
+                LaunchContext::new(LaunchStrategy::Steam { app_id: APP_ID }, None),
                 move |_| {
                     let child = std::process::Command::new("sleep")
                         .arg("30")
@@ -3672,10 +3165,7 @@ mod tests {
                 install_path: base.join("game"),
             },
             cancel,
-            LaunchContext {
-                steam_app_id: Some(42),
-                ..LaunchContext::default()
-            },
+            LaunchContext::new(LaunchStrategy::Steam { app_id: 42 }, None),
             move |_| {
                 std::process::Command::new(missing_executable)
                     .spawn()
