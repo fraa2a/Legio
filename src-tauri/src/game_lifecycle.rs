@@ -175,12 +175,6 @@ impl GameLaunchManager {
         }
     }
 
-    pub(crate) fn record_launch_request(&self, game_id: &str, failed: bool) {
-        if let Some(journal) = &self.journal {
-            journal.record(game_id, "request", failed, None);
-        }
-    }
-
     pub(crate) fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.changes.subscribe()
     }
@@ -273,9 +267,51 @@ impl GameLaunchManager {
         Err("Compatibility logs are supported on Linux only".to_owned())
     }
 
+    /// Starts a game with the chosen launch profile. Every launch request, from the
+    /// window, a shortcut, the command line or the tray, comes through here, so each
+    /// one is journaled and remembers the profile it used.
+    pub(crate) fn launch<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        game_id: &str,
+        profile: LaunchProfileChoice,
+        confirm_account_switch: bool,
+    ) -> Result<(), String> {
+        self.record_launch_request(game_id, false);
+        let result = app
+            .state::<DatabaseState>()
+            .database()
+            .and_then(|database| profile.resolve(database, game_id))
+            .and_then(|profile_id| {
+                self.launch_game(
+                    app.clone(),
+                    game_id.to_owned(),
+                    confirm_account_switch,
+                    profile_id.clone(),
+                )
+                .map(|()| profile_id)
+            });
+        match result {
+            Ok(profile_id) => {
+                record_last_launch_profile(app, game_id, profile_id.as_deref());
+                Ok(())
+            }
+            Err(error) => {
+                self.record_launch_request(game_id, true);
+                Err(error)
+            }
+        }
+    }
+
+    fn record_launch_request(&self, game_id: &str, failed: bool) {
+        if let Some(journal) = &self.journal {
+            journal.record(game_id, "request", failed, None);
+        }
+    }
+
     /// Launches a game the way its installation needs: through Steam, directly,
     /// or through a compatibility runner on Linux.
-    pub(crate) fn launch_game<R: Runtime>(
+    fn launch_game<R: Runtime>(
         &self,
         app: AppHandle<R>,
         game_id: String,
@@ -606,6 +642,21 @@ impl GameLaunchManager {
         self.entries
             .lock()
             .map_err(|_| "Game launch state is unavailable after an earlier task failed".to_owned())
+    }
+}
+
+/// A failure here does not fail the launch that already started.
+fn record_last_launch_profile<R: Runtime>(
+    app: &AppHandle<R>,
+    game_id: &str,
+    profile_id: Option<&str>,
+) {
+    let outcome = app
+        .state::<DatabaseState>()
+        .database()
+        .and_then(|database| database.set_last_launch_profile(game_id, profile_id));
+    if let Err(error) = outcome {
+        crate::application_log::failure("launch_profile_last_used", error);
     }
 }
 
