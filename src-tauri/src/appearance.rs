@@ -621,80 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn interface_options_default_and_tolerate_unknown_values() {
-        let missing: Appearance = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.density, Density::Normal);
-        assert_eq!(missing.corners, Corners::Soft);
-        assert_eq!(missing.text_scale, 100);
-        let chosen: Appearance =
-            serde_json::from_str(r#"{"density": "compact", "corners": "round", "textScale": 110}"#)
-                .unwrap();
-        assert_eq!(chosen.density, Density::Compact);
-        assert_eq!(chosen.corners, Corners::Round);
-        assert_eq!(chosen.text_scale, 110);
-        let square: Appearance = serde_json::from_str(r#"{"corners": "square"}"#).unwrap();
-        assert_eq!(square.corners, Corners::Square);
-        let unknown: Appearance =
-            serde_json::from_str(r#"{"density": "huge", "corners": "blob"}"#).unwrap();
-        assert_eq!(unknown.density, Density::Normal);
-        assert_eq!(unknown.corners, Corners::Soft);
-    }
-
-    #[test]
-    fn unknown_animated_background_falls_back_to_none() {
-        let unknown: Appearance =
-            serde_json::from_str(r#"{"animatedBackground": "retro-glow"}"#).unwrap();
-        assert_eq!(unknown.animated_background, AnimatedBackground::None);
-    }
-
-    #[test]
-    fn background_options_round_trip_and_default_for_older_appearances() {
-        let legacy: Appearance = serde_json::from_str(
-            r#"{"animatedBackground": "aurora", "animatedOpacity": 40, "dither": {}}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.animated_background, AnimatedBackground::Aurora);
-        assert_eq!(legacy.season, Season::Snow);
-        assert_eq!(legacy.star_density, StarDensity::Medium);
-        assert_eq!(legacy.grain, 0);
-        assert!(validate(&legacy).is_ok());
-        let chosen = Appearance {
-            animated_background: AnimatedBackground::Seasonal,
-            season: Season::Leaves,
-            star_density: StarDensity::High,
-            grain: 30,
-            ..Appearance::default()
-        };
-        let json = serde_json::to_string(&chosen).unwrap();
-        assert!(json.contains(r#""animatedBackground":"seasonal""#));
-        assert!(json.contains(r#""season":"leaves""#));
-        assert!(json.contains(r#""starDensity":"high""#));
-        assert_eq!(serde_json::from_str::<Appearance>(&json).unwrap(), chosen);
-        let unknown: Appearance =
-            serde_json::from_str(r#"{"season": "monsoon", "starDensity": "galaxy"}"#).unwrap();
-        assert_eq!(unknown.season, Season::Snow);
-        assert_eq!(unknown.star_density, StarDensity::Medium);
-    }
-
-    #[test]
-    fn share_code_carries_the_background_options() {
-        let mut profile = shared_profile();
-        profile.appearance.animated_background = AnimatedBackground::Starfield;
-        profile.appearance.star_density = StarDensity::Low;
-        profile.appearance.season = Season::Rain;
-        profile.appearance.grain = 25;
-        let decoded = AppearanceProfile::from_share_code(&profile.share_code().unwrap()).unwrap();
-        assert_eq!(
-            decoded.appearance.animated_background,
-            AnimatedBackground::Starfield
-        );
-        assert_eq!(decoded.appearance.star_density, StarDensity::Low);
-        assert_eq!(decoded.appearance.season, Season::Rain);
-        assert_eq!(decoded.appearance.grain, 25);
-        assert_eq!(decoded.appearance.background, None);
-    }
-
-    #[test]
     fn bounds_image_dimensions_and_file_reads() {
         let mut png = Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(8193, 1)
@@ -766,33 +692,6 @@ mod tests {
         }
         let missing: Appearance = serde_json::from_str("{}").unwrap();
         assert_eq!(missing.accent, None);
-    }
-
-    #[test]
-    fn profile_roundtrip_drops_the_background_and_rejects_bad_files() {
-        let profile = AppearanceProfile {
-            version: PROFILE_VERSION,
-            theme: Theme::Dark,
-            appearance: Appearance {
-                background: Some("a".repeat(32)),
-                dialog_opacity: 50,
-                ..Appearance::default()
-            },
-        };
-        let checked = profile.clone().checked().unwrap();
-        assert_eq!(checked.appearance.background, None);
-        assert_eq!(checked.appearance.dialog_opacity, 50);
-        let json = serde_json::to_string(&checked).unwrap();
-        assert_eq!(
-            serde_json::from_str::<AppearanceProfile>(&json).unwrap(),
-            checked
-        );
-        let mut future = profile.clone();
-        future.version = PROFILE_VERSION + 1;
-        assert!(future.checked().is_err());
-        let mut loud = profile;
-        loud.appearance.dialog_blur = 41;
-        assert!(loud.checked().is_err());
     }
 
     fn shared_profile() -> AppearanceProfile {

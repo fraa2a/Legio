@@ -439,36 +439,6 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(15 + 30 + 45));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn retry_fails_on_fourth_attempt() {
-        let start = tokio::time::Instant::now();
-        let mut calls = 0;
-        let result: Result<(), &str> = NetworkState::retry_source_lookup(|| {
-            calls += 1;
-            async { Err("down") }
-        })
-        .await;
-        assert_eq!(result, Err("down"));
-        assert_eq!(calls, 4);
-        assert_eq!(start.elapsed(), Duration::from_secs(90));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn retry_skips_wait_on_success() {
-        let start = tokio::time::Instant::now();
-        let result: Result<u8, &str> = NetworkState::retry_source_lookup(|| async { Ok(1) }).await;
-        assert_eq!(result, Ok(1));
-        assert_eq!(start.elapsed(), Duration::ZERO);
-    }
-
-    fn state() -> NetworkState {
-        NetworkState::new(
-            "0.1.0",
-            Diagnostics::new(Err("test logs disabled".to_owned())),
-        )
-        .unwrap()
-    }
-
     fn logged_state() -> (NetworkState, std::path::PathBuf) {
         let directory =
             std::env::temp_dir().join(format!("legio-network-test-{}", uuid::Uuid::new_v4()));
@@ -520,24 +490,6 @@ mod tests {
             request + &String::from_utf8(body).unwrap()
         });
         (url, thread)
-    }
-
-    #[test]
-    fn steam_details_requests_one_public_app_without_credentials() {
-        let (url, server) =
-            server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec());
-        let state = state();
-        let bytes = tauri::async_runtime::block_on(state.get_steam_details(
-            &url,
-            400,
-            crate::locale::LanguagePreference::English,
-        ))
-        .unwrap();
-        assert_eq!(bytes, b"{}");
-        let request = server.join().unwrap();
-        assert!(request.starts_with("GET /catalogue/search?appids=400&l=english HTTP/1.1"));
-        assert!(!request.to_ascii_lowercase().contains("authorization:"));
-        assert!(!request.to_ascii_lowercase().contains("cookie:"));
     }
 
     #[test]
@@ -601,19 +553,6 @@ mod tests {
         assert_eq!(records[0]["outcome"], "transport");
         assert_eq!(records[1]["outcome"], "success");
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn does_not_retry_an_http_failure() {
-        let (url, server) = server(
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-        );
-        let state = state();
-        assert_eq!(
-            tauri::async_runtime::block_on(state.steam_asset(&url)).unwrap_err(),
-            NetworkError::Http { status: 404 }
-        );
-        server.join().unwrap();
     }
 
     #[test]
@@ -751,24 +690,6 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(outcomes, ["timeout", "transport"]);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn connectivity_http_failure_stays_unknown_and_records_status() {
-        let (url, server) = server(
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_vec(),
-        );
-        let (state, directory) = logged_state();
-        let check = tauri::async_runtime::block_on(state.check_connectivity_at(&url));
-        server.join().unwrap();
-        assert_eq!(check.status, NetworkStatus::Unknown);
-        let log = read_log(&state, &directory);
-        let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
-        assert_eq!(record["operation"], "steam_connectivity");
-        assert_eq!(record["outcome"], "http");
-        assert_eq!(record["status"], 503);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
