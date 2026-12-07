@@ -54,7 +54,7 @@
   import { nextVersionAfterRemoval } from "./library-model";
   import { changesProfile, hasModProfiles, instanceModStates, instanceReleaseOptions, parseInstanceOptionId, selectedInstanceId } from "./instance-options";
   import { busyProfiles, loadModdableGames, loadOnce, modProfiles, moddableGameById, profilesOfGames, selectProfile } from "../../stores/modding";
-  import { describeModdingError } from "../modding/modding-model";
+  import { describeModdingError } from "../../utils/modding-errors";
   import { showToast } from "../../stores/toast";
   import { libraryOrganization, organizationByGame, setFavorite } from "../../stores/library-organization";
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";

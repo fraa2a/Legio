@@ -315,7 +315,7 @@ test("Steam start setting loads, saves and reverts a failed change", async () =>
   const stub = async source => dataModule(await createModuleLoader({}).resolveImports(compile(source, { generate: "client" }).js.code, "stub.svelte"));
   const { load } = createModuleLoader({
     "src/lib/i18n": dataModule(`import { writable } from "${import.meta.resolve("svelte/store")}"; export const language=writable("it"); export const t=value=>value;`),
-    "src/lib/services/game-settings": dataModule('export const getGameStartSteam=async id=>{globalThis.steamStartFixture.calls.push(["get",id]);return true;}; export const setGameStartSteam=async(...args)=>{globalThis.steamStartFixture.calls.push(["set",...args]);if(globalThis.steamStartFixture.fail)throw new Error("Save failed");};'),
+    "src/lib/services/game-settings": dataModule('export const usesCompatibilityRunner=(game,platform)=>platform===\"linux\"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(\".exe\")); export const getGameStartSteam=async id=>{globalThis.steamStartFixture.calls.push(["get",id]);return true;}; export const setGameStartSteam=async(...args)=>{globalThis.steamStartFixture.calls.push(["set",...args]);if(globalThis.steamStartFixture.fail)throw new Error("Save failed");};'),
     // Tooltips in these primitives need media globals this file does not install.
     "src/lib/components/ui/ResetSetting.svelte": await stub("<span></span>"),
     "src/lib/components/ui/ErrorBanner.svelte": await stub("<script>let {message}=$props();</script><p>{message}</p>"),

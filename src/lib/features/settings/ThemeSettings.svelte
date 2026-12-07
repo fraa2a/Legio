@@ -10,6 +10,7 @@
   } from "../../services/appearance";
   import { appearancePreview } from "../../stores/appearance";
   import { appInfo } from "../../stores/app-info";
+  import { isHyprland } from "../../services/app";
   import { settings, updateSettings } from "../../stores/settings";
   import Icon from "../../components/ui/Icon.svelte";
   import RadioCard from "../../components/ui/RadioCard.svelte";
@@ -64,7 +65,7 @@
   const paletteAccent = $derived(activePalette(theme, document.documentElement.dataset.theme !== "light").palette.accent);
   const dirty = $derived(serialized !== baseline);
   const backgroundId = $derived(draft.background);
-  const hyprland = $derived($appInfo.data.platform === "linux" && $appInfo.data.desktopEnvironment === "hyprland");
+  const hyprland = $derived(isHyprland($appInfo.data));
   const themeOptions: { id: Theme; label: string; preset: (typeof themePresets)[number] | null }[] = $derived([
     { id: "system", label: t("Sistema", $language), preset: null },
     ...themePresets.map((preset) => ({ id: preset.id as Theme, label: t(preset.name, $language), preset })),

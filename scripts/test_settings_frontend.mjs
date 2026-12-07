@@ -39,12 +39,12 @@ const mocks = {
  'src/lib/stores/games': d(storeImport + 'export const games=writable({data:[],error:null});games.load=async()=>{};export const hiddenSteamGames=writable({data:[],error:null});hiddenSteamGames.load=async()=>{};hiddenSteamGames.reload=async()=>{};export const restoreSteamGame=async()=>{};export const reconcileGame=()=>{};export const saveGame=async()=>{};'),
  'src/lib/stores/steam-library': d('export const importSteamLibrary=async()=>{};'),
  'src/lib/services/manual-import': d(`export const scanGameExecutables=(directory)=>globalThis.frontendRepro.scans.get(directory).promise;
- export const identifyManualGameSteamAppId=()=>{};export const importManualGame=()=>{};export const setGameExecutable=()=>{};`),
+ export const importManualGame=()=>{};export const setGameExecutable=()=>{};`),
  'src/lib/stores/app-info': d(storeImport+'export const appInfo=writable({data:{platform:"linux",trayAvailable:true}});'),
  'src/lib/services/steam-accounts': d(`export const inspectSteamGameLaunch=async()=>({status:'unknown',steamRunning:true,steamGameRunning:globalThis.frontendRepro.steamGameRunning,requiresConfirmation:globalThis.frontendRepro.steamGameRunning,targetAccountName:'saved'});
  export const listGameLaunchStates=async()=>[];export const cancelGameLaunch=()=>{};export const onGameLaunchStates=()=>{};export const onShortcutLaunchFailure=()=>{};export const stopGame=()=>{};`),
  'src/lib/services/launch': d(`export const launchGame=async(id,profile,confirmed)=>{globalThis.frontendRepro.launchCalls.push({id,confirmed});if(!confirmed&&globalThis.frontendRepro.steamGameRunning)throw new Error("Confirm closing Steam and its running game before switching to this game's saved account.");};`),
- 'src/lib/services/game-settings': d('export const getCompatibilityLogsDirectory=async()=>"/logs";'),
+ 'src/lib/services/game-settings': d('export const getCompatibilityLogsDirectory=async()=>"/logs";export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
  'src/lib/services/window': d('export const hideWindow=async()=>{};export const showWindow=async()=>{};'),
  'src/lib/stores/toast': d('export const showToast=()=>{};'),
 };
@@ -173,7 +173,7 @@ const nativeMocks={...mocks,
  'src/lib/services/game-settings':d(`
  export const emptyGameCompatibilityOverrides={};export const getCompatibilityDefaults=async()=>({});export const getGameCompatibilityOverrides=async()=>({});
  export const getGameOnlineFixDetected=async()=>false;export const listCompatibilityRunners=async()=>({});export const saveGameCompatibilityOverrides=async()=>({});
- export const isGraphicsRenderer=()=>false;export const isWaylandMode=()=>false;
+ export const isGraphicsRenderer=()=>false;export const isWaylandMode=()=>false;export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));
  export const getNativeLaunchConfig=async()=>structuredClone(globalThis.frontendRepro.nativeConfig);
  export const saveNativeLaunchConfig=async(id,value)=>globalThis.frontendRepro.saveNative(value);`),
 };

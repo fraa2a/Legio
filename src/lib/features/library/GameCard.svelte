@@ -9,7 +9,7 @@
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
-  import { formatPlaytime } from "./library-labels";
+  import { formatPlaytimeShort } from "./library-labels";
   import GameLogo from "./GameLogo.svelte";
 
   let {
@@ -50,7 +50,7 @@
       : formatDate(lastPlayedAt, $language, { day: "numeric", month: "short" }),
   );
 
-  const playtimeLabel = $derived(formatPlaytime(playtimeMilliseconds));
+  const playtimeLabel = $derived(formatPlaytimeShort(playtimeMilliseconds));
 </script>
 
 <ArtworkTile {steamAppId} {monogram} {portrait} asset={artworkAsset} class={className}>

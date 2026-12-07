@@ -263,7 +263,7 @@ test("logging settings default off and application and network toggles persist i
     "src/lib/services/appearance": dataModule("export const defaultAppearance = () => ({});"),
     "src/lib/stores/downloads": dataModule("export const installedFolder = { load: async () => {} };"),
     "src/lib/stores/app-info": dataModule(storeImport + 'export const appInfo = writable({data:{platform:"windows"}});'),
-    "src/lib/services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => null;"),
+    "src/lib/services/game-settings": dataModule('export const getCompatibilityLogsDirectory = async () => null; export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
     "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
     "src/lib/components/ui/ConfirmDialog.svelte": dataModule("export default () => {};"),
   };

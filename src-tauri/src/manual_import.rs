@@ -6,7 +6,6 @@ use std::{
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
 use uuid::Uuid;
 
 use crate::{
@@ -66,17 +65,6 @@ pub enum SteamIdentificationStatus {
     NoMatch,
     Ambiguous,
     Unavailable,
-    AlreadyLinked,
-    NotManual,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SteamIdentificationResult {
-    pub game: Game,
-    pub status: SteamIdentificationStatus,
-    pub candidates: Vec<SteamIdentityCandidate>,
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -310,73 +298,6 @@ pub(crate) fn import_into(database: &Database, input: ManualImportInput) -> Resu
     })
 }
 
-pub async fn identify_steam_app_id(
-    app: tauri::AppHandle,
-    network: NetworkState,
-    game_id: String,
-) -> Result<SteamIdentificationResult, String> {
-    let game = {
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            app.state::<DatabaseState>().database()?.game(&game_id)
-        })
-        .await
-        .map_err(|error| format!("Steam identity lookup task failed: {error}"))??
-    };
-
-    let Some(executable_path) = game.executable_path.as_deref() else {
-        return Ok(identification_result(
-            game,
-            SteamIdentificationStatus::NotManual,
-            Vec::new(),
-            None,
-        ));
-    };
-    if game.steam_install_path.is_some() {
-        return Ok(identification_result(
-            game,
-            SteamIdentificationStatus::NotManual,
-            Vec::new(),
-            None,
-        ));
-    }
-    if game.steam_app_id.is_some() {
-        return Ok(identification_result(
-            game,
-            SteamIdentificationStatus::AlreadyLinked,
-            Vec::new(),
-            None,
-        ));
-    }
-
-    let executable = PathBuf::from(executable_path);
-    let legacy_name = game
-        .name_override
-        .as_deref()
-        .filter(|name| {
-            game.automatic_name.is_none()
-                && executable.file_stem().and_then(|stem| stem.to_str()) == Some(*name)
-        })
-        .map(str::to_owned);
-    let preview = detect_steam_identity(&app, &network, &executable).await;
-    if preview.status == SteamIdentificationStatus::Matched {
-        let candidate = &preview.candidates[0];
-        let game = set_identified_steam_game(&app, &game.id, candidate, legacy_name).await?;
-        return Ok(identification_result(
-            game,
-            preview.status,
-            preview.candidates,
-            preview.message,
-        ));
-    }
-    Ok(identification_result(
-        game,
-        preview.status,
-        preview.candidates,
-        preview.message,
-    ))
-}
-
 pub async fn preview_steam_app_id(
     app: tauri::AppHandle,
     network: NetworkState,
@@ -533,51 +454,6 @@ fn exact_matches(games: &[CatalogGame], query: &str) -> Vec<SteamIdentityCandida
     });
     matches.dedup_by_key(|candidate| candidate.steam_app_id);
     matches
-}
-
-async fn set_identified_steam_game(
-    app: &tauri::AppHandle,
-    game_id: &str,
-    candidate: &SteamIdentityCandidate,
-    legacy_name: Option<String>,
-) -> Result<Game, String> {
-    let app = app.clone();
-    let game_id = game_id.to_owned();
-    let candidate = candidate.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<DatabaseState>()
-            .database()?
-            .with_connection(|connection| {
-                connection
-                    .query_row(
-                        "UPDATE games SET steam_app_id = ?2, automatic_name = ?3,
-                         name_override = CASE WHEN automatic_name IS NULL AND name_override = ?4 THEN NULL ELSE name_override END
-                         WHERE id = ?1 AND steam_app_id IS NULL AND steam_install_path IS NULL AND executable_path IS NOT NULL
-                         RETURNING id, steam_app_id, automatic_name, name_override, steam_install_path, steam_account_id, executable_path, installation_root",
-                        rusqlite::params![game_id, candidate.steam_app_id, candidate.name, legacy_name],
-                        crate::database::game_from_row,
-                    )
-                    .optional()
-                    .map_err(database_error)?
-                    .ok_or_else(|| "game was not found or is not a manual import".to_owned())
-            })
-    })
-    .await
-    .map_err(|error| format!("Steam identity save task failed: {error}"))?
-}
-
-fn identification_result(
-    game: Game,
-    status: SteamIdentificationStatus,
-    candidates: Vec<SteamIdentityCandidate>,
-    message: Option<String>,
-) -> SteamIdentificationResult {
-    SteamIdentificationResult {
-        game,
-        status,
-        candidates,
-        message,
-    }
 }
 
 fn validate_executable(value: &str) -> Result<PathBuf, String> {

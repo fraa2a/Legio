@@ -582,7 +582,6 @@ fn run_application(
             commands::import_launcher_games,
             commands::scan_game_executables,
             commands::import_manual_game,
-            commands::identify_manual_game_steam_app_id,
             commands::preview_manual_game_steam_app_id,
             commands::set_game_executable,
             commands::get_network_status,
