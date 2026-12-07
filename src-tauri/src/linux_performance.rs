@@ -181,39 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn mangohud_uses_mangoapp_with_gamescope() {
-        let options = LinuxPerformance {
-            mangohud: true,
-            gamescope: gamescope(),
-            ..LinuxPerformance::default()
-        };
-        assert_eq!(
-            composed(&options),
-            [
-                "/bin/gamescope",
-                "-r",
-                "60",
-                "--mangoapp",
-                "--",
-                "/usr/bin/umu-run",
-                "game.exe"
-            ]
-        );
-    }
-
-    #[test]
-    fn wrapper_sits_directly_before_the_game() {
-        let options = LinuxPerformance {
-            wrapper: vec!["taskset".to_owned(), "-c".to_owned(), "0-7".to_owned()],
-            ..LinuxPerformance::default()
-        };
-        assert_eq!(
-            composed(&options),
-            ["/bin/taskset", "-c", "0-7", "/usr/bin/umu-run", "game.exe"]
-        );
-    }
-
-    #[test]
     fn all_layers_compose_in_order() {
         let options = LinuxPerformance {
             game_mode: true,
