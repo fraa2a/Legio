@@ -22,7 +22,7 @@
     onClose: () => void;
   } = $props();
 
-  const modeOptions = $derived([
+  const modeOptions: { value: CategoryMode; label: string }[] = $derived([
     { value: "any", label: t("Almeno una", $language) },
     { value: "all", label: t("Tutte", $language) },
   ]);
@@ -57,7 +57,7 @@
             label={t("Una mod deve avere", $language)}
             options={modeOptions}
             value={filters.categoryMode}
-            onChange={(value) => onChange({ ...filters, categoryMode: value as CategoryMode })}
+            onChange={(value) => onChange({ ...filters, categoryMode: value })}
           />
         {/if}
         {#if categories.length === 0}

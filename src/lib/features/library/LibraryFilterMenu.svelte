@@ -9,7 +9,7 @@
 
   let { filters, onChange }: { filters: LibraryFilters; onChange: (changes: Partial<LibraryFilters>) => void } = $props();
 
-  const statuses = $derived([{ value: null, label: t("Tutti gli stati", $language) }, ...playStatusOptions($language)]);
+  const statuses: { value: PlayStatus | null; label: string }[] = $derived([{ value: null, label: t("Tutti gli stati", $language) }, ...playStatusOptions($language)]);
 </script>
 
 <FilterMenu active={hasActiveFilters(filters)}>
@@ -23,7 +23,7 @@
         type="button"
         role="radio"
         aria-checked={selected}
-        onclick={() => onChange({ playStatus: status.value as PlayStatus | null })}
+        onclick={() => onChange({ playStatus: status.value })}
         class="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover"
       >
         <span class="min-w-0 break-words">{status.label}</span>

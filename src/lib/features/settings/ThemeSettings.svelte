@@ -6,7 +6,7 @@
   import type { Theme } from "../../services/local-state";
   import {
     activePalette, appearanceLimits, chooseBackground, cleanupBackgrounds, loadBackground, defaultAppearance, createThemeCode, defaultDither, exportAppearance, importAppearance, readThemeCode, panelStyleOf, panelStyles, themePresets,
-    type Appearance, type AppearanceProfile, type Palette, type PanelStyle,
+    type Appearance, type AppearanceProfile, type Corners, type Density, type Palette, type PanelStyle, type Season, type StarDensity,
   } from "../../services/appearance";
   import { appearancePreview } from "../../stores/appearance";
   import { appInfo } from "../../stores/app-info";
@@ -91,12 +91,12 @@
     { id: "starfield", label: t("Campo stellare", $language) },
     { id: "seasonal", label: t("Stagionale", $language) },
   ]);
-  const seasonOptions = $derived([
+  const seasonOptions: { value: Season; label: string }[] = $derived([
     { value: "snow", label: t("Neve", $language) },
     { value: "rain", label: t("Pioggia", $language) },
     { value: "leaves", label: t("Foglie", $language) },
   ]);
-  const starDensityOptions = $derived([
+  const starDensityOptions: { value: StarDensity; label: string }[] = $derived([
     { value: "low", label: t("Bassa", $language) },
     { value: "medium", label: t("Media", $language) },
     { value: "high", label: t("Alta", $language) },
@@ -107,12 +107,12 @@
     { value: "solid", label: t("Solido", $language) },
     { value: "custom", label: t("Personalizzato", $language) },
   ]);
-  const densityOptions = $derived([
+  const densityOptions: { value: Density; label: string }[] = $derived([
     { value: "compact", label: t("Compatta", $language) },
     { value: "normal", label: t("Normale", $language) },
     { value: "wide", label: t("Ampia", $language) },
   ]);
-  const cornerOptions = $derived([
+  const cornerOptions: { value: Corners; label: string }[] = $derived([
     { value: "square", label: t("Quadrati", $language) },
     { value: "sharp", label: t("Squadrati", $language) },
     { value: "soft", label: t("Morbidi", $language) },
@@ -219,9 +219,9 @@
     customPanels = false;
   }
 
-  function selectPanelStyle(value: string): void {
+  function selectPanelStyle(value: PanelStyle | "custom"): void {
     customPanels = value === "custom";
-    if (value !== "custom") Object.assign(draft, panelStyles[value as PanelStyle]);
+    if (value !== "custom") Object.assign(draft, panelStyles[value]);
   }
 
   function setPanelValue(key: SliderKey, value: number): void {
@@ -351,7 +351,7 @@
         {/each}
       </div>
     {/if}
-    <SelectField id="theme-animated-background" label={t("Effetto di sfondo animato", $language)} options={animatedOptions.map((option) => ({ value: option.id, label: option.label }))} value={draft.animatedBackground} disabled={busy} onChange={(value) => { draft.animatedBackground = value as Appearance["animatedBackground"]; }} />
+    <SelectField id="theme-animated-background" label={t("Effetto di sfondo animato", $language)} options={animatedOptions.map((option) => ({ value: option.id, label: option.label }))} value={draft.animatedBackground} disabled={busy} onChange={(value) => { draft.animatedBackground = value; }} />
     {#if draft.animatedBackground !== "none"}
       <ResetSetting label={t("Ripristina sfondo animato", $language)} disabled={busy} onClick={() => { draft.animatedBackground = "none"; }} />
       <AppearanceSlider id="theme-animatedOpacity" label={t("Opacità dello sfondo animato", $language)} value={draft.animatedOpacity} min={percent.min} max={percent.max} unit="%" resetValue={defaultAppearance().animatedOpacity} disabled={busy} onChange={(value) => { draft.animatedOpacity = value; }} />
@@ -359,9 +359,9 @@
     {#if draft.animatedBackground === "ambient"}
       <p class="text-xs text-legio-fg-subtle">{t("Prende i colori dalla copertina del gioco aperto o, nella Home, dell'ultimo giocato.", $language)}</p>
     {:else if draft.animatedBackground === "starfield"}
-      <SegmentedControl name="star-density" label={t("Densità delle stelle", $language)} options={starDensityOptions} value={draft.starDensity} disabled={busy} onChange={(value) => { draft.starDensity = value as Appearance["starDensity"]; }} />
+      <SegmentedControl name="star-density" label={t("Densità delle stelle", $language)} options={starDensityOptions} value={draft.starDensity} disabled={busy} onChange={(value) => { draft.starDensity = value; }} />
     {:else if draft.animatedBackground === "seasonal"}
-      <SegmentedControl name="season" label={t("Stagione", $language)} options={seasonOptions} value={draft.season} disabled={busy} onChange={(value) => { draft.season = value as Appearance["season"]; }} />
+      <SegmentedControl name="season" label={t("Stagione", $language)} options={seasonOptions} value={draft.season} disabled={busy} onChange={(value) => { draft.season = value; }} />
     {/if}
     <AppearanceSlider id="theme-grain" label={t("Grana", $language)} value={draft.grain} min={percent.min} max={percent.max} unit="%" resetValue={defaultAppearance().grain} disabled={busy} onChange={(value) => { draft.grain = value; }} />
     {#if draft.animatedBackground === "dither" || draft.animatedBackground === "scanlines"}
@@ -395,8 +395,8 @@
   </SettingsGroup>
 
   <SettingsGroup title={t("Interfaccia", $language)} icon="sliders" collapsible>
-    <SegmentedControl name="density" label={t("Densità", $language)} options={densityOptions} value={draft.density} disabled={busy} onChange={(value) => { draft.density = value as Appearance["density"]; }} />
-    <SegmentedControl name="corners" label={t("Angoli", $language)} options={cornerOptions} value={draft.corners} disabled={busy} onChange={(value) => { draft.corners = value as Appearance["corners"]; }} />
+    <SegmentedControl name="density" label={t("Densità", $language)} options={densityOptions} value={draft.density} disabled={busy} onChange={(value) => { draft.density = value; }} />
+    <SegmentedControl name="corners" label={t("Angoli", $language)} options={cornerOptions} value={draft.corners} disabled={busy} onChange={(value) => { draft.corners = value; }} />
     <AppearanceSlider id="theme-textScale" label={t("Dimensione del testo", $language)} value={draft.textScale} min={textScale.min} max={textScale.max} step={5} unit="%" resetValue={defaultAppearance().textScale} disabled={busy} onChange={(value) => { draft.textScale = value; }} />
   </SettingsGroup>
 

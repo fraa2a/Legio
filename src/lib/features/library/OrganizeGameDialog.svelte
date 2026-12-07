@@ -58,7 +58,7 @@
       value={playStatus}
       options={playStatusOptions($language)}
       disabled={pending}
-      onChange={(value) => void run(() => setPlayStatus(gameIds, value as PlayStatus))}
+      onChange={(value) => void run(() => setPlayStatus(gameIds, value))}
     />
     <fieldset class="flex flex-col gap-2" disabled={pending}>
       <legend class="mb-2 text-sm font-semibold text-legio-fg">{t("Raccolte", $language)}</legend>

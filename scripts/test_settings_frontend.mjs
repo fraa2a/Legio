@@ -5,7 +5,7 @@ import { createModuleLoader, dataModule } from './test_module_loader.mjs';
 const require = createRequire(new URL('../package.json', import.meta.url));
 const { JSDOM } = require('jsdom');
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
-for (const key of ['window','document','navigator','HTMLElement','HTMLDialogElement','HTMLMediaElement','HTMLInputElement','Element','Node','Text','Comment','Event','MouseEvent','CustomEvent','MutationObserver','getComputedStyle']) Object.defineProperty(globalThis,key,{ configurable:true,value:dom.window[key] });
+for (const key of ['window','document','navigator','HTMLElement','HTMLDialogElement','HTMLMediaElement','HTMLInputElement','Element','customElements','Node','Text','Comment','Event','MouseEvent','CustomEvent','MutationObserver','getComputedStyle']) Object.defineProperty(globalThis,key,{ configurable:true,value:dom.window[key] });
 globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
 globalThis.cancelAnimationFrame = clearTimeout;
 HTMLDialogElement.prototype.showModal = function() { this.setAttribute('open',''); };

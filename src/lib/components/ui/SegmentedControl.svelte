@@ -1,4 +1,4 @@
-<script lang="ts">
+<script lang="ts" generics="T extends string">
   let {
     name,
     label,
@@ -12,10 +12,10 @@
     name: string;
     label: string;
     labelHidden?: boolean;
-    options: { value: string; label: string }[];
-    value: string | null;
+    options: { value: T; label: string }[];
+    value: T | null;
     disabled?: boolean;
-    onChange: (value: string) => void;
+    onChange: (value: T) => void;
     class?: string;
   } = $props();
 </script>

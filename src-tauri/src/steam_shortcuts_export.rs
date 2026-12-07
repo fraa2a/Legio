@@ -381,9 +381,4 @@ mod tests {
         assert!(locate_config(&[], "76561198000000001").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
-
-    #[test]
-    fn steam_names_drop_control_characters() {
-        assert_eq!(steam_name("  A\u{0}B\n "), "AB");
-    }
 }

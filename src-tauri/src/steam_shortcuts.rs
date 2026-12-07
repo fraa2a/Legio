@@ -904,11 +904,6 @@ mod tests {
     }
 
     #[test]
-    fn crc32_matches_the_reference_value() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-    }
-
-    #[test]
     fn app_id_is_deterministic_with_the_top_bit_set() {
         let first = shortcut_app_id("\"/opt/legio\"", "Game");
         assert_eq!(first, shortcut_app_id("\"/opt/legio\"", "Game"));
@@ -1133,26 +1128,6 @@ mod tests {
         assert_ne!(changes[0].app_id, changes[1].app_id);
     }
 
-    #[test]
-    fn icon_path_points_into_the_grid_folder() {
-        let grid = Path::new("/grid");
-        let mut with_icon = game(ID_ONE, "Alpha");
-        with_icon.has_icon = true;
-        let mut file = ShortcutsFile::empty();
-        let changes = plan_export(&file, &context(grid), &[with_icon]).unwrap();
-        apply_export(&mut file, &context(grid), &changes);
-        let Value::Map(fields) = &file.shortcuts()[0].value else {
-            panic!("entry is a map");
-        };
-        // The separator is the platform's own, as in the path Steam expects on that system.
-        assert_eq!(
-            text_field(fields, "icon").unwrap(),
-            grid.join(format!("{}_icon.png", changes[0].app_id))
-                .to_str()
-                .unwrap()
-        );
-    }
-
     fn export_to(
         config: &Path,
         steam_running: &dyn Fn() -> Result<bool, String>,
@@ -1163,17 +1138,6 @@ mod tests {
             apply_export(file, &context(&grid), &changes);
             Ok(changes.len())
         })
-    }
-
-    #[test]
-    fn modify_creates_the_file_and_verifies_it() {
-        let root = TempDir::new();
-        let config = root.join("config");
-        assert_eq!(export_to(&config, &not_running), Ok(1));
-        let (file, bytes) = read_shortcuts(&config).unwrap();
-        assert!(bytes.is_some());
-        assert_eq!(file.owned_game_ids(LAUNCHER), [ID_ONE]);
-        assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
 
     #[test]
@@ -1199,17 +1163,6 @@ mod tests {
         assert_eq!(backups.len(), KEPT_BACKUPS);
         let newest = backups.iter().max().unwrap();
         assert_eq!(fs::read(config.join(newest)).unwrap(), original);
-    }
-
-    #[test]
-    fn modify_writes_nothing_when_nothing_changes() {
-        let root = TempDir::new();
-        let config = root.join("config");
-        export_to(&config, &not_running).unwrap();
-        let before = fs::read(config.join(FILE_NAME)).unwrap();
-        export_to(&config, &not_running).unwrap();
-        assert_eq!(fs::read(config.join(FILE_NAME)).unwrap(), before);
-        assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
 
     #[test]

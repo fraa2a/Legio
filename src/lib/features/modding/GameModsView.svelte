@@ -208,8 +208,8 @@
     action?.();
   }
 
-  function selectTab(value: string): void {
-    if (!afterDiscard(() => (tab = value as Tab))) tabRevision++;
+  function selectTab(value: Tab): void {
+    if (!afterDiscard(() => (tab = value))) tabRevision++;
   }
 
   function requestProfile(value: string): void {

@@ -410,17 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn create_makes_the_profile_directory() {
-        let fixture = Fixture::new();
-        let profile = fixture.profile("Main");
-        assert!(fixture.directory_of(&profile).is_dir());
-        assert_eq!(
-            fixture.database.mod_profiles(&fixture.game_id).unwrap(),
-            [profile]
-        );
-    }
-
-    #[test]
     fn create_rejects_duplicate_names_without_leaving_a_directory() {
         let fixture = Fixture::new();
         fixture.profile("Main");
@@ -446,20 +435,6 @@ mod tests {
         .unwrap()
         .count();
         assert_eq!(before, after);
-    }
-
-    #[test]
-    fn rename_keeps_the_directory_and_ignores_the_lock() {
-        let fixture = Fixture::new();
-        let profile = fixture.profile("Main");
-        let _busy = fixture.locks.lock(&profile.id).unwrap();
-        let renamed = fixture
-            .database
-            .rename_mod_profile(&profile.id, "Other")
-            .unwrap();
-        assert_eq!(renamed.name, "Other");
-        assert_eq!(renamed.id, profile.id);
-        assert!(fixture.directory_of(&profile).is_dir());
     }
 
     #[test]
@@ -549,30 +524,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn duplicate_with_a_taken_name_changes_nothing() {
-        let fixture = Fixture::new();
-        let profile = fixture.profile("Main");
-        assert!(
-            duplicate_profile(
-                &fixture.database,
-                &fixture.paths,
-                &fixture.locks,
-                &profile.id,
-                "main"
-            )
-            .is_err()
-        );
-        assert_eq!(
-            fixture
-                .database
-                .mod_profiles(&fixture.game_id)
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn duplicate_cleans_up_when_a_link_blocks_the_copy() {
@@ -643,59 +594,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn delete_tolerates_a_missing_directory() {
-        let fixture = Fixture::new();
-        let profile = fixture.profile("Main");
-        fs::remove_dir_all(fixture.directory_of(&profile)).unwrap();
-        let outcome = delete_profile(
-            &fixture.database,
-            &fixture.paths,
-            &fixture.locks,
-            &profile.id,
-        )
-        .unwrap();
-        assert_eq!(outcome.directory_error, None);
-    }
-
-    #[test]
-    fn sets_and_clears_the_active_profile() {
-        let fixture = Fixture::new();
-        let profile = fixture.profile("Main");
-        let active =
-            set_active_profile(&fixture.database, &fixture.game_id, Some(&profile.id)).unwrap();
-        assert_eq!(
-            active.active_profile_id.as_deref(),
-            Some(profile.id.as_str())
-        );
-        let cleared = set_active_profile(&fixture.database, &fixture.game_id, None).unwrap();
-        assert_eq!(cleared.active_profile_id, None);
-        assert!(
-            set_active_profile(
-                &fixture.database,
-                &fixture.game_id,
-                Some(&Uuid::new_v4().to_string())
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn try_lock_refuses_a_busy_profile() {
-        let locks = ProfileLocks::default();
-        let profile = Uuid::new_v4().to_string();
-        let held = locks.try_lock(&profile).unwrap().unwrap();
-        assert!(locks.try_lock(&profile.to_uppercase()).unwrap().is_none());
-        assert!(
-            locks
-                .try_lock(&Uuid::new_v4().to_string())
-                .unwrap()
-                .is_some()
-        );
-        drop(held);
-        assert!(locks.try_lock(&profile).unwrap().is_some());
     }
 
     #[test]

@@ -11,7 +11,7 @@
   import SelectField from "../../components/ui/SelectField.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import TextField from "../../components/ui/TextField.svelte";
-  import { listModCategories, searchMods, type ModProfile, type PackageSort, type PackageSummary } from "../../services/modding";
+  import { listModCategories, searchMods, type ModProfile, type PackageSummary } from "../../services/modding";
   import { catalogFor, catalogs, installPackages, loadOnce, modUpdates, profileMods, refreshCatalog } from "../../stores/modding";
   import type { LoadStatus } from "../../stores/resource";
   import { showToast } from "../../stores/toast";
@@ -164,7 +164,7 @@
       <div class="min-w-64 flex-[2]">
         <TextField id="mod-search" type="search" label={t("Cerca", $language)} placeholder={t("Nome, autore o descrizione", $language)} bind:value={filters.text} />
       </div>
-      <SelectField id="mod-sort" label={t("Ordina per", $language)} class="min-w-48 flex-1 sm:max-w-64" value={filters.sort} options={sortOptions($language)} onChange={(value) => (filters.sort = value as PackageSort)} />
+      <SelectField id="mod-sort" label={t("Ordina per", $language)} class="min-w-48 flex-1 sm:max-w-64" value={filters.sort} options={sortOptions($language)} onChange={(value) => (filters.sort = value)} />
       <div class="flex h-control-md items-center gap-2">
         <Button
           label={filterCount === 0 ? t("Filtri", $language) : t("Filtri ({0})", $language, [filterCount])}

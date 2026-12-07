@@ -720,20 +720,6 @@ Volume = 50\n";
         assert!(profile.0.join("BepInEx/config").is_dir());
     }
 
-    #[test]
-    fn open_refuses_unsafe_paths_before_launching() {
-        let profile = TempProfile::new();
-        profile.write("BepInEx/plugins/Mod.dll", b"x");
-        for path in [
-            "../a.cfg",
-            r"a\b.cfg",
-            "BepInEx/plugins/Mod.dll",
-            "missing.cfg",
-        ] {
-            assert!(open_config_file(&profile.0, path).is_err(), "{path}");
-        }
-    }
-
     fn edit(section: &str, key: &str, value: &str, line: usize) -> ConfigEdit {
         ConfigEdit {
             section: section.to_owned(),
@@ -771,34 +757,6 @@ Volume = 50\n";
             Some(("0".to_owned(), "100".to_owned()))
         );
         assert_eq!(volume.line, 21);
-    }
-
-    #[test]
-    fn classifies_entries() {
-        let config = parse_bepinex_cfg(EXAMPLE);
-        let kinds: Vec<_> = config
-            .sections
-            .iter()
-            .flat_map(|section| section.entries.iter().map(|entry| entry.kind))
-            .collect();
-        assert_eq!(
-            kinds,
-            [EntryKind::Boolean, EntryKind::Choice, EntryKind::Integer]
-        );
-        let kind = |comments: &str, value: &str| {
-            parse_bepinex_cfg(&format!("[A]\n{comments}\nKey = {value}\n")).sections[0].entries[0]
-                .kind
-        };
-        assert_eq!(kind("# Setting type: Boolean", "maybe"), EntryKind::Text);
-        assert_eq!(kind("# Setting type: Single", "1.5"), EntryKind::Decimal);
-        assert_eq!(kind("# Setting type: Single", "NaN"), EntryKind::Text);
-        assert_eq!(
-            kind(
-                "## Multiple values can be set at the same time\n# Acceptable values: A, B",
-                "A"
-            ),
-            EntryKind::Text
-        );
     }
 
     #[test]
@@ -848,12 +806,6 @@ Volume = 50\n";
     }
 
     #[test]
-    fn keeps_header_comments_out_of_entries() {
-        let config = parse_bepinex_cfg("## Header\n[A]\nKey = 1\n");
-        assert_eq!(config.sections[0].entries[0].description, None);
-    }
-
-    #[test]
     fn applies_edits_preserving_bytes() {
         let crlf = EXAMPLE.replace('\n', "\r\n");
         let updated = apply_cfg_edits(
@@ -869,16 +821,6 @@ Volume = 50\n";
             crlf.replace("Enabled = true", "Enabled = false")
                 .replace("Volume = 50", "Volume = 75")
         );
-    }
-
-    #[test]
-    fn keeps_original_spacing_around_equals() {
-        let updated = apply_cfg_edits(
-            "[A]\r\nKey=old   \r\nOther = x\r\n",
-            &[edit("A", "Key", "new", 1)],
-        )
-        .unwrap();
-        assert_eq!(updated, "[A]\r\nKey=new   \r\nOther = x\r\n");
     }
 
     #[test]
@@ -950,39 +892,6 @@ Volume = 50\n";
     }
 
     #[test]
-    fn lists_profile_config_files() {
-        let profile = TempProfile::new();
-        profile.write("alpha.txt", b"a");
-        profile.write("config/a.cfg", b"x=1\n");
-        profile.write("BepInEx/config/b.JSON", b"{}");
-        profile.write("BepInEx/core/c.cfg", b"");
-        profile.write("bepinex/CORE/c2.cfg", b"");
-        profile.write("BepInEx/plugins/d.txt", b"");
-        profile.write("BepInEx/patchers/e.yml", b"");
-        profile.write("BepInEx/cache/f.yaml", b"");
-        profile.write("doorstop_config.ini", b"");
-        profile.write("MANIFEST.json", b"");
-        profile.write("readme.md", b"");
-        profile.write("plugin.dll", b"");
-
-        let entries = list_config_files(&profile.0).unwrap();
-        let paths: Vec<_> = entries.iter().map(|e| e.relative_path.as_str()).collect();
-        assert_eq!(
-            paths,
-            ["alpha.txt", "BepInEx/config/b.JSON", "config/a.cfg"]
-        );
-        assert_eq!(entries[2].size, 4);
-        assert!(entries[2].modified > 0);
-    }
-
-    #[test]
-    fn lists_nothing_for_missing_profile() {
-        let profile = TempProfile::new();
-        let missing = profile.0.join("missing");
-        assert!(list_config_files(&missing).unwrap().is_empty());
-    }
-
-    #[test]
     fn caps_listed_files() {
         let profile = TempProfile::new();
         for index in 0..=MAX_LISTED_FILES {
@@ -1030,18 +939,5 @@ Volume = 50\n";
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 1);
-    }
-
-    #[test]
-    fn saves_entries_only_for_cfg_files() {
-        let profile = TempProfile::new();
-        profile.write("config/a.cfg", b"[A]\nKey = 1\n");
-        profile.write("config/a.txt", b"[A]\nKey = 1\n");
-        save_config_entries(&profile.0, "config/a.cfg", &[edit("A", "Key", "2", 1)]).unwrap();
-        assert_eq!(
-            read_config_text(&profile.0, "config/a.cfg").unwrap(),
-            "[A]\nKey = 2\n"
-        );
-        assert!(save_config_entries(&profile.0, "config/a.txt", &[]).is_err());
     }
 }

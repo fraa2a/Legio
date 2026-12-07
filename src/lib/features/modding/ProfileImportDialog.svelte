@@ -44,15 +44,15 @@
   let operationId: string | null = null;
   let unlisteners: (() => void)[] = [];
 
-  const sourceOptions = $derived([
+  const sourceOptions: { value: ImportSource; label: string }[] = $derived([
     { value: "file", label: t("File .r2z", $language) },
     { value: "code", label: t("Codice", $language) },
   ]);
   const profiles = $derived(modProfiles(gameId));
   const community = $derived($moddableGameById.get(gameId)?.binding?.ecosystemGameId ?? null);
-  const targetOptions = $derived([
+  const targetOptions: { value: ImportTarget; label: string }[] = $derived([
     { value: "new", label: t("Nuovo profilo", $language) },
-    ...($profiles.data.length > 0 ? [{ value: "existing", label: t("Aggiorna un profilo esistente", $language) }] : []),
+    ...($profiles.data.length > 0 ? [{ value: "existing" as const, label: t("Aggiorna un profilo esistente", $language) }] : []),
   ]);
   const profileChoices = $derived($profiles.data.map((profile) => ({ value: profile.id, label: profile.name })));
   const codeError = $derived(profileCodeError(code, $language));
@@ -188,7 +188,7 @@
     {:else if pending}
       <InstallProgressCard {progress} {cancelling} onCancel={() => void cancelImport()} />
     {:else}
-      <SegmentedControl name="mod-profile-import-source" label={t("Origine", $language)} options={sourceOptions} value={source} onChange={(value) => (source = value as ImportSource)} />
+      <SegmentedControl name="mod-profile-import-source" label={t("Origine", $language)} options={sourceOptions} value={source} onChange={(value) => (source = value)} />
       {#if source === "file"}
         <div class="flex items-center gap-3">
           <p class="min-w-0 flex-1 truncate text-sm {path === null ? 'text-legio-fg-subtle' : 'text-legio-fg'}" title={path ?? undefined}>
@@ -199,7 +199,7 @@
       {:else}
         <TextField id="mod-profile-import-code" label={t("Codice del profilo", $language)} placeholder="123e4567-e89b-12d3-a456-426614174000" error={codeError} bind:value={code} />
       {/if}
-      <SelectField id="mod-profile-import-target" label={t("Destinazione", $language)} options={targetOptions} value={target} onChange={(value) => (target = value as ImportTarget)} />
+      <SelectField id="mod-profile-import-target" label={t("Destinazione", $language)} options={targetOptions} value={target} onChange={(value) => (target = value)} />
       {#if target === "existing"}
         <SelectField
           id="mod-profile-import-target-profile"

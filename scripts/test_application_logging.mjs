@@ -5,7 +5,7 @@ import { artworkPacket, createModuleLoader, dataModule } from "./test_module_loa
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
-for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLImageElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLImageElement", "HTMLMediaElement", "Element", "Node", "Text", "Comment", "Event", "CustomEvent", "customElements", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");

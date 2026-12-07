@@ -44,8 +44,6 @@
     packageTitle,
     splitFullName,
     toggleNotice,
-    type DisabledPosition,
-    type InstalledSort,
     type ResultNotice,
   } from "./modding-model";
   import { openModTab, type ModTabs } from "./mod-panel-model";
@@ -294,7 +292,7 @@
           <div class="min-w-48 flex-1">
             <TextField id="mod-installed-search" type="search" labelHidden label={t("Cerca tra le mod installate", $language)} placeholder={t("Cerca per nome o autore", $language)} bind:value={filters.text} />
           </div>
-          <SelectField id="mod-installed-sort" labelHidden label={t("Ordina per", $language)} value={filters.sort} options={sortOptions} onChange={(value) => (filters.sort = value as InstalledSort)} class="w-52" />
+          <SelectField id="mod-installed-sort" labelHidden label={t("Ordina per", $language)} value={filters.sort} options={sortOptions} onChange={(value) => (filters.sort = value)} class="w-52" />
           <IconButton
             label={filters.descending ? t("Ordine decrescente", $language) : t("Ordine crescente", $language)}
             title={filters.descending ? t("Ordine decrescente", $language) : t("Ordine crescente", $language)}
@@ -303,7 +301,7 @@
           >
             <Icon name="chevron-down" class="transition-transform motion-reduce:transition-none {filters.descending ? '' : 'rotate-180'}" />
           </IconButton>
-          <SelectField id="mod-installed-disabled" labelHidden label={t("Posizione delle mod disattivate", $language)} value={filters.disabled} options={positionOptions} onChange={(value) => (filters.disabled = value as DisabledPosition)} class="w-52" />
+          <SelectField id="mod-installed-disabled" labelHidden label={t("Posizione delle mod disattivate", $language)} value={filters.disabled} options={positionOptions} onChange={(value) => (filters.disabled = value)} class="w-52" />
           {#if $updates.data.length > 0}
             <Toggle label={t("Solo con aggiornamenti", $language)} bind:checked={filters.onlyUpdates} />
           {/if}
