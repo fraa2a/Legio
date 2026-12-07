@@ -44,6 +44,15 @@ pub async fn get_app_info(app: AppHandle) -> Result<AppInfo, String> {
     if let Some(failure) = app.try_state::<crate::data_transfer::ImportFailure>() {
         startup_warnings.extend(failure.0.clone());
     }
+    let startup_launch_error = match recovery_error {
+        Some(error) => Some(error),
+        None => app
+            .state::<crate::StartupLaunch>()
+            .error
+            .lock()
+            .map_err(|_| "Shortcut launch state is unavailable".to_owned())?
+            .clone(),
+    };
     let package_info = app.package_info();
 
     Ok(AppInfo {
@@ -54,12 +63,7 @@ pub async fn get_app_info(app: AppHandle) -> Result<AppInfo, String> {
         desktop_environment: desktop_environment(),
         system_language: crate::locale::LanguagePreference::System.code(),
         startup_launch_game_id: app.state::<crate::StartupLaunch>().game_id.clone(),
-        startup_launch_error: recovery_error.or(app
-            .state::<crate::StartupLaunch>()
-            .error
-            .lock()
-            .map_err(|_| "Shortcut launch state is unavailable".to_owned())?
-            .clone()),
+        startup_launch_error,
         startup_warnings,
     })
 }

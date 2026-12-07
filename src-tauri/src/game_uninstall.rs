@@ -201,19 +201,12 @@ pub(crate) fn is_system_directory(path: &Path) -> bool {
 // Windows paths ignore case and accept both separators, which Path::starts_with does not.
 #[cfg(any(windows, test))]
 fn is_within_windows_directory(path: &str, directory: &str) -> bool {
-    let path = normalize_windows_path(path);
-    let directory = normalize_windows_path(directory);
+    let path = crate::game_process::normalize_windows_path(path);
+    let directory = crate::game_process::normalize_windows_path(directory);
     path == directory
         || path
             .strip_prefix(&directory)
             .is_some_and(|rest| rest.starts_with('\\'))
-}
-
-#[cfg(any(windows, test))]
-fn normalize_windows_path(path: &str) -> String {
-    path.replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
 }
 
 fn remove_installation(
@@ -404,6 +397,11 @@ mod tests {
             r"C:\Windows\"
         ));
         assert!(is_within_windows_directory(r"C:\Windows", r"C:\WINDOWS"));
+        // Verbatim paths, as returned by canonicalize, must not bypass the guard.
+        assert!(is_within_windows_directory(
+            r"\\?\C:\Windows\System32",
+            r"C:\Windows"
+        ));
         // Sibling directories that only share a name prefix are not system directories.
         assert!(!is_within_windows_directory(
             r"C:\WindowsApps\game.exe",

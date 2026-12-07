@@ -47,6 +47,7 @@ test("translated backend errors exist verbatim in Rust", async () => {
   const keys = [
     ...errorKeys(await frontendTable("src/lib/features/modding/modding-model.ts", "knownErrors")),
     ...errorKeys(await frontendTable("src/lib/features/modding/mod-tools-model.ts", "toolErrors")),
+    ...errorKeys(await frontendTable("src/lib/utils/errors.ts", "knownErrors")),
   ];
   assert.ok(keys.length > 10);
   const missing = keys.filter((key) => !literals.some((literal) => literal.includes(key)));

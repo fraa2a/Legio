@@ -652,14 +652,17 @@ fn windows_pids(processes: &[WindowsProcess], root: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Lowercase Windows path with `\` separators, without a verbatim (`\\?\`, `\\?\UNC\`)
+/// prefix or trailing separators, for case-insensitive prefix checks.
 #[cfg(any(windows, test))]
-fn normalize_windows_path(path: &str) -> String {
+pub(crate) fn normalize_windows_path(path: &str) -> String {
     let path = path.replace('/', "\\").to_lowercase();
-    if let Some(rest) = path.strip_prefix("\\\\?\\unc\\") {
+    let path = if let Some(rest) = path.strip_prefix("\\\\?\\unc\\") {
         format!("\\\\{rest}")
     } else {
         path.strip_prefix("\\\\?\\").unwrap_or(&path).to_owned()
-    }
+    };
+    path.trim_end_matches('\\').to_owned()
 }
 
 #[cfg(any(windows, test))]
