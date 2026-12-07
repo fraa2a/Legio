@@ -513,12 +513,25 @@ fn list(database: &Database) -> Result<Vec<DownloadJob>, String> {
     })
 }
 
+/// Moves `id` from one of `from` to `to` and returns the previous status.
 fn change_status(
     database: &Database,
     id: &str,
     from: &[DownloadStatus],
     to: DownloadStatus,
-) -> Result<(), String> {
+) -> Result<String, String> {
+    change_status_with(database, id, from, to, "")
+}
+
+/// `change_status` that also applies `assignments`, a fixed `, column = value` SQL
+/// fragment, in the same UPDATE so the transition is never half applied.
+fn change_status_with(
+    database: &Database,
+    id: &str,
+    from: &[DownloadStatus],
+    to: DownloadStatus,
+    assignments: &'static str,
+) -> Result<String, String> {
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
@@ -532,10 +545,10 @@ fn change_status(
             return Err(format!("Cannot {} a {status} download", to.as_str()));
         }
         connection.execute(
-            "UPDATE downloads SET status = ?2, error = NULL, speed_bps = 0, eta_seconds = NULL, updated_at = ?3 WHERE id = ?1",
+            &format!("UPDATE downloads SET status = ?2, error = NULL, speed_bps = 0, eta_seconds = NULL, updated_at = ?3{assignments} WHERE id = ?1"),
             params![id, to.as_str(), updated],
         ).map_err(db_error)?;
-        Ok(())
+        Ok(status)
     })
 }
 
@@ -2298,13 +2311,15 @@ const PAUSABLE: [DownloadStatus; 3] = [
 const RESUMABLE: [DownloadStatus; 2] = [DownloadStatus::Paused, DownloadStatus::Waiting];
 
 fn pause_job(app: &AppHandle, id: &str) -> Result<(), String> {
-    change_status(
+    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+    let _operation = manager.operation()?;
+    change_status_with(
         app.state::<DatabaseState>().database()?,
         id,
         &PAUSABLE,
         DownloadStatus::Paused,
+        ", pause_reason = NULL, interrupted_by_game = 0",
     )?;
-    app.state::<DatabaseState>().database()?.with_connection(|connection| { connection.execute("UPDATE downloads SET pause_reason = NULL, interrupted_by_game = 0 WHERE id = ?1", [id]).map_err(db_error)?; Ok(()) })?;
     app.state::<DownloadQueueState>().interrupt(id)
 }
 
@@ -2314,8 +2329,14 @@ fn resume_job(app: &AppHandle, id: &str) -> Result<(), String> {
     let database_state = app.state::<DatabaseState>();
     let database = database_state.database()?;
     crate::download_policy::require_resumable(database, &manager, id)?;
-    change_status(database, id, &RESUMABLE, DownloadStatus::Queued)?;
-    database.with_connection(|connection| { connection.execute("UPDATE downloads SET manual_override = 1, automatic_update = 0, pause_reason = NULL WHERE id = ?1", [id]).map_err(db_error)?; Ok(()) })
+    change_status_with(
+        database,
+        id,
+        &RESUMABLE,
+        DownloadStatus::Queued,
+        ", manual_override = 1, automatic_update = 0, pause_reason = NULL",
+    )?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2501,13 +2522,13 @@ pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let queue = app.state::<DownloadQueueState>();
         let database = app.state::<DatabaseState>();
-        let was_downloading = status(database.database()?, &id)? == "downloading";
-        change_status(
+        let previous = change_status(
             database.database()?,
             &id,
             &CANCELLABLE,
             DownloadStatus::Cancelled,
         )?;
+        let was_downloading = previous == DownloadStatus::Downloading.as_str();
         queue.interrupt(&id)?;
         if let Err(message) = remove_cancelled_files(&queue, &id, was_downloading) {
             cancellation_error(database.database()?, &id, &message)?;
