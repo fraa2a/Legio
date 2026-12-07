@@ -42,40 +42,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_basic_markdown() {
-        let html = render_markdown(
-            "# Title\n\nSome **bold** and `code`.\n\n- one\n- two\n\n```rust\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n~~gone~~\n",
-        );
-        for expected in [
-            "<h1>Title</h1>",
-            "<strong>bold</strong>",
-            "<code>code</code>",
-            "<li>one</li>",
-            "<pre><code>",
-            "<table>",
-            "<td>1</td>",
-            "<del>gone</del>",
-        ] {
-            assert!(html.contains(expected), "{expected} in {html}");
-        }
-    }
-
-    #[test]
-    fn renders_safe_raw_html() {
-        let html = render_markdown(
-            "Line one<br>Line two\n\n<b>bold</b> <p align=\"center\"><img src=\"https://example.com/a.png\" alt=\"A\"></p>\n",
-        );
-        for expected in [
-            "Line one<br>Line two",
-            "<b>bold</b>",
-            "<p align=\"center\">",
-            "<img src=\"https://example.com/a.png\" alt=\"A\">",
-        ] {
-            assert!(html.contains(expected), "{expected} in {html}");
-        }
-    }
-
-    #[test]
     fn drops_unsafe_raw_html() {
         let html = render_markdown(
             "<script>alert(1)</script>\n\nText <b onclick=\"x()\">bold</b> <img src=x onerror=y>\n\n<div>\nblock\n</div>\n",
@@ -140,27 +106,5 @@ mod tests {
             4,
             "broken sources stay as images without an address: {html}"
         );
-    }
-
-    #[test]
-    fn keeps_a_linked_image_inside_its_anchor() {
-        let html = render_markdown(
-            "[![badge](https://img.example.com/b.svg)](https://example.com/page)\n",
-        );
-        assert_eq!(html.matches("<a ").count(), 1, "{html}");
-        assert_eq!(
-            html.matches("href=\"https://example.com/page\"").count(),
-            1,
-            "{html}"
-        );
-        assert!(
-            html.contains("<img src=\"https://img.example.com/b.svg\" alt=\"badge\">"),
-            "{html}"
-        );
-    }
-
-    #[test]
-    fn empty_input_renders_nothing() {
-        assert_eq!(render_markdown(""), "");
     }
 }

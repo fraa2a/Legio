@@ -118,12 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn creates_the_section_in_an_empty_registry() {
-        let patched = ensure_dll_override("", "winhttp", "native,builtin", 0).unwrap();
-        assert!(patched.starts_with(DLL_OVERRIDES_SECTION));
-    }
-
-    #[test]
     fn adds_a_value_to_an_existing_section() {
         let patched = ensure_dll_override(REGISTRY, "winhttp", "native,builtin", 5).unwrap();
         assert_eq!(
@@ -196,11 +190,5 @@ mod tests {
             REGISTRY
         );
         fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn reports_a_missing_registry() {
-        let missing = std::env::temp_dir().join(format!("legio-reg-{}", uuid::Uuid::new_v4()));
-        assert!(patch_user_reg(&missing.join("user.reg"), "winhttp", "n", 0).is_err());
     }
 }

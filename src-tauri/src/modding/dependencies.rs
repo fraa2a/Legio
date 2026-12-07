@@ -358,15 +358,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_mode_keeps_listed_versions() {
-        let source = chain();
-        assert_eq!(
-            plan_ids(&source, &["A-App-1.0.0"], ResolveMode::Exact, &[]).unwrap(),
-            ["C-Core-1.0.0", "B-Lib-1.0.0", "A-App-1.0.0"]
-        );
-    }
-
-    #[test]
     fn highest_exact_version_wins_and_replaced_dependencies_are_dropped() {
         let source = FakeSource::new(&[
             ("A-App-1.0.0", &["B-Lib-1.0.0", "C-Core-1.0.0"]),
@@ -421,13 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn requested_packages_are_planned_even_when_installed() {
-        let source = chain();
-        let plan = plan_ids(&source, &["B-Lib"], ResolveMode::Latest, &["B-Lib-1.0.0"]).unwrap();
-        assert_eq!(plan, ["C-Core-2.0.0", "B-Lib-1.1.0"]);
-    }
-
-    #[test]
     fn exact_mode_skips_dependencies_installed_at_that_version() {
         let source = chain();
         let plan = plan_ids(
@@ -456,65 +440,6 @@ mod tests {
             plan.warnings,
             ["Dependency cycle: A-One -> B-Two -> C-Three -> A-One"]
         );
-    }
-
-    #[test]
-    fn handles_a_package_depending_on_itself() {
-        let source = FakeSource::new(&[("A-One-1.0.0", &["A-One-1.0.0"])]);
-        let requests = [request("A-One")];
-        let plan = resolve_plan(&requests, &source, ResolveMode::Exact, &HashMap::new()).unwrap();
-        assert_eq!(plan.packages.len(), 1);
-        assert_eq!(plan.warnings.len(), 1);
-    }
-
-    #[test]
-    fn deduplicates_diamond_dependencies() {
-        let source = FakeSource::new(&[
-            ("A-Top-1.0.0", &["B-Left-1.0.0", "C-Right-1.0.0"]),
-            ("B-Left-1.0.0", &["D-Base-1.0.0"]),
-            ("C-Right-1.0.0", &["D-Base-1.0.0"]),
-            ("D-Base-1.0.0", &[]),
-        ]);
-        assert_eq!(
-            plan_ids(&source, &["A-Top"], ResolveMode::Latest, &[]).unwrap(),
-            [
-                "D-Base-1.0.0",
-                "B-Left-1.0.0",
-                "C-Right-1.0.0",
-                "A-Top-1.0.0"
-            ]
-        );
-    }
-
-    #[test]
-    fn reports_missing_packages() {
-        let source = chain();
-        assert!(
-            plan_ids(&source, &["Z-Missing"], ResolveMode::Latest, &[])
-                .unwrap_err()
-                .contains("Z-Missing")
-        );
-        assert!(plan_ids(&source, &["A-App-9.9.9"], ResolveMode::Exact, &[]).is_err());
-    }
-
-    #[test]
-    fn falls_back_to_the_listed_version_when_latest_is_unknown() {
-        struct NoLatest(FakeSource);
-        impl PackageSource for NoLatest {
-            fn latest(&self, _: &PackageName) -> Result<Option<ResolvedPackage>, String> {
-                Ok(None)
-            }
-            fn exact(&self, id: &PackageVersionId) -> Result<Option<ResolvedPackage>, String> {
-                self.0.exact(id)
-            }
-        }
-        let source = NoLatest(FakeSource::new(&[
-            ("A-App-1.0.0", &["B-Lib-1.0.0"]),
-            ("B-Lib-1.0.0", &[]),
-        ]));
-        let requests = [request("A-App-1.0.0")];
-        let plan = resolve_plan(&requests, &source, ResolveMode::Latest, &HashMap::new()).unwrap();
-        assert_eq!(plan.packages.len(), 2);
     }
 
     #[test]

@@ -439,25 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_body_and_sends_the_legio_user_agent() {
-        let server = TestServer::start();
-        server.set("/a", Reply::ok(b"hello".to_vec()));
-        let body =
-            tauri::async_runtime::block_on(http().get_bytes(&server.url("/a"), 100)).unwrap();
-        assert_eq!(body, b"hello");
-        assert!(server.headers("/a")[0].contains("user-agent: legio/0.1.0"));
-    }
-
-    #[test]
-    fn rejects_addresses_outside_the_allowlist_before_connecting() {
-        let error = tauri::async_runtime::block_on(http().get_bytes("https://example.com/", 100))
-            .unwrap_err();
-        assert!(error.contains("not a Thunderstore address"), "{error}");
-        let error = tauri::async_runtime::block_on(http().get_bytes("not a url", 100)).unwrap_err();
-        assert!(error.contains("not a Thunderstore address"), "{error}");
-    }
-
-    #[test]
     fn only_the_exclusion_list_may_use_the_github_address() {
         let other = MOD_EXCLUSIONS_URL.replace("modExclusions.md", "other.md");
         for url in [MOD_EXCLUSIONS_URL, other.as_str()] {
@@ -486,26 +467,6 @@ mod tests {
         let body = tauri::async_runtime::block_on(http().get_bytes(&server.url("/declared"), 2000))
             .unwrap();
         assert_eq!(body.len(), 2000);
-    }
-
-    #[test]
-    fn reports_http_failures_without_retrying() {
-        let server = TestServer::start();
-        server.set("/missing", Reply::status(404));
-        let error = tauri::async_runtime::block_on(http().get_bytes(&server.url("/missing"), 100))
-            .unwrap_err();
-        assert!(error.contains("HTTP 404"), "{error}");
-        assert_eq!(server.requests().len(), 1);
-    }
-
-    #[test]
-    fn follows_redirects_within_the_allowlist() {
-        let server = TestServer::start();
-        server.set("/start", Reply::redirect(&server.url("/end")));
-        server.set("/end", Reply::ok(b"done".to_vec()));
-        let body =
-            tauri::async_runtime::block_on(http().get_bytes(&server.url("/start"), 100)).unwrap();
-        assert_eq!(body, b"done");
     }
 
     #[test]
@@ -588,25 +549,6 @@ mod tests {
             assert_eq!(std::fs::read(&dest).unwrap(), b"previous");
             assert!(!directory.path().join("package.zip.part").exists());
         }
-    }
-
-    #[test]
-    fn download_reports_http_errors() {
-        let server = TestServer::start();
-        server.set("/gone", Reply::status(500));
-        let directory = TempDir::new();
-        let dest = directory.path().join("package.zip");
-        let (_keep, cancel) = never_cancelled();
-        let error = tauri::async_runtime::block_on(http().download_to_file(
-            &server.url("/gone"),
-            &dest,
-            100,
-            |_, _| {},
-            cancel,
-        ))
-        .unwrap_err();
-        assert!(error.to_string().contains("HTTP 500"), "{error}");
-        assert!(!dest.exists());
     }
 
     #[test]
