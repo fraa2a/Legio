@@ -498,9 +498,12 @@ fn wait_until_stopped(timeout: Duration, cancel: &AtomicBool) -> Result<(), Stri
     }
 }
 
-fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) {
-        Err("Launch cancelled".to_owned())
+/// Error returned by a launch step that stopped because the launch was cancelled.
+pub(crate) const LAUNCH_CANCELLED: &str = "Launch cancelled";
+
+pub(crate) fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        Err(LAUNCH_CANCELLED.to_owned())
     } else {
         Ok(())
     }
@@ -888,7 +891,7 @@ mod tests {
         })
         .unwrap_err();
 
-        assert_eq!(error, "Launch cancelled");
+        assert_eq!(error, LAUNCH_CANCELLED);
     }
 
     #[cfg(target_os = "linux")]
@@ -1013,7 +1016,7 @@ mod tests {
             Duration::from_secs(1),
             &cancel,
         );
-        assert_eq!(result.unwrap_err(), "Launch cancelled");
+        assert_eq!(result.unwrap_err(), LAUNCH_CANCELLED);
     }
 
     #[test]
