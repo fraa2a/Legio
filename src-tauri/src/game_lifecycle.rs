@@ -501,22 +501,11 @@ impl GameLaunchManager {
         if let Some(profile) = &profile {
             config = profile.overrides.resolve_native(config);
         }
-        if let Some(plan) = crate::modding::launch::prepare_launch(&app, &game)? {
-            config.arguments.extend(plan.arguments);
-        }
         validate_launch_arguments(&config.arguments)?;
         game_process::validate_environment_variables(&config.environment, "Launch environment")?;
         let steam_root = steam_root_to_start(&database, &game)?;
         let working_directory =
             game_working_directory(config.working_directory.as_deref(), parent)?;
-        let mut command = crate::background_process::command(&executable);
-        command
-            .args(&config.arguments)
-            .envs(&config.environment)
-            .current_dir(working_directory)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
         #[cfg(windows)]
         let process_target = game_process::ProcessTarget::Native {
             game_directory: game_directory.to_path_buf(),
@@ -525,18 +514,30 @@ impl GameLaunchManager {
             known_pids: Arc::default(),
         };
         #[cfg(target_os = "linux")]
-        let process_target = {
-            let token = uuid::Uuid::new_v4().to_string();
-            command.env(game_process::LAUNCH_TOKEN_ENV, &token);
-            game_process::ProcessTarget::Runner {
-                token,
-                executable_path: executable.clone(),
-                installation_root: Some(game_directory.clone()),
-                launcher_pid: None,
-            }
+        let token = uuid::Uuid::new_v4().to_string();
+        #[cfg(target_os = "linux")]
+        let process_target = game_process::ProcessTarget::Runner {
+            token: token.clone(),
+            executable_path: executable.clone(),
+            installation_root: Some(game_directory.clone()),
+            launcher_pid: None,
         };
         crate::download_policy::protect_launch(&app, &game_id)?;
         let cancel = self.reserve_launch(&game_id, None, process_target.clone(), None)?;
+        // Mod preparation writes into the game folder, so it runs only once the launch is reserved.
+        if let Some(plan) = self.release_on_error(&game_id, prepare_mod_launch(&app, &game))? {
+            config.arguments.extend(plan.arguments);
+        }
+        let mut command = crate::background_process::command(&executable);
+        command
+            .args(&config.arguments)
+            .envs(&config.environment)
+            .current_dir(working_directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        command.env(game_process::LAUNCH_TOKEN_ENV, &token);
         let manager = self.clone();
         let worker_id = game_id.clone();
         let wait_manager = self.clone();
@@ -561,9 +562,7 @@ impl GameLaunchManager {
                                 &mut |wait| wait_manager.set_steam_wait(&wait_game_id, wait),
                             )?;
                         }
-                        if cancel.load(Ordering::Acquire) {
-                            return Err("Launch cancelled".to_owned());
-                        }
+                        steam_process::check_cancelled(cancel)?;
                         command
                             .spawn()
                             .map(Some)
@@ -681,14 +680,6 @@ impl GameLaunchManager {
             .path()
             .app_data_dir()
             .map_err(|error| format!("Could not resolve application data directory: {error}"))?;
-        if let Some(plan) = crate::modding::launch::prepare_launch(&app, &game)? {
-            config.arguments_after.extend(plan.arguments);
-            if plan.wine_dll_override {
-                config
-                    .dll_overrides
-                    .insert("winhttp".to_owned(), "n,b".to_owned());
-            }
-        }
         validate_launch_arguments(&config.arguments_before)?;
         validate_launch_arguments(&config.arguments_after)?;
         validate_launch_environment(&config.environment)?;
@@ -716,23 +707,7 @@ impl GameLaunchManager {
             Some(root) => Some(root.clone()),
             None => steam_root_to_start(&database, &game)?,
         };
-        let mut command = compatibility_command::prepare(
-            &app,
-            &game.id,
-            &runner,
-            &config,
-            compatibility_command::LaunchPaths {
-                executable: &executable_path,
-                working_directory: &working_directory,
-                compat_data: &compat_data_path,
-                wine_prefix: &wine_prefix,
-                steam_root: steam_root.as_deref(),
-            },
-            launch_via_steam,
-        )?;
-
         let token = uuid::Uuid::new_v4().to_string();
-        command.env(game_process::LAUNCH_TOKEN_ENV, &token);
         let installation_root = game
             .installation_root
             .as_deref()
@@ -746,9 +721,9 @@ impl GameLaunchManager {
             return Err("Executable is outside the installation root".to_owned());
         }
         let process_target = game_process::ProcessTarget::Runner {
-            token,
+            token: token.clone(),
             installation_root,
-            executable_path,
+            executable_path: executable_path.clone(),
             launcher_pid: None,
         };
         let applied_options = crate::compatibility_options::PreparedOptions::diagnostic(
@@ -764,6 +739,33 @@ impl GameLaunchManager {
             Some(applied_options.clone()),
             Some(&wine_prefix),
         )?;
+        // Mod preparation writes into the game folder, so it runs only once the launch is reserved.
+        if let Some(plan) = self.release_on_error(&game_id, prepare_mod_launch(&app, &game))? {
+            config.arguments_after.extend(plan.arguments);
+            if plan.wine_dll_override {
+                config
+                    .dll_overrides
+                    .insert("winhttp".to_owned(), "n,b".to_owned());
+            }
+        }
+        let mut command = self.release_on_error(
+            &game_id,
+            compatibility_command::prepare(
+                &app,
+                &game.id,
+                &runner,
+                &config,
+                compatibility_command::LaunchPaths {
+                    executable: &executable_path,
+                    working_directory: &working_directory,
+                    compat_data: &compat_data_path,
+                    wine_prefix: &wine_prefix,
+                    steam_root: steam_root.as_deref(),
+                },
+                launch_via_steam,
+            ),
+        )?;
+        command.env(game_process::LAUNCH_TOKEN_ENV, &token);
         let mut compatibility_log = {
             let result = self
                 .compatibility_logs_directory()
@@ -830,9 +832,7 @@ impl GameLaunchManager {
                                 &mut |wait| wait_manager.set_steam_wait(&wait_game_id, wait),
                             )?;
                         }
-                        if cancel.load(Ordering::Acquire) {
-                            return Err("Launch cancelled".to_owned());
-                        }
+                        steam_process::check_cancelled(cancel)?;
                         command.spawn().map(Some).map_err(|error| {
                             format!("Could not start compatibility runner: {error}")
                         })
@@ -899,7 +899,8 @@ impl GameLaunchManager {
                 if let Some(log) = compatibility_log.as_mut() {
                     log.record_launch_error(&error);
                 }
-                let error = (!cancel.load(Ordering::Acquire) || error != "Launch cancelled")
+                let error = (!cancel.load(Ordering::Acquire)
+                    || error != steam_process::LAUNCH_CANCELLED)
                     .then(|| format!("Launch stage failed: {error}"));
                 self.set_state(&game_id, GameStatus::Idle, error);
                 return;
@@ -1432,6 +1433,11 @@ impl GameLaunchManager {
         true
     }
 
+    /// Returns the launch reservation to idle when a step after `reserve_launch` fails.
+    fn release_on_error<T>(&self, game_id: &str, result: Result<T, String>) -> Result<T, String> {
+        result.inspect_err(|error| self.set_state(game_id, GameStatus::Idle, Some(error.clone())))
+    }
+
     fn set_state(&self, game_id: &str, status: GameStatus, error: Option<String>) {
         if let Some(journal) = &self.journal {
             journal.record(
@@ -1626,6 +1632,18 @@ fn game_working_directory(path: Option<&str>, game_directory: &Path) -> Result<P
         return Err("Working directory is not a directory".to_owned());
     }
     Ok(path)
+}
+
+/// Mod launch plan with its loader arguments validated. May write into the game folder.
+fn prepare_mod_launch<R: Runtime>(
+    app: &AppHandle<R>,
+    game: &crate::database::Game,
+) -> Result<Option<crate::modding::launch::ModLaunchPlan>, String> {
+    let plan = crate::modding::launch::prepare_launch(app, game)?;
+    if let Some(plan) = &plan {
+        validate_launch_arguments(&plan.arguments)?;
+    }
+    Ok(plan)
 }
 
 pub(crate) fn validate_launch_arguments(arguments: &[String]) -> Result<(), String> {
@@ -1836,6 +1854,7 @@ struct SteamLaunchLog {
     offset: u64,
     pending: Vec<u8>,
     cursor: usize,
+    read_error_logged: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1887,31 +1906,47 @@ impl SteamLaunchLog {
             offset,
             pending: Vec::new(),
             cursor: 0,
+            read_error_logged: false,
         }
     }
 
     fn launch_event(&mut self, app_id: u32) -> Option<SteamLaunchEvent> {
-        let mut file = File::open(&self.path).ok()?;
-        let len = file.metadata().ok()?.len();
+        match self.read_launch_event(app_id) {
+            Ok(event) => event,
+            // Steam creates the log on its first write.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                if !self.read_error_logged {
+                    self.read_error_logged = true;
+                    crate::application_log::failure("read_steam_launch_log", error);
+                }
+                None
+            }
+        }
+    }
+
+    fn read_launch_event(&mut self, app_id: u32) -> std::io::Result<Option<SteamLaunchEvent>> {
+        let mut file = File::open(&self.path)?;
+        let len = file.metadata()?.len();
         if len < self.offset {
             self.offset = 0;
             self.pending.clear();
             self.cursor = 0;
         }
         if let Some(event) = self.pending_event(app_id) {
-            return Some(event);
+            return Ok(Some(event));
         }
         if self.cursor > 0 {
             self.pending.drain(..self.cursor);
             self.cursor = 0;
         }
-        file.seek(SeekFrom::Start(self.offset)).ok()?;
+        file.seek(SeekFrom::Start(self.offset))?;
         let mut chunk = Vec::new();
-        file.take(LOG_READ_LIMIT).read_to_end(&mut chunk).ok()?;
+        file.take(LOG_READ_LIMIT).read_to_end(&mut chunk)?;
         self.offset += chunk.len() as u64;
         self.pending.extend_from_slice(&chunk);
 
-        self.pending_event(app_id)
+        Ok(self.pending_event(app_id))
     }
 
     fn pending_event(&mut self, app_id: u32) -> Option<SteamLaunchEvent> {

@@ -16,9 +16,18 @@ pub(crate) fn apply(command: &mut Command) {
     apply_from(command, Path::new(&directory), std::env::vars_os());
 }
 
+/// `value` without the entries inside the AppImage bundle. Keeps `value` unchanged when the
+/// remaining entries cannot be joined, so a variable such as PATH is never emptied.
 fn without_bundle_paths(value: &OsStr, directory: &Path) -> OsString {
-    std::env::join_paths(std::env::split_paths(value).filter(|path| !path.starts_with(directory)))
-        .unwrap_or_default()
+    match std::env::join_paths(
+        std::env::split_paths(value).filter(|path| !path.starts_with(directory)),
+    ) {
+        Ok(host) => host,
+        Err(error) => {
+            crate::application_log::failure("strip_bundle_paths", error);
+            value.to_owned()
+        }
+    }
 }
 
 fn apply_from(

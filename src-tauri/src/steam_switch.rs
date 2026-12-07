@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -59,7 +59,7 @@ pub(crate) fn launch(
     let _guard = LAUNCH_LOCK
         .lock()
         .map_err(|_| "Steam launch is unavailable after an earlier task failed".to_owned())?;
-    check_cancel(cancel)?;
+    steam_process::check_cancelled(cancel)?;
     let game = app.state::<DatabaseState>().database()?.game(game_id)?;
     let steam_app_id = launch_app_id(&game)?;
     let mut config = app
@@ -105,7 +105,7 @@ pub(crate) fn launch(
         );
     }
 
-    check_cancel(cancel)?;
+    steam_process::check_cancelled(cancel)?;
     steam_process::steam_executable(&steam_root)?;
     // Validate the files in memory before closing Steam. No file is written here.
     prepare_file_patches(&steam_root, target_id)?;
@@ -114,12 +114,12 @@ pub(crate) fn launch(
     if steam_running {
         steam_process::request_shutdown_and_wait(&steam_root, SWITCH_TIMEOUT, cancel)?;
     }
-    check_cancel(cancel)?;
+    steam_process::check_cancelled(cancel)?;
     if steam_process::is_running()? {
         return Err("Steam started again before its account settings could be changed".to_owned());
     }
     let files = prepare_file_patches(&steam_root, target_id)?;
-    check_cancel(cancel)?;
+    steam_process::check_cancelled(cancel)?;
     apply_file_patches(&files)?;
     steam_process::launch_and_wait_selected_account(
         &steam_root,
@@ -473,14 +473,6 @@ fn launch_app_id(game: &Game) -> Result<u32, String> {
         );
     }
     Ok(app_id)
-}
-
-fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) {
-        Err("Launch cancelled".to_owned())
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(windows)]
