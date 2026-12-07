@@ -11,24 +11,25 @@
   let { hasPendingWork }: { hasPendingWork: boolean } = $props();
 
   let confirming = $state(false);
-  let pending = $state(false);
+  let requested = $state<boolean | null>(null);
   let actionError = $state<string | null>(null);
 
   const phase = $derived($queueShutdown.phase);
-  let enabled = $derived(phase !== "off");
+  const pending = $derived(requested !== null);
+  // The switch shows the requested value while a change is pending or awaiting confirmation, then follows the store.
+  const checked = $derived(confirming || (requested ?? phase !== "off"));
 
-  async function apply(enabled: boolean): Promise<void> {
+  async function apply(value: boolean): Promise<void> {
     if (pending) return;
-    pending = true;
+    requested = value;
     actionError = null;
     try {
-      await enableQueueShutdown(enabled);
+      await enableQueueShutdown(value);
       confirming = false;
     } catch (error) {
       actionError = toMessage(error);
-      enabled = phase !== "off";
     } finally {
-      pending = false;
+      requested = null;
     }
   }
 </script>
@@ -57,7 +58,7 @@
       <Toggle
         label={t("Spegnimento automatico", $language)}
         labelHidden
-        bind:checked={enabled}
+        {checked}
         disabled={(phase === "off" && !hasPendingWork) || pending}
         onChange={(value) => { if (value) { actionError = null; confirming = true; } else void apply(false); }}
       />
@@ -79,5 +80,5 @@
   {pending}
   error={actionError}
   onConfirm={() => void apply(true)}
-  onClose={() => { confirming = false; enabled = phase !== "off"; }}
+  onClose={() => { confirming = false; }}
 />

@@ -6,11 +6,10 @@ pub(crate) fn save(app: &AppHandle, settings: Settings) -> Result<Settings, Stri
     let state = app.state::<DatabaseState>();
     let previous = state.database()?.settings()?;
     let saved = state.database()?.save_settings(settings)?;
-    if saved.launch_on_system_start != previous.launch_on_system_start
-        && let Err(error) = crate::startup::set_enabled(
-            saved.launch_on_system_start,
-            app.config().identifier.ends_with(".dev"),
-        )
+    let development = app.config().identifier.ends_with(".dev");
+    let startup_changed = saved.launch_on_system_start != previous.launch_on_system_start;
+    if startup_changed
+        && let Err(error) = crate::startup::set_enabled(saved.launch_on_system_start, development)
     {
         state.database()?.save_settings(previous.clone())?;
         return Err(error);
@@ -20,6 +19,13 @@ pub(crate) fn save(app: &AppHandle, settings: Settings) -> Result<Settings, Stri
             crate::modding::link_registration::set_registered(app, saved.thunderstore_links_enabled)
     {
         if saved.thunderstore_links_enabled {
+            // Undo the autostart change applied above so the system matches the restored settings.
+            if startup_changed
+                && let Err(rollback) =
+                    crate::startup::set_enabled(previous.launch_on_system_start, development)
+            {
+                crate::application_log::failure("restore_system_startup", rollback);
+            }
             state.database()?.save_settings(previous.clone())?;
             return Err(error);
         }

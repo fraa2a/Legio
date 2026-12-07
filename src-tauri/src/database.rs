@@ -1687,8 +1687,9 @@ fn ensure_unique_game_name(
         .optional()
         .map_err(database_error)?;
     if duplicate.is_some() {
+        // The frontend translates this exact text through `knownErrors` in src/lib/utils/errors.ts.
         return Err(
-            "Il nome è già usato per questo gioco Steam. Scegli un nome diverso.".to_owned(),
+            "This name is already used for this Steam game. Choose a different name".to_owned(),
         );
     }
     Ok(())
@@ -2750,7 +2751,7 @@ mod tests {
                 steam_app_id: Some(400),
             })
             .unwrap_err();
-        assert!(error.contains("nome è già usato"));
+        assert!(error.contains("name is already used"));
 
         let second = database
             .create_game(CreateGameInput {
@@ -2766,7 +2767,7 @@ mod tests {
                 name_override: Some("Portal".to_owned()),
             })
             .unwrap_err();
-        assert!(error.contains("nome è già usato"));
+        assert!(error.contains("name is already used"));
         assert_eq!(database.game(&first.id).unwrap().name, "Portal");
         drop(database);
     }
