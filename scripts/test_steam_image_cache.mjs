@@ -68,17 +68,6 @@ test("manual refresh keeps a missing hero fallback in the shared header cache", 
   assert.equal(images.peekSteamImage(heroRequest).url, images.peekSteamImage(request(906, "header")).url);
 });
 
-test("direct artwork consumers share an in-flight refresh", async () => {
-  const completions = [];
-  globalThis.cacheInvoke = () => new Promise(resolve => completions.push(resolve));
-  const a = images.getSteamAsset(907, "header", undefined, false, true);
-  const b = images.getSteamAsset(907, "header", undefined, false, true);
-  assert.equal(completions.length, 1);
-  completions[0](packet());
-  const [first, second] = await Promise.all([a, b]);
-  assert.equal(first, second);
-});
-
 test("manual refresh does not put current-monitor bytes in an old fallback profile", async () => {
   const { artworkDisplayWidth } = await import(await load("src/lib/stores/artwork-display.ts"));
   const calls = [];

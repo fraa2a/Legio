@@ -4,6 +4,7 @@
   import { pickModProfileExportPath } from "../../services/dialog";
   import { exportModProfileFile, shareModProfileCode } from "../../services/mod-profile-exchange";
   import type { ModProfile } from "../../services/modding";
+  import { copyToClipboard } from "../../services/clipboard";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
   import Callout from "../../components/ui/Callout.svelte";
@@ -90,7 +91,7 @@
     if (code === null) return;
     copyError = null;
     try {
-      await navigator.clipboard.writeText(code);
+      await copyToClipboard(code);
       copied = true;
       clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => (copied = false), copiedDuration);

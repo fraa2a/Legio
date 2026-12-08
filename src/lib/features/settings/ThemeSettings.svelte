@@ -1,7 +1,7 @@
 <script lang="ts">
   import { get } from "svelte/store";
-  import { createSaveQueue } from "../../services/save-queue";
-  import { onDestroy, untrack } from "svelte";
+  import { createAutosave } from "../../services/autosave.svelte.js";
+  import { untrack } from "svelte";
   import { t, language } from "../../i18n";
   import type { Theme } from "../../services/local-state";
   import {
@@ -12,6 +12,7 @@
   import { appInfo } from "../../stores/app-info";
   import { isHyprland } from "../../services/app";
   import { prefersDark } from "../../stores/color-scheme";
+  import { copyToClipboard } from "../../services/clipboard";
   import { settings, updateSettings } from "../../stores/settings";
   import Icon from "../../components/ui/Icon.svelte";
   import RadioCard from "../../components/ui/RadioCard.svelte";
@@ -50,7 +51,6 @@
   let draft: Appearance = $state(structuredClone(initial.appearance));
   let baseline = $state(JSON.stringify({ theme: initial.theme, appearance: initial.appearance }));
   let failedSnapshot: string | null = null;
-  const saveQueue = createSaveQueue();
   let saving = $state(false);
   let adjusting = $state(false);
   let busy = $state(false);
@@ -158,28 +158,26 @@
     };
   });
 
-  $effect(() => {
-    if (onPreview || !dirty || busy || saving || adjusting || serialized === failedSnapshot) return;
-    const timer = setTimeout(() => void save(), 500);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => {
-    disposed = true;
-    onBusyChange?.(false);
-    if (onPreview) return;
-    appearancePreview.set(null);
-    void saveQueue.flush(async () => {
-      if (!busy && dirty && serialized !== failedSnapshot) await save();
-      await cleanupBackgrounds();
-    }).catch((reason) => console.error("Could not finish saving appearance", reason));
+  const autosave = createAutosave({
+    due: () => !onPreview && dirty && !busy && !saving && !adjusting && serialized !== failedSnapshot,
+    save,
+    finalSave: () => {
+      disposed = true;
+      onBusyChange?.(false);
+      if (onPreview) return null;
+      appearancePreview.set(null);
+      return async () => {
+        if (!busy && dirty && serialized !== failedSnapshot) await save();
+        await cleanupBackgrounds();
+      };
+    },
   });
 
   function save(): Promise<void> {
     const snapshot = serialized;
     const selectedTheme = theme;
     const selectedAppearance = structuredClone($state.snapshot(draft));
-    return saveQueue.run(async () => {
+    return autosave.run(async () => {
       saving = true;
       error = null;
       try {
@@ -267,7 +265,7 @@
     error = null;
     try {
       const code = await createThemeCode(theme, $state.snapshot(draft));
-      await navigator.clipboard.writeText(asLink ? "legio://theme?code=" + code : code);
+      await copyToClipboard(asLink ? "legio://theme?code=" + code : code);
       showToast(asLink ? t("Collegamento copiato.", get(language)) : t("Codice copiato.", get(language)), "success");
     } catch (reason) {
       error = toMessage(reason);
