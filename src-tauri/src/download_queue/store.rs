@@ -936,82 +936,77 @@ pub(crate) fn policy_jobs(database: &Database) -> Result<Vec<PolicyRow>, String>
     })
 }
 
-/// Fails a job whose update target cannot be checked.
-pub(crate) fn fail_held(connection: &Connection, id: &str, error: &str) -> Result<(), String> {
-    connection
-        .execute(
-            &format!(
-                "UPDATE downloads SET status = ?2, error = ?3, pause_reason = NULL, speed_bps = 0, eta_seconds = NULL WHERE id = ?1 AND status IN ({})",
-                sql_list(&TRANSFER_PHASE)
-            ),
-            params![id, DownloadStatus::Failed, error],
-        )
-        .map_err(database_error)?;
-    Ok(())
+/// How the game policy moves one job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PolicyTransition {
+    /// The update target cannot be checked.
+    Fail { id: String, error: String },
+    /// Pauses the job. `interrupted` remembers that a running game stopped it,
+    /// so it regains its queue position once released.
+    Hold {
+        id: String,
+        reason: PauseReason,
+        interrupted: bool,
+    },
+    /// Turns a game hold into a user pause: the job stays paused but no longer waits for the game.
+    ClearHold { id: String },
+    /// Requeues a held job. `promote` moves it to the front of the queue.
+    Release { id: String, promote: bool },
+    /// Stops a running transfer so a promoted job can start first.
+    Yield { id: String },
 }
 
-/// Pauses a job for the policy. `interrupted` remembers that a running game
-/// stopped it, so it regains its queue position once released.
-pub(crate) fn hold(
-    connection: &Connection,
-    id: &str,
-    reason: PauseReason,
-    interrupted: bool,
+/// Applies the policy's transitions in one transaction. Each only applies
+/// while the job is still in a status the policy manages.
+pub(crate) fn apply_policy(
+    database: &Database,
+    transitions: &[PolicyTransition],
 ) -> Result<(), String> {
-    connection
-        .execute(
-            &format!(
-                "UPDATE downloads SET status = ?2, pause_reason = ?3, speed_bps = 0, eta_seconds = NULL, interrupted_by_game = interrupted_by_game OR ?4 WHERE id = ?1 AND status IN ({})",
-                sql_list(&TRANSFER_PHASE)
-            ),
-            params![id, DownloadStatus::Paused, reason, interrupted],
-        )
-        .map_err(database_error)?;
-    Ok(())
-}
-
-/// Turns a game hold into a user pause: the job stays paused but no longer waits for the game.
-pub(crate) fn clear_hold(connection: &Connection, id: &str) -> Result<(), String> {
-    connection
-        .execute(
-            "UPDATE downloads SET pause_reason = NULL WHERE id = ?1 AND status = ?2",
-            params![id, DownloadStatus::Paused],
-        )
-        .map_err(database_error)?;
-    Ok(())
-}
-
-/// Requeues a job the policy held. `promote` moves it to the front of the queue.
-pub(crate) fn release(connection: &Connection, id: &str, promote: bool) -> Result<(), String> {
-    connection
-        .execute(
-            &format!(
-                "UPDATE downloads SET status = ?2, pause_reason = NULL, error = NULL WHERE id = ?1 AND status IN ({})",
-                sql_list(&TRANSFER_PHASE)
-            ),
-            params![id, DownloadStatus::Queued],
-        )
-        .map_err(database_error)?;
-    if promote {
-        connection
-            .execute(
-                "UPDATE downloads SET queue_position = (SELECT COALESCE(MIN(queue_position), 0) - 1 FROM downloads), interrupted_by_game = 0 WHERE id = ?1",
-                [id],
-            )
-            .map_err(database_error)?;
+    if transitions.is_empty() {
+        return Ok(());
     }
-    Ok(())
-}
-
-/// Stops a running transfer so a promoted job can start first.
-pub(crate) fn yield_transfer(connection: &Connection, id: &str) -> Result<(), String> {
-    connection
-        .execute(
-            "UPDATE downloads SET status = ?2, speed_bps = 0, eta_seconds = NULL WHERE id = ?1 AND status = ?3",
-            params![id, DownloadStatus::Queued, DownloadStatus::Downloading],
-        )
-        .map_err(database_error)?;
-    Ok(())
+    let managed = sql_list(&TRANSFER_PHASE);
+    database.with_connection(|connection| {
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        for transition in transitions {
+            let result = match transition {
+                PolicyTransition::Fail { id, error } => transaction.execute(
+                    &format!("UPDATE downloads SET status = ?2, error = ?3, pause_reason = NULL, speed_bps = 0, eta_seconds = NULL WHERE id = ?1 AND status IN ({managed})"),
+                    params![id, DownloadStatus::Failed, error],
+                ),
+                PolicyTransition::Hold { id, reason, interrupted } => transaction.execute(
+                    &format!("UPDATE downloads SET status = ?2, pause_reason = ?3, speed_bps = 0, eta_seconds = NULL, interrupted_by_game = interrupted_by_game OR ?4 WHERE id = ?1 AND status IN ({managed})"),
+                    params![id, DownloadStatus::Paused, reason, interrupted],
+                ),
+                PolicyTransition::ClearHold { id } => transaction.execute(
+                    "UPDATE downloads SET pause_reason = NULL WHERE id = ?1 AND status = ?2",
+                    params![id, DownloadStatus::Paused],
+                ),
+                PolicyTransition::Release { id, promote } => {
+                    transaction
+                        .execute(
+                            &format!("UPDATE downloads SET status = ?2, pause_reason = NULL, error = NULL WHERE id = ?1 AND status IN ({managed})"),
+                            params![id, DownloadStatus::Queued],
+                        )
+                        .map_err(database_error)?;
+                    if *promote {
+                        transaction.execute(
+                            "UPDATE downloads SET queue_position = (SELECT COALESCE(MIN(queue_position), 0) - 1 FROM downloads), interrupted_by_game = 0 WHERE id = ?1",
+                            [id],
+                        )
+                    } else {
+                        Ok(0)
+                    }
+                }
+                PolicyTransition::Yield { id } => transaction.execute(
+                    "UPDATE downloads SET status = ?2, speed_bps = 0, eta_seconds = NULL WHERE id = ?1 AND status = ?3",
+                    params![id, DownloadStatus::Queued, DownloadStatus::Downloading],
+                ),
+            };
+            result.map_err(database_error)?;
+        }
+        transaction.commit().map_err(database_error)
+    })
 }
 
 /// Holds every transfer of the game's updates while it launches and returns their ids.

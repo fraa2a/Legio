@@ -1,8 +1,8 @@
 use crate::{
-    database::{Database, DatabaseState, database_error},
+    database::{Database, DatabaseState},
     download_queue::{
         DownloadQueueState, DownloadStatus, PauseReason,
-        store::{self, PolicyRow},
+        store::{self, PolicyRow, PolicyTransition},
     },
     game_lifecycle::{GameLaunchManager, GameStatus},
 };
@@ -85,13 +85,120 @@ pub(crate) fn external_busy(root: &std::path::Path) -> Result<bool, String> {
     }
 }
 
+/// What the policy knows besides the jobs themselves.
+struct PolicyInputs<'a> {
+    /// Any game is running, including one an update targets.
+    playing: bool,
+    /// Update targets that are running or share files with a running game.
+    blocked: &'a HashSet<String>,
+    /// Update targets that cannot be checked, with the error to report.
+    unavailable: &'a HashMap<String, String>,
+    automatic_updates: bool,
+    download_while_playing: bool,
+}
+
+/// Decides how the game policy moves each job. Pure, so the rules can be tested
+/// without a database or running games.
+fn decide(jobs: &[PolicyRow], inputs: &PolicyInputs<'_>) -> Vec<PolicyTransition> {
+    let mut transitions = Vec::new();
+    let mut restored_priority = false;
+    for job in jobs {
+        let id = job.id.clone();
+        if let Some(error) = job
+            .target
+            .as_ref()
+            .and_then(|game| inputs.unavailable.get(game))
+        {
+            transitions.push(PolicyTransition::Fail {
+                id,
+                error: error.clone(),
+            });
+            continue;
+        }
+        let held_by_game = job
+            .target
+            .as_ref()
+            .is_some_and(|game| inputs.blocked.contains(game));
+        let reason = if held_by_game {
+            Some(PauseReason::GameRunning)
+        } else if job.automatic && !inputs.automatic_updates {
+            Some(PauseReason::AutomaticDisabled)
+        } else if inputs.playing && !inputs.download_while_playing && !job.manual {
+            Some(PauseReason::Playing)
+        } else {
+            None
+        };
+        let paused = job.status == DownloadStatus::Paused;
+        let previous = job.pause_reason;
+        // A game hold the user confirmed by pausing stays as a user pause once the game closes.
+        if paused && previous == Some(PauseReason::GameRunning) && !job.interrupted && !held_by_game
+        {
+            transitions.push(PolicyTransition::ClearHold { id });
+            continue;
+        }
+        match reason {
+            // A user pause wins over every reason except a running target.
+            Some(reason) if paused && previous.is_none() && reason != PauseReason::GameRunning => {}
+            Some(reason) if paused && previous == Some(reason) => {}
+            Some(reason) => transitions.push(PolicyTransition::Hold {
+                id,
+                reason,
+                interrupted: reason == PauseReason::GameRunning && (!paused || previous.is_some()),
+            }),
+            None if previous.is_some() => {
+                restored_priority |= job.interrupted;
+                transitions.push(PolicyTransition::Release {
+                    id,
+                    promote: job.interrupted,
+                });
+            }
+            None => {}
+        }
+    }
+    if restored_priority {
+        let stopped: Vec<String> = transitions
+            .iter()
+            .filter_map(|transition| match transition {
+                PolicyTransition::Fail { id, .. } | PolicyTransition::Hold { id, .. } => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for job in jobs {
+            if job.status == DownloadStatus::Downloading && !stopped.contains(&job.id) {
+                transitions.push(PolicyTransition::Yield { id: job.id.clone() });
+            }
+        }
+    }
+    transitions
+}
+
+/// Transfers the transitions stop, so the queue can interrupt them.
+fn interruptions(jobs: &[PolicyRow], transitions: &[PolicyTransition]) -> Vec<String> {
+    transitions
+        .iter()
+        .filter_map(|transition| match transition {
+            PolicyTransition::Fail { id, .. }
+            | PolicyTransition::Hold { id, .. }
+            | PolicyTransition::Yield { id } => Some(id),
+            PolicyTransition::ClearHold { .. } | PolicyTransition::Release { .. } => None,
+        })
+        .filter(|id| {
+            jobs.iter()
+                .any(|job| &job.id == *id && job.status == DownloadStatus::Downloading)
+        })
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn sync(
     database: &Database,
     manager: &GameLaunchManager,
     queue: &DownloadQueueState,
 ) -> Result<bool, String> {
     let _operation = manager.operation()?;
-    let mut playing = manager
+    let playing = manager
         .list()?
         .iter()
         .any(|state| state.status != GameStatus::Idle);
@@ -100,9 +207,6 @@ pub(crate) fn sync(
         return Ok(false);
     }
     let settings = database.settings()?;
-    let mut interruptions = Vec::new();
-    let mut changed = false;
-    let mut restored_priority = false;
     let mut blocked = HashSet::new();
     // A target that cannot be checked, such as a removed game or a deleted
     // folder, fails its own updates instead of stopping the whole queue.
@@ -125,82 +229,21 @@ pub(crate) fn sync(
             }
         }
     }
-    playing |= !blocked.is_empty();
-    database.with_connection(|connection| {
-        let transaction = connection.unchecked_transaction().map_err(database_error)?;
-        for PolicyRow {
-            id,
-            target,
-            status,
-            pause_reason: previous,
-            manual,
-            automatic,
-            interrupted,
-        } in &jobs
-        {
-            let downloading = *status == DownloadStatus::Downloading;
-            if let Some(error) = target.as_ref().and_then(|game| unavailable.get(game)) {
-                store::fail_held(&transaction, id, error)?;
-                if downloading {
-                    interruptions.push(id.clone());
-                }
-                changed = true;
-                continue;
-            }
-            let held_by_game = target.as_ref().is_some_and(|game| blocked.contains(game));
-            let reason = if held_by_game {
-                Some(PauseReason::GameRunning)
-            } else if *automatic && !settings.automatic_game_updates {
-                Some(PauseReason::AutomaticDisabled)
-            } else if playing && !settings.download_while_playing && !manual {
-                Some(PauseReason::Playing)
-            } else {
-                None
-            };
-            let paused = *status == DownloadStatus::Paused;
-            if paused
-                && *previous == Some(PauseReason::GameRunning)
-                && !interrupted
-                && !held_by_game
-            {
-                store::clear_hold(&transaction, id)?;
-                changed = true;
-                continue;
-            }
-            if let Some(reason) = reason {
-                if paused && previous.is_none() && reason != PauseReason::GameRunning {
-                    continue;
-                }
-                if paused && *previous == Some(reason) {
-                    continue;
-                }
-                changed = true;
-                let interrupted_now =
-                    reason == PauseReason::GameRunning && (!paused || previous.is_some());
-                store::hold(&transaction, id, reason, interrupted_now)?;
-                if downloading {
-                    interruptions.push(id.clone());
-                }
-            } else if previous.is_some() {
-                store::release(&transaction, id, *interrupted)?;
-                restored_priority |= *interrupted;
-                changed = true;
-            }
-        }
-        if restored_priority {
-            for job in &jobs {
-                if job.status == DownloadStatus::Downloading && !interruptions.contains(&job.id) {
-                    store::yield_transfer(&transaction, &job.id)?;
-                    interruptions.push(job.id.clone());
-                }
-            }
-        }
-        transaction.commit().map_err(database_error)
-    })?;
-    for id in interruptions {
+    let transitions = decide(
+        &jobs,
+        &PolicyInputs {
+            playing: playing || !blocked.is_empty(),
+            blocked: &blocked,
+            unavailable: &unavailable,
+            automatic_updates: settings.automatic_game_updates,
+            download_while_playing: settings.download_while_playing,
+        },
+    );
+    store::apply_policy(database, &transitions)?;
+    for id in interruptions(&jobs, &transitions) {
         queue.interrupt(&id)?;
     }
-    Ok(changed)
+    Ok(!transitions.is_empty())
 }
 
 pub(crate) fn protect_launch<R: Runtime>(app: &AppHandle<R>, game_id: &str) -> Result<(), String> {
@@ -327,7 +370,162 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::database_error;
     use rusqlite::params;
+
+    fn job(status: DownloadStatus, pause_reason: Option<PauseReason>) -> PolicyRow {
+        PolicyRow {
+            id: "job".to_owned(),
+            target: Some("game".to_owned()),
+            status,
+            pause_reason,
+            manual: false,
+            automatic: false,
+            interrupted: false,
+        }
+    }
+
+    #[test]
+    fn decision_table() {
+        use DownloadStatus::{Downloading, Paused, Queued};
+        use PauseReason::{AutomaticDisabled, GameRunning, Playing};
+        let id = || "job".to_owned();
+        let hold = |reason, interrupted| PolicyTransition::Hold {
+            id: id(),
+            reason,
+            interrupted,
+        };
+        let interrupted = |mut row: PolicyRow| {
+            row.interrupted = true;
+            row
+        };
+        let manual = |mut row: PolicyRow| {
+            row.manual = true;
+            row
+        };
+        let automatic = |mut row: PolicyRow| {
+            row.automatic = true;
+            row
+        };
+        // (job, target running, any game playing, expected transition)
+        let cases = [
+            (job(Queued, None), false, false, None),
+            (
+                job(Downloading, None),
+                true,
+                true,
+                Some(hold(GameRunning, true)),
+            ),
+            (
+                job(Paused, None),
+                true,
+                true,
+                Some(hold(GameRunning, false)),
+            ),
+            (
+                job(Paused, Some(Playing)),
+                true,
+                true,
+                Some(hold(GameRunning, true)),
+            ),
+            (job(Paused, Some(GameRunning)), true, true, None),
+            (job(Queued, None), false, true, Some(hold(Playing, false))),
+            (manual(job(Queued, None)), false, true, None),
+            (job(Paused, None), false, true, None),
+            (job(Paused, Some(Playing)), false, true, None),
+            (
+                automatic(job(Queued, None)),
+                false,
+                false,
+                Some(hold(AutomaticDisabled, false)),
+            ),
+            (
+                job(Paused, Some(Playing)),
+                false,
+                false,
+                Some(PolicyTransition::Release {
+                    id: id(),
+                    promote: false,
+                }),
+            ),
+            (
+                job(Paused, Some(GameRunning)),
+                false,
+                false,
+                Some(PolicyTransition::ClearHold { id: id() }),
+            ),
+            (
+                interrupted(job(Paused, Some(GameRunning))),
+                false,
+                false,
+                Some(PolicyTransition::Release {
+                    id: id(),
+                    promote: true,
+                }),
+            ),
+        ];
+        for (index, (row, target_running, playing, expected)) in cases.into_iter().enumerate() {
+            let blocked = if target_running {
+                HashSet::from(["game".to_owned()])
+            } else {
+                HashSet::new()
+            };
+            let inputs = PolicyInputs {
+                playing,
+                blocked: &blocked,
+                unavailable: &HashMap::new(),
+                // Automatic updates are off so only `automatic` rows are held for it.
+                automatic_updates: false,
+                download_while_playing: false,
+            };
+            assert_eq!(
+                decide(&[row], &inputs),
+                expected.into_iter().collect::<Vec<_>>(),
+                "case {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn released_priority_stops_other_transfers_and_failed_targets_interrupt() {
+        let mut held = job(DownloadStatus::Paused, Some(PauseReason::GameRunning));
+        held.interrupted = true;
+        let mut running = job(DownloadStatus::Downloading, None);
+        running.id = "running".to_owned();
+        running.target = None;
+        let mut broken = job(DownloadStatus::Downloading, None);
+        broken.id = "broken".to_owned();
+        broken.target = Some("missing".to_owned());
+        let jobs = [held, running, broken];
+        let unavailable = HashMap::from([("missing".to_owned(), "gone".to_owned())]);
+        let transitions = decide(
+            &jobs,
+            &PolicyInputs {
+                playing: false,
+                blocked: &HashSet::new(),
+                unavailable: &unavailable,
+                automatic_updates: true,
+                download_while_playing: true,
+            },
+        );
+        assert_eq!(
+            transitions,
+            [
+                PolicyTransition::Release {
+                    id: "job".to_owned(),
+                    promote: true
+                },
+                PolicyTransition::Fail {
+                    id: "broken".to_owned(),
+                    error: "gone".to_owned()
+                },
+                PolicyTransition::Yield {
+                    id: "running".to_owned()
+                },
+            ]
+        );
+        assert_eq!(interruptions(&jobs, &transitions), ["broken", "running"]);
+    }
 
     #[test]
     fn idle_policy_does_not_load_unused_settings() {
