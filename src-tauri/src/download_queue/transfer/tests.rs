@@ -12,12 +12,13 @@ use uuid::Uuid;
 
 use super::*;
 use crate::{
-    database::{DatabaseState, database_error},
+    database::{Database, DatabaseState, database_error},
     download_queue::{
-        DownloadJob, PartProgress, clean_cancelled, run_queue,
+        DownloadJob, DownloadQueueState, DownloadStatus, PartProgress, clean_cancelled, run_queue,
         staging::stage_one,
         store::{claim, finish, list, recover},
         test_support::*,
+        transfer_job,
     },
 };
 
@@ -154,9 +155,15 @@ fn ordered_mirrors_retry_three_times_then_discard_partial_bytes_before_fallback(
         .unwrap();
     let database = std::sync::Arc::new(database);
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),
         payload
@@ -206,11 +213,14 @@ fn offline_network_error_keeps_the_mirror_and_partial_file() {
         .unwrap();
     let database = std::sync::Arc::new(database);
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    let result =
-        tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, || {
-            std::future::ready(false)
-        }));
+    let claimed_job = claim(&database).unwrap().unwrap();
+    let result = tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        || std::future::ready(false),
+    ));
     server.join().unwrap();
     assert!(
         matches!(result, Err(TransferError::Network(_))),
@@ -367,8 +377,13 @@ fn published_size_tolerance_keeps_host_length_exact_and_source_size_immutable() 
         }).unwrap();
         let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
         let claimed = claim(&database).unwrap().unwrap();
-        let result =
-            tauri::async_runtime::block_on(transfer(&queue, database.clone(), &claimed, online));
+        let result = tauri::async_runtime::block_on(transfer_job(
+            &queue,
+            database.clone(),
+            &claimed,
+            &HttpLinks(&queue.client),
+            online,
+        ));
         assert_eq!(result.is_ok(), accepted, "size {actual}: {result:?}");
         if accepted {
             assert_eq!(
@@ -430,9 +445,15 @@ fn resumes_with_range_and_keeps_existing_bytes() {
         .unwrap();
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
     fs::write(queue.path(&job.id, "part").unwrap(), b"abcde").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),
         b"abcdefghij"
@@ -482,9 +503,15 @@ fn resumes_without_a_server_entity_tag() {
         .unwrap();
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
     fs::write(queue.path(&job.id, "part").unwrap(), b"abcde").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),
         b"abcdefghij"
@@ -537,9 +564,15 @@ fn restarts_when_the_entity_tag_changed() {
         .unwrap();
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
     fs::write(queue.path(&job.id, "part").unwrap(), b"abcde").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),
         b"0123456789"
@@ -592,9 +625,15 @@ fn restarts_when_server_ignores_range() {
         .unwrap();
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
     fs::write(queue.path(&job.id, "part").unwrap(), b"abcde").unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),
         b"0123456789"
@@ -746,8 +785,38 @@ type MultipartFixture = (
     DownloadQueueState,
     DownloadJob,
     PathBuf,
-    String,
+    FolderLinks,
 );
+
+/// Resolves one folder link to the parts a [`PartHost`] serves.
+struct FolderLinks {
+    uri: String,
+    /// (name, URL) of each part.
+    files: Vec<(String, String)>,
+}
+
+impl LinkResolver for FolderLinks {
+    async fn resolve(
+        &self,
+        uri: &str,
+        _plain_http: PlainHttp,
+    ) -> Result<ResolvedDownload, ResolveError> {
+        if uri != self.uri {
+            return Err(ResolveError::Link(format!("Unknown test link {uri}")));
+        }
+        Ok(ResolvedDownload {
+            files: self
+                .files
+                .iter()
+                .map(|(name, url)| ResolvedFile {
+                    url: url.clone(),
+                    name: Some(name.clone()),
+                    headers: HeaderMap::new(),
+                })
+                .collect(),
+        })
+    }
+}
 
 /// A queued job whose only link is a folder holding `parts` on `host`, listed in
 /// reverse so the order has to come from the names.
@@ -771,25 +840,31 @@ fn multipart_job(host: &PartHost, parts: &[(String, Vec<u8>)]) -> MultipartFixtu
         })
         .unwrap();
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
-    queue.folders.lock().unwrap().insert(
-        folder.clone(),
-        parts
+    let links = FolderLinks {
+        uri: folder,
+        files: parts
             .iter()
             .rev()
             .map(|(name, _)| (name.clone(), host.url(name)))
             .collect(),
-    );
-    (std::sync::Arc::new(database), queue, job, directory, folder)
+    };
+    (std::sync::Arc::new(database), queue, job, directory, links)
 }
 
 #[test]
 fn multipart_job_downloads_every_part_and_extracts_them_together() {
     let parts = rar5_parts();
     let host = PartHost::start(parts.clone(), Vec::new());
-    let (database, queue, job, directory, _) = multipart_job(&host, &parts);
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let (database, queue, job, directory, links) = multipart_job(&host, &parts);
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &links,
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         host.finish(),
         vec![
@@ -834,10 +909,16 @@ fn multipart_job_downloads_every_part_and_extracts_them_together() {
 fn a_failed_part_is_retried_without_downloading_finished_parts_again() {
     let parts = rar5_parts();
     let host = PartHost::start(parts.clone(), vec![("Game.part2.rar".into(), 1000)]);
-    let (database, queue, job, directory, _) = multipart_job(&host, &parts);
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let (database, queue, job, directory, links) = multipart_job(&host, &parts);
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &links,
+        online,
+    ))
+    .unwrap();
     let requests = host.finish();
     assert_eq!(
         requests
@@ -871,7 +952,8 @@ fn a_failed_part_is_retried_without_downloading_finished_parts_again() {
 fn restart_continues_from_the_first_incomplete_part() {
     let parts = rar5_parts();
     let host = PartHost::start(parts.clone(), Vec::new());
-    let (database, queue, job, directory, folder) = multipart_job(&host, &parts);
+    let (database, queue, job, directory, links) = multipart_job(&host, &parts);
+    let folder = links.uri.clone();
     let mut plan = MirrorPlan::new(vec![folder.clone()], None);
     plan.parts = Some(PartLayout {
         uri: folder,
@@ -911,9 +993,15 @@ fn restart_continues_from_the_first_incomplete_part() {
         })
     );
     recover(&database).unwrap();
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &links,
+        online,
+    ))
+    .unwrap();
     assert_eq!(
         host.finish(),
         vec!["get game.part2.rar from 500", "get game.part3.rar"]
@@ -931,11 +1019,16 @@ fn an_incomplete_set_fails_with_the_missing_part() {
     let mut parts = rar5_parts();
     parts.remove(1);
     let host = PartHost::start(parts.clone(), Vec::new());
-    let (database, queue, _, directory, _) = multipart_job(&host, &parts);
-    let transfer_job = claim(&database).unwrap().unwrap();
-    let error =
-        tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-            .unwrap_err();
+    let (database, queue, _, directory, links) = multipart_job(&host, &parts);
+    let claimed_job = claim(&database).unwrap().unwrap();
+    let error = tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &links,
+        online,
+    ))
+    .unwrap_err();
     assert!(
         error.to_string().contains("Game.part2.rar is missing"),
         "{error}"
@@ -1005,9 +1098,15 @@ fn a_plan_saved_by_the_previous_version_still_downloads() {
     let database = std::sync::Arc::new(database);
     let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
     assert_eq!(list(&database).unwrap()[0].parts, None);
-    let transfer_job = claim(&database).unwrap().unwrap();
-    tauri::async_runtime::block_on(transfer(&queue, database.clone(), &transfer_job, online))
-        .unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
     server.join().unwrap();
     assert_eq!(
         fs::read(queue.path(&job.id, "archive").unwrap()).unwrap(),

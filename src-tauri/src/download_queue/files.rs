@@ -12,27 +12,57 @@ use crate::{
     finalize_install,
 };
 
-impl DownloadQueueState {
-    pub(super) fn path(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
-        let id = Uuid::parse_str(id).map_err(|_| "Download ID is invalid".to_owned())?;
-        Ok(self.directory()?.join(format!("{id}.{extension}")))
+/// The download files of one job, named after its validated ID.
+#[derive(Debug, Clone)]
+pub(super) struct JobFiles {
+    directory: PathBuf,
+    id: Uuid,
+}
+
+impl JobFiles {
+    pub(super) fn path(&self, extension: &str) -> PathBuf {
+        self.directory.join(format!("{}.{extension}", self.id))
     }
 
     /// `<id>.<n>.archive` once part `n` (from 1) is complete, `<id>.<n>.part` before.
+    pub(super) fn part_path(&self, index: usize, finished: bool) -> PathBuf {
+        let kind = if finished { "archive" } else { "part" };
+        self.path(&format!("{}.{kind}", index + 1))
+    }
+
+    /// Removes the part files while no transfer holds them open.
+    pub(super) fn remove_parts(&self, which: PartFiles) -> Result<(), String> {
+        remove_part_files(&self.directory, &self.id.to_string(), which, false)
+    }
+}
+
+impl DownloadQueueState {
+    pub(super) fn job_files(&self, id: &str) -> Result<JobFiles, String> {
+        let id = Uuid::parse_str(id).map_err(|_| "Download ID is invalid".to_owned())?;
+        Ok(JobFiles {
+            directory: self.directory()?,
+            id,
+        })
+    }
+
+    pub(super) fn path(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
+        Ok(self.job_files(id)?.path(extension))
+    }
+
     pub(super) fn part_path(
         &self,
         id: &str,
         index: usize,
         finished: bool,
     ) -> Result<PathBuf, String> {
-        let kind = if finished { "archive" } else { "part" };
-        self.path(id, &format!("{}.{kind}", index + 1))
+        Ok(self.job_files(id)?.part_path(index, finished))
     }
 
     pub(super) fn part_paths(&self, id: &str, layout: &PartLayout) -> Result<Vec<PathBuf>, String> {
-        (0..layout.parts.len())
-            .map(|index| self.part_path(id, index, true))
-            .collect()
+        let files = self.job_files(id)?;
+        Ok((0..layout.parts.len())
+            .map(|index| files.part_path(index, true))
+            .collect())
     }
 }
 

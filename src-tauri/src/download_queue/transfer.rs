@@ -1,6 +1,7 @@
 use std::{
+    future::Future,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -8,15 +9,11 @@ use reqwest::{
     Response, StatusCode,
     header::{CONTENT_RANGE, ETAG, HeaderMap, IF_RANGE, RANGE},
 };
+use tokio::sync::{Notify, watch};
 
-use super::{
-    DownloadQueueState, DownloadStatus,
-    files::{PartFiles, remove_part_files},
-    status, store,
-};
+use super::files::{JobFiles, PartFiles};
 use crate::{
     archive_parts::PartScheme,
-    database::Database,
     download_resolver::{PlainHttp, ResolveError, ResolvedDownload, ResolvedFile},
     download_selection::{Layout, MirrorPlan, PartLayout},
 };
@@ -30,42 +27,71 @@ pub(super) struct Transfer {
     pub(super) plain_http: PlainHttp,
 }
 
-impl DownloadQueueState {
+/// Turns a download link into the files to fetch.
+pub(super) trait LinkResolver {
+    async fn resolve(
+        &self,
+        uri: &str,
+        plain_http: PlainHttp,
+    ) -> Result<ResolvedDownload, ResolveError>;
+}
+
+/// Resolves links over the network.
+pub(super) struct HttpLinks<'a>(pub(super) &'a reqwest::Client);
+
+impl LinkResolver for HttpLinks<'_> {
     async fn resolve(
         &self,
         uri: &str,
         plain_http: PlainHttp,
     ) -> Result<ResolvedDownload, ResolveError> {
-        #[cfg(test)]
-        if let Some(files) = self
-            .folders
-            .lock()
-            .ok()
-            .and_then(|folders| folders.get(uri).cloned())
-        {
-            return Ok(ResolvedDownload {
-                files: files
-                    .into_iter()
-                    .map(|(name, url)| ResolvedFile {
-                        url,
-                        name: Some(name),
-                        headers: HeaderMap::new(),
-                    })
-                    .collect(),
-            });
-        }
-        crate::download_resolver::resolve(&self.client, uri, plain_http).await
+        crate::download_resolver::resolve(self.0, uri, plain_http).await
     }
 }
 
-async fn remove_parts_async(
-    queue: &DownloadQueueState,
-    id: &str,
-    which: PartFiles,
-) -> Result<(), TransferError> {
-    let directory = queue.directory()?;
-    let id = id.to_owned();
-    tauri::async_runtime::spawn_blocking(move || remove_part_files(&directory, &id, which, false))
+/// Bytes of the whole job written so far, with the validator a restart resumes with.
+pub(super) struct Progress<'a> {
+    pub(super) bytes: u64,
+    pub(super) speed: u64,
+    pub(super) remaining_seconds: Option<u64>,
+    pub(super) etag: Option<&'a str>,
+}
+
+/// Keeps what a transfer learns. Each record fails with [`TransferError::Stopped`]
+/// once the job no longer belongs to the transfer.
+pub(super) trait TransferRecorder {
+    /// Records the mirror plan and the link in use; `reset` clears the progress.
+    async fn save_links(
+        &self,
+        job: &Transfer,
+        plan: &MirrorPlan,
+        reset: bool,
+    ) -> Result<(), TransferError>;
+    /// Records the exact archive size the host reported.
+    async fn save_size(&self, size: u64) -> Result<(), TransferError>;
+    async fn save_progress(&self, progress: Progress<'_>) -> Result<(), TransferError>;
+}
+
+/// The bandwidth cap in bytes per second (0 for none) and the signal for its changes.
+pub(super) struct Bandwidth<'a> {
+    pub(super) limit: &'a AtomicU64,
+    pub(super) changed: &'a Notify,
+}
+
+/// Everything one transfer uses besides the job, its links and the stop signal.
+pub(super) struct TransferContext<'a, L, R> {
+    pub(super) client: &'a reqwest::Client,
+    pub(super) links: &'a L,
+    pub(super) recorder: &'a R,
+    pub(super) files: JobFiles,
+    pub(super) bandwidth: Bandwidth<'a>,
+    /// Size the source published, which every size the host reports must match.
+    pub(super) published_size: Option<u64>,
+}
+
+async fn remove_parts(files: &JobFiles, which: PartFiles) -> Result<(), TransferError> {
+    let files = files.clone();
+    tauri::async_runtime::spawn_blocking(move || files.remove_parts(which))
         .await
         .map_err(|error| TransferError::Local(error.to_string()))?
         .map_err(TransferError::Local)
@@ -140,23 +166,6 @@ impl BandwidthWindow {
     }
 }
 
-async fn persist_progress(
-    database: std::sync::Arc<Database>,
-    id: &str,
-    bytes: u64,
-    speed: u64,
-    eta: Option<u64>,
-    etag: Option<&str>,
-) -> Result<(), String> {
-    let id = id.to_owned();
-    let etag = etag.map(str::to_owned);
-    tauri::async_runtime::spawn_blocking(move || {
-        store::update_progress(&database, &id, bytes, speed, eta, etag.as_deref())
-    })
-    .await
-    .map_err(|error| format!("Progress task failed: {error}"))?
-}
-
 /// Decides whether a failed transfer waits, tries another link or fails.
 #[derive(Debug)]
 pub(super) enum TransferError {
@@ -226,37 +235,18 @@ pub(super) async fn is_online(network: Option<&crate::network::NetworkState>) ->
     }
 }
 
-pub(super) async fn transfer<F: std::future::Future<Output = bool>>(
-    queue: &DownloadQueueState,
-    database: std::sync::Arc<Database>,
+/// Downloads the job through its mirror plan, or through its only link when it has
+/// none. `online` tells whether a network failure should fail over to the next link.
+pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output = bool>>(
+    context: &TransferContext<'_, L, R>,
     job: &Transfer,
+    plan: Option<MirrorPlan>,
+    stopped: &mut watch::Receiver<bool>,
     online: impl Fn() -> F,
 ) -> Result<(), TransferError> {
-    let (stop, mut stopped) = tokio::sync::watch::channel(false);
-    *queue
-        .active
-        .lock()
-        .map_err(|_| "Download control lock was poisoned".to_owned())? =
-        Some((job.id.clone(), stop));
-    let checker = database.clone();
-    let check_id = job.id.clone();
-    if tauri::async_runtime::spawn_blocking(move || status(&checker, &check_id))
-        .await
-        .map_err(|error| error.to_string())??
-        != DownloadStatus::Downloading
-    {
-        return Err(TransferError::Stopped);
-    }
-    let reader = database.clone();
-    let id = job.id.clone();
-    let stored: Option<String> =
-        tauri::async_runtime::spawn_blocking(move || store::mirror_plan(&reader, &id))
-            .await
-            .map_err(|error| error.to_string())??;
-    let Some(stored) = stored else {
-        return transfer_once(queue, database, job, &mut stopped, None).await;
+    let Some(mut plan) = plan else {
+        return transfer_once(context, job, stopped, None).await;
     };
-    let mut plan = MirrorPlan::load(&stored)?;
     let mut current = job.clone();
     let mut failure = "No supported download links are available".to_owned();
     while let Some(uri) = plan.current().map(str::to_owned) {
@@ -268,12 +258,12 @@ pub(super) async fn transfer<F: std::future::Future<Output = bool>>(
             let inspected = tokio::select! {
                 biased;
                 _ = stopped.changed() => return Err(TransferError::Stopped),
-                result = crate::download_selection::inspect(&queue.client, &uri, current.plain_http) => result,
+                result = crate::download_selection::inspect(context.client, &uri, current.plain_http) => result,
             };
             match inspected {
                 Ok(size) if crate::download_selection::size_matches(plan.expected_size, size) => {
                     for extension in ["part", "archive"] {
-                        match tokio::fs::remove_file(queue.path(&job.id, extension)?).await {
+                        match tokio::fs::remove_file(context.files.path(extension)).await {
                             Ok(()) => {}
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(error) => {
@@ -284,32 +274,18 @@ pub(super) async fn transfer<F: std::future::Future<Output = bool>>(
                         }
                     }
                     // Finished parts stay until the new link shows whether it serves the same files.
-                    remove_parts_async(queue, &job.id, PartFiles::Unfinished).await?;
+                    remove_parts(&context.files, PartFiles::Unfinished).await?;
                     current.url = uri;
                     current.size = size;
                     current.etag = None;
-                    save_mirror_state(database.clone(), &current, &plan, true).await?;
-                    transfer_once(
-                        queue,
-                        database.clone(),
-                        &current,
-                        &mut stopped,
-                        Some(&mut plan),
-                    )
-                    .await
+                    context.recorder.save_links(&current, &plan, true).await?;
+                    transfer_once(context, &current, stopped, Some(&mut plan)).await
                 }
                 Ok(_) => Err("Download does not match the size published by the source".into()),
                 Err(error) => Err(error.into()),
             }
         } else {
-            transfer_once(
-                queue,
-                database.clone(),
-                &current,
-                &mut stopped,
-                Some(&mut plan),
-            )
-            .await
+            transfer_once(context, &current, stopped, Some(&mut plan)).await
         };
         match result {
             Ok(()) => return Ok(()),
@@ -331,7 +307,7 @@ pub(super) async fn transfer<F: std::future::Future<Output = bool>>(
             }
         }
         plan.fail();
-        save_mirror_state(database.clone(), &current, &plan, false).await?;
+        context.recorder.save_links(&current, &plan, false).await?;
         if plan.current().is_some() {
             tokio::select! {
                 biased;
@@ -343,25 +319,6 @@ pub(super) async fn transfer<F: std::future::Future<Output = bool>>(
     Err(TransferError::Link(format!(
         "All download links failed after three retries per link: {failure}"
     )))
-}
-
-async fn save_mirror_state(
-    database: std::sync::Arc<Database>,
-    job: &Transfer,
-    plan: &MirrorPlan,
-    reset: bool,
-) -> Result<(), TransferError> {
-    let job = job.clone();
-    let plan = plan.save()?;
-    let changed = tauri::async_runtime::spawn_blocking(move || {
-        store::save_mirror_state(&database, &job, &plan, reset)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    if !changed {
-        return Err(TransferError::Stopped);
-    }
-    Ok(())
 }
 
 async fn is_complete(path: &Path, size: u64) -> bool {
@@ -380,11 +337,10 @@ struct FileTarget {
     before: u64,
 }
 
-async fn transfer_once(
-    queue: &DownloadQueueState,
-    database: std::sync::Arc<Database>,
+async fn transfer_once<L: LinkResolver, R: TransferRecorder>(
+    context: &TransferContext<'_, L, R>,
     job: &Transfer,
-    stopped: &mut tokio::sync::watch::Receiver<bool>,
+    stopped: &mut watch::Receiver<bool>,
     mut plan: Option<&mut MirrorPlan>,
 ) -> Result<(), TransferError> {
     let mut current = job.clone();
@@ -396,71 +352,57 @@ async fn transfer_once(
     if let Some(layout) = known {
         let mut complete = true;
         for (index, part) in layout.parts.iter().enumerate() {
-            complete &= is_complete(&queue.part_path(&job.id, index, true)?, part.size).await;
+            complete &= is_complete(&context.files.part_path(index, true), part.size).await;
         }
         if complete {
             return Ok(());
         }
-    } else if is_complete(&queue.path(&job.id, "archive")?, job.size).await {
+    } else if is_complete(&context.files.path("archive"), job.size).await {
         return Ok(());
     }
     let resolved = tokio::select! {
         biased;
         _ = stopped.changed() => return Err(TransferError::Stopped),
-        result = queue.resolve(&job.url, job.plain_http) => result?,
+        result = context.links.resolve(&job.url, job.plain_http) => result?,
     };
     match crate::download_selection::layout(resolved.files)? {
         Layout::Single(file) => {
             if let Some(plan) = plan.as_deref_mut()
                 && plan.parts.take().is_some()
             {
-                remove_parts_async(queue, &job.id, PartFiles::All).await?;
-                save_mirror_state(database.clone(), job, plan, false).await?;
+                remove_parts(&context.files, PartFiles::All).await?;
+                context.recorder.save_links(job, plan, false).await?;
             }
             let target = FileTarget {
-                partial: queue.path(&job.id, "part")?,
-                finished: queue.path(&job.id, "archive")?,
+                partial: context.files.path("part"),
+                finished: context.files.path("archive"),
                 part_size: None,
                 before: 0,
             };
-            download_file(queue, database, job, &file, &target, stopped).await
+            download_file(context, job, &file, &target, stopped).await
         }
         Layout::Parts(scheme, files) => {
             let plan = plan.ok_or("Multipart downloads need saved download links")?;
-            download_parts(queue, database, job, stopped, plan, scheme, files).await
+            download_parts(context, job, stopped, plan, scheme, files).await
         }
     }
 }
 
 /// Size the host reports for the whole archive, checked against the source like the
 /// first link check. A size within the tolerance replaces the stored one.
-async fn accept_archive_size(
-    database: std::sync::Arc<Database>,
+async fn accept_archive_size<L, R: TransferRecorder>(
+    context: &TransferContext<'_, L, R>,
     job: &mut Transfer,
     actual: u64,
 ) -> Result<(), TransferError> {
-    let reader = database.clone();
-    let id = job.id.clone();
-    let published: Option<i64> =
-        tauri::async_runtime::spawn_blocking(move || store::published_size(&reader, &id))
-            .await
-            .map_err(|error| error.to_string())??;
-    let published = published
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|_| "Invalid published download size")?;
+    let published = context.published_size;
     if !crate::download_selection::size_matches(published, actual)
         || (published.is_none() && actual != job.size)
     {
         return Err("Download does not match the size published by the source".into());
     }
     if actual != job.size {
-        let writer = database.clone();
-        let id = job.id.clone();
-        let size = i64::try_from(actual).map_err(|_| "Download exceeds local storage limits")?;
-        tauri::async_runtime::spawn_blocking(move || store::set_size(&writer, &id, size))
-            .await
-            .map_err(|error| error.to_string())??;
+        context.recorder.save_size(actual).await?;
         job.size = actual;
     }
     Ok(())
@@ -468,11 +410,10 @@ async fn accept_archive_size(
 
 /// Downloads every part of one set in order. Finished parts are skipped, so a retry
 /// or a restart continues with the first incomplete part.
-async fn download_parts(
-    queue: &DownloadQueueState,
-    database: std::sync::Arc<Database>,
+async fn download_parts<L, R: TransferRecorder>(
+    context: &TransferContext<'_, L, R>,
     job: &mut Transfer,
-    stopped: &mut tokio::sync::watch::Receiver<bool>,
+    stopped: &mut watch::Receiver<bool>,
     plan: &mut MirrorPlan,
     scheme: PartScheme,
     files: Vec<ResolvedFile>,
@@ -492,36 +433,36 @@ async fn download_parts(
             let parts = tokio::select! {
                 biased;
                 _ = stopped.changed() => return Err(TransferError::Stopped),
-                result = crate::download_selection::probe_parts(&queue.client, scheme, &files, job.plain_http) => result?,
+                result = crate::download_selection::probe_parts(context.client, scheme, &files, job.plain_http) => result?,
             };
             let layout = PartLayout {
                 uri: job.url.clone(),
                 scheme,
                 parts,
             };
-            accept_archive_size(database.clone(), job, layout.total()).await?;
+            accept_archive_size(context, job, layout.total()).await?;
             if !plan
                 .parts
                 .as_ref()
                 .is_some_and(|previous| previous.same_files(&layout))
             {
-                remove_parts_async(queue, &job.id, PartFiles::All).await?;
+                remove_parts(&context.files, PartFiles::All).await?;
             }
             plan.parts = Some(layout.clone());
-            save_mirror_state(database.clone(), job, plan, false).await?;
+            context.recorder.save_links(job, plan, false).await?;
             layout
         }
     };
     let mut before = 0u64;
     for (index, (file, part)) in files.iter().zip(&layout.parts).enumerate() {
         let target = FileTarget {
-            partial: queue.part_path(&job.id, index, false)?,
-            finished: queue.part_path(&job.id, index, true)?,
+            partial: context.files.part_path(index, false),
+            finished: context.files.part_path(index, true),
             part_size: Some(part.size),
             before,
         };
         if !is_complete(&target.finished, part.size).await {
-            download_file(queue, database.clone(), job, file, &target, stopped).await?;
+            download_file(context, job, file, &target, stopped).await?;
             // The saved validator belongs to the finished part.
             job.etag = None;
             // Each part gets its own three retries before the link is given up.
@@ -534,13 +475,12 @@ async fn download_parts(
 
 /// Streams one file to `target.partial`, resuming it when the host allows, and moves
 /// it to `target.finished` once complete.
-async fn download_file(
-    queue: &DownloadQueueState,
-    database: std::sync::Arc<Database>,
+async fn download_file<L, R: TransferRecorder>(
+    context: &TransferContext<'_, L, R>,
     job: &mut Transfer,
     resolved: &ResolvedFile,
     target: &FileTarget,
-    stopped: &mut tokio::sync::watch::Receiver<bool>,
+    stopped: &mut watch::Receiver<bool>,
 ) -> Result<(), TransferError> {
     use tokio::io::AsyncWriteExt;
     let partial = &target.partial;
@@ -580,14 +520,14 @@ async fn download_file(
     let mut response = tokio::select! {
         biased;
         _ = stopped.changed() => return Err(TransferError::Stopped),
-        result = crate::download_resolver::get(&queue.client, &resolved.url, headers, job.plain_http) => result?,
+        result = crate::download_resolver::get(context.client, &resolved.url, headers, job.plain_http) => result?,
     };
     if offset > 0 && !resume_matches(&response, size, job.etag.as_deref(), offset) {
         offset = 0;
         response = tokio::select! {
             biased;
             _ = stopped.changed() => return Err(TransferError::Stopped),
-            result = crate::download_resolver::get(&queue.client, &resolved.url, resolved.headers.clone(), job.plain_http) => result?,
+            result = crate::download_resolver::get(context.client, &resolved.url, resolved.headers.clone(), job.plain_http) => result?,
         };
     }
     if response.status()
@@ -618,7 +558,7 @@ async fn download_file(
             }
             Some(_) => {}
             None => {
-                accept_archive_size(database.clone(), job, actual).await?;
+                accept_archive_size(context, job, actual).await?;
                 size = job.size;
             }
         }
@@ -636,19 +576,19 @@ async fn download_file(
         .map_err(|error| {
             TransferError::Local(format!("Could not open partial download: {error}"))
         })?;
-    persist_progress(
-        database.clone(),
-        &job.id,
-        before + offset,
-        0,
-        None,
-        etag.as_deref(),
-    )
-    .await?;
+    context
+        .recorder
+        .save_progress(Progress {
+            bytes: before + offset,
+            speed: 0,
+            remaining_seconds: None,
+            etag: etag.as_deref(),
+        })
+        .await?;
     let started = Instant::now();
     let initial = offset;
     let mut persisted = Instant::now();
-    let mut limiter = BandwidthWindow::new(offset, queue.bandwidth_limit.load(Ordering::Relaxed));
+    let mut limiter = BandwidthWindow::new(offset, context.bandwidth.limit.load(Ordering::Relaxed));
     while let Some(chunk) = interruptible_response(stopped, response.chunk()).await? {
         if *stopped.borrow() {
             return Err(TransferError::Stopped);
@@ -665,25 +605,25 @@ async fn download_file(
         offset = next;
         loop {
             if *stopped.borrow() {
-                persist_progress(
-                    database.clone(),
-                    &job.id,
-                    before.saturating_add(offset),
-                    0,
-                    None,
-                    etag.as_deref(),
-                )
-                .await?;
+                context
+                    .recorder
+                    .save_progress(Progress {
+                        bytes: before.saturating_add(offset),
+                        speed: 0,
+                        remaining_seconds: None,
+                        etag: etag.as_deref(),
+                    })
+                    .await?;
                 return Err(TransferError::Stopped);
             }
-            let delay = limiter.delay(offset, queue.bandwidth_limit.load(Ordering::Relaxed));
+            let delay = limiter.delay(offset, context.bandwidth.limit.load(Ordering::Relaxed));
             if delay.is_zero() {
                 break;
             }
             tokio::select! {
                 biased;
                 _ = stopped.changed() => {},
-                _ = queue.limit_changed.notified() => {},
+                _ = context.bandwidth.changed.notified() => {},
                 _ = tokio::time::sleep(delay) => {},
             }
         }
@@ -703,15 +643,15 @@ async fn download_file(
             None
         };
         if persisted.elapsed() >= Duration::from_millis(500) {
-            persist_progress(
-                database.clone(),
-                &job.id,
-                before.saturating_add(offset),
-                speed,
-                eta,
-                etag.as_deref(),
-            )
-            .await?;
+            context
+                .recorder
+                .save_progress(Progress {
+                    bytes: before.saturating_add(offset),
+                    speed,
+                    remaining_seconds: eta,
+                    etag: etag.as_deref(),
+                })
+                .await?;
             persisted = Instant::now();
         }
     }
@@ -720,15 +660,15 @@ async fn download_file(
             "Download ended at {offset} of {size} bytes"
         )));
     }
-    persist_progress(
-        database.clone(),
-        &job.id,
-        before.saturating_add(offset),
-        0,
-        None,
-        etag.as_deref(),
-    )
-    .await?;
+    context
+        .recorder
+        .save_progress(Progress {
+            bytes: before.saturating_add(offset),
+            speed: 0,
+            remaining_seconds: None,
+            etag: etag.as_deref(),
+        })
+        .await?;
     file.sync_all()
         .await
         .map_err(|error| TransferError::Local(format!("Could not sync download: {error}")))?;
@@ -745,7 +685,7 @@ async fn download_file(
 }
 
 async fn interruptible_response<T>(
-    stopped: &mut tokio::sync::watch::Receiver<bool>,
+    stopped: &mut watch::Receiver<bool>,
     response: impl std::future::Future<Output = Result<T, reqwest::Error>>,
 ) -> Result<T, TransferError> {
     if *stopped.borrow() {
