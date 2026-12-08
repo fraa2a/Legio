@@ -4,6 +4,7 @@
   import { t, language } from "../../i18n";
   import { reducedMotion } from "../../utils/motion";
   import Icon from "../../components/ui/Icon.svelte";
+  import { focusRovingItem, isRovingKey } from "../../components/ui/roving-focus";
   import type { ProfileMenuOption } from "./launch-profiles";
 
   let {
@@ -80,19 +81,13 @@
       close(true);
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (!isRovingKey(event.key)) return;
     event.preventDefault();
     if (!open) {
       void expand();
       return;
     }
-    const items = [...(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
-    if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-      : event.key === "ArrowDown" ? (current + 1) % items.length
-      : (current - 1 + items.length) % items.length;
-    items[next]?.focus();
+    focusRovingItem([...(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])], event.key);
   }
 </script>
 

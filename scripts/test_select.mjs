@@ -18,7 +18,7 @@ HTMLElement.prototype.animate = function (keyframes, options) {
 };
 const { mount, unmount, flushSync } = await import("svelte");
 const component = async (reduced) => {
-  const { load } = createModuleLoader({ "src/lib/utils/motion": dataModule(`export const reducedMotion = ${reduced};`) });
+  const { load } = createModuleLoader({ "src/lib/utils/motion": dataModule(`export const reducedMotion = ${reduced}; export const popoverDuration = ${reduced ? 0 : 200}; export const popoverEasing = 'linear';`) });
   return (await import(await load("src/lib/components/ui/SelectField.svelte"))).default;
 };
 const ReducedSelect = await component(true);

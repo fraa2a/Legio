@@ -13,7 +13,7 @@ HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); },
 const { mount, unmount, flushSync } = await import("svelte");
 const english = JSON.parse(await readFile(new URL("../src/lib/i18n/en.json", import.meta.url), "utf8"));
 const { load } = createModuleLoader({
-  "src/lib/utils/motion": dataModule("export const reducedMotion = true;"),
+  "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const popoverEasing = 'linear';"),
   "src/lib/features/library/SteamArtwork.svelte": dataModule("export default function () {}"),
   "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const language = writable("en"); const english = ${JSON.stringify(english)}; export const t = (value, _language, values = []) => (english[value] ?? value).replace(/\\{(\\d+)\\}/g, (_, index) => String(values[Number(index)] ?? ""));`),
 });

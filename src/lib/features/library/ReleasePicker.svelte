@@ -23,6 +23,7 @@
   import { reducedMotion } from "../../utils/motion";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
+  import { focusRovingItem, isRovingKey } from "../../components/ui/roving-focus";
   import { availabilityMeta } from "../store/source-status";
   import SteamArtwork from "./SteamArtwork.svelte";
 
@@ -116,7 +117,7 @@
       close();
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (!isRovingKey(event.key)) return;
     if (!open) {
       event.preventDefault();
       void expand();
@@ -125,12 +126,7 @@
     const group = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-group]") : null;
     if (group === null) return;
     event.preventDefault();
-    const items = [...group.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-      : event.key === "ArrowDown" ? (current + 1) % items.length
-      : (current - 1 + items.length) % items.length;
-    items[next]?.focus();
+    focusRovingItem([...group.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")], event.key);
   }
 </script>
 
