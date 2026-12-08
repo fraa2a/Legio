@@ -63,12 +63,6 @@ fn resolver_failures_map_to_retry_decisions() {
         assert!(matches!(TransferError::from(error), TransferError::Link(_)));
     }
 }
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    sync::mpsc,
-    thread,
-};
 
 #[test]
 fn ordered_mirrors_retry_three_times_then_discard_partial_bytes_before_fallback() {
@@ -734,15 +728,15 @@ fn rar5_parts() -> Vec<(String, Vec<u8>)> {
     vec![
         (
             "Game.part1.rar".into(),
-            include_bytes!("../../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
+            include_bytes!("../../../test-fixtures/archive/rar5-vols.part1.rar").to_vec(),
         ),
         (
             "Game.part2.rar".into(),
-            include_bytes!("../../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
+            include_bytes!("../../../test-fixtures/archive/rar5-vols.part2.rar").to_vec(),
         ),
         (
             "Game.part3.rar".into(),
-            include_bytes!("../../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
+            include_bytes!("../../../test-fixtures/archive/rar5-vols.part3.rar").to_vec(),
         ),
     ]
 }

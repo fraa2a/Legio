@@ -1,8 +1,8 @@
 //! Fixtures shared by the download queue tests.
 
-use std::{io::Write, thread, time::Instant};
+use std::{thread, time::Instant};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{store::list, *};
