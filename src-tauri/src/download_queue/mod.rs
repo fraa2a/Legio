@@ -1743,11 +1743,22 @@ async fn interruptible_response<T>(
     }
 }
 
+/// The jobs in queue order and whether any of them can still progress, which
+/// decides whether shutdown after the queue can be armed.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadQueueSnapshot {
+    jobs: Vec<DownloadJob>,
+    has_unfinished_work: bool,
+}
+
 #[tauri::command]
-pub async fn list_downloads(app: AppHandle) -> Result<Vec<DownloadJob>, String> {
+pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let queue = app.state::<DownloadQueueState>();
-        let mut jobs = list(app.state::<DatabaseState>().database()?)?;
+        let database = app.state::<DatabaseState>();
+        let database = database.database()?;
+        let mut jobs = list(database)?;
         for job in &mut jobs {
             job.actions = DownloadActions::new(
                 job.status,
@@ -1755,7 +1766,10 @@ pub async fn list_downloads(app: AppHandle) -> Result<Vec<DownloadJob>, String> 
                 queue.is_processing(&job.id)?,
             );
         }
-        Ok(jobs)
+        Ok(DownloadQueueSnapshot {
+            has_unfinished_work: has_unfinished_work(&queue, database)?,
+            jobs,
+        })
     })
     .await
     .map_err(|error| format!("Download list task failed: {error}"))?

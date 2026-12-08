@@ -30,7 +30,7 @@ const mocks = {
  'src/lib/stores/bootstrap': d('export const configureSteamScanInterval=()=>{};'),
  'src/lib/services/app-updater': d(storeImport + 'export const updateState=writable({});export const checkForAppUpdate=()=>{};export const installAppUpdate=()=>{};'),
  'src/lib/services/downloads': d(`
- export const listDownloads=async()=>[];export const getDownloadBandwidthLimit=async()=>globalThis.frontendRepro.bandwidth;
+ export const listDownloads=async()=>({jobs:[],hasUnfinishedWork:false});export const getDownloadBandwidthLimit=async()=>globalThis.frontendRepro.bandwidth;
  export const getInstalledFolderInfo=async()=>({directory:(globalThis.frontendRepro.current.downloadPath??'/old')+'/installed',freeBytes:300,totalBytes:500});export const openInstalledFolder=async()=>{};
  export const setDownloadBandwidthLimit=async value=>{globalThis.frontendRepro.bandwidth=value;globalThis.frontendRepro.bandwidthCalls.push(value);};
  export const isActiveDownloadStatus=()=>false;export const isFinishedDownloadStatus=()=>false;
