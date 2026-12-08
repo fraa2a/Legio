@@ -1175,3 +1175,146 @@ pub(crate) fn set_source(
         .map_err(database_error)?;
     Ok(())
 }
+
+/// A download row for tests in any module: defaults plus the fields a test needs.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct TestDownload {
+    id: String,
+    status: DownloadStatus,
+    app_id: u32,
+    name: String,
+    version: String,
+    sha256: String,
+    size: i64,
+    downloaded: i64,
+    target_game_id: Option<String>,
+    queue_position: i64,
+    automatic_update: bool,
+    staged_path: Option<String>,
+    final_path: Option<String>,
+    install_token: Option<String>,
+    library_id: Option<String>,
+}
+
+#[cfg(test)]
+impl TestDownload {
+    pub(crate) fn new(id: &str, status: DownloadStatus) -> Self {
+        Self {
+            id: id.to_owned(),
+            status,
+            app_id: 42,
+            name: "Game".to_owned(),
+            version: "1".to_owned(),
+            sha256: String::new(),
+            size: 1,
+            downloaded: 0,
+            target_game_id: None,
+            queue_position: 0,
+            automatic_update: false,
+            staged_path: None,
+            final_path: None,
+            install_token: None,
+            library_id: None,
+        }
+    }
+
+    pub(crate) fn app(mut self, app_id: u32) -> Self {
+        self.app_id = app_id;
+        self
+    }
+
+    pub(crate) fn name(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.name);
+        self
+    }
+
+    pub(crate) fn version(mut self, version: &str) -> Self {
+        version.clone_into(&mut self.version);
+        self
+    }
+
+    pub(crate) fn sha256(mut self, sha256: &str) -> Self {
+        sha256.clone_into(&mut self.sha256);
+        self
+    }
+
+    pub(crate) fn size(mut self, size: i64) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub(crate) fn downloaded(mut self, bytes: i64) -> Self {
+        self.downloaded = bytes;
+        self
+    }
+
+    /// Makes the row an update of an installed game.
+    pub(crate) fn update_of(mut self, game_id: &str) -> Self {
+        self.target_game_id = Some(game_id.to_owned());
+        self
+    }
+
+    pub(crate) fn automatic(mut self) -> Self {
+        self.automatic_update = true;
+        self
+    }
+
+    pub(crate) fn position(mut self, position: i64) -> Self {
+        self.queue_position = position;
+        self
+    }
+
+    pub(crate) fn staged_at(mut self, path: &std::path::Path) -> Self {
+        self.staged_path = Some(path.to_string_lossy().into_owned());
+        self
+    }
+
+    pub(crate) fn installed_at(mut self, path: &std::path::Path) -> Self {
+        self.final_path = Some(path.to_string_lossy().into_owned());
+        self
+    }
+
+    pub(crate) fn install_token(mut self, token: &str) -> Self {
+        self.install_token = Some(token.to_owned());
+        self
+    }
+
+    pub(crate) fn library(mut self, library_id: &str) -> Self {
+        self.library_id = Some(library_id.to_owned());
+        self
+    }
+
+    pub(crate) fn insert(&self, database: &Database) -> Result<(), String> {
+        database.with_connection(|connection| {
+            connection
+                .execute(
+                    "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256,
+                     size_bytes, downloaded_bytes, status, created_at, updated_at, target_game_id,
+                     queue_position, automatic_update, staged_path, final_path, install_token,
+                     library_id)
+                     VALUES (?1, ?2, ?3, ?4, 'https://example.test/game.zip', ?5, ?6, ?7, ?8, 1, 1,
+                     ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![
+                        self.id,
+                        self.app_id,
+                        self.name,
+                        self.version,
+                        self.sha256,
+                        self.size,
+                        self.downloaded,
+                        self.status,
+                        self.target_game_id,
+                        self.queue_position,
+                        self.automatic_update,
+                        self.staged_path,
+                        self.final_path,
+                        self.install_token,
+                        self.library_id,
+                    ],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+    }
+}
