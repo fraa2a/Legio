@@ -52,7 +52,7 @@ test("store controls combine filters and reset pagination when either choice cha
     "src/lib/stores/navigation": dataModule(`import { writable } from ${JSON.stringify(stores)}; export const activeSection = writable("store"); export const selectedStoreGame = writable(null); export const openStoreGame = () => {};`),
     "src/lib/stores/toast": dataModule("export const showToast = (...args) => globalThis.storeFilterNotifications.push(args);"),
     "src/lib/features/store/StoreGameCard.svelte": dataModule("export default function () {}"),
-    "src/lib/features/library/GameDetailView.svelte": dataModule("export default function () {}"),
+    "src/lib/features/store/StoreGameDetail.svelte": dataModule("export default function () {}"),
   });
   const StoreView = (await import(await load("src/lib/features/store/StoreView.svelte"))).default;
   const { titleBarContent } = await import(await load("src/lib/stores/title-bar.ts"));

@@ -3,7 +3,7 @@
   import ArtworkScope from "../ui/ArtworkScope.svelte";
   import DownloadsView from "../../features/downloads/DownloadsView.svelte";
   import HomeView from "../../features/home/HomeView.svelte";
-  import GameDetailView from "../../features/library/GameDetailView.svelte";
+  import LibraryGameDetail from "../../features/library/LibraryGameDetail.svelte";
   import LibraryView from "../../features/library/LibraryView.svelte";
   import PlaytimeRecapView from "../../features/recap/PlaytimeRecapView.svelte";
   import StoreView from "../../features/store/StoreView.svelte";
@@ -103,7 +103,7 @@
         {:else if displayedTarget === "library"}
           <LibraryView />
         {:else if displayedTarget.startsWith(gamePrefix)}
-          <GameDetailView gameId={displayedTarget.slice(gamePrefix.length)} />
+          <LibraryGameDetail gameId={displayedTarget.slice(gamePrefix.length)} />
         {:else if displayedTarget === "store"}
           <StoreView />
         {:else if displayedTarget === "mods"}

@@ -16,7 +16,7 @@
   import { showTitleBarContent } from "../../stores/title-bar";
   import type { LoadStatus } from "../../stores/resource";
   import { refreshSource, sourceRefreshError, source } from "../../stores/source";
-  import GameDetailView from "../library/GameDetailView.svelte";
+  import StoreGameDetail from "./StoreGameDetail.svelte";
   import StoreFilterMenu from "./StoreFilterMenu.svelte";
   import StoreGameCard from "./StoreGameCard.svelte";
   import { sourceReleasesFor, type SourceStatus } from "./source-status";
@@ -120,7 +120,7 @@
 </script>
 
 {#if $selectedStoreGame !== null}
-  <GameDetailView storeGame={$selectedStoreGame} />
+  <StoreGameDetail storeGame={$selectedStoreGame} />
 {:else}
   <div bind:this={listElement} class="flex min-h-full flex-col gap-4">
     {#if $sourceRefreshError}
