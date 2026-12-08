@@ -17,14 +17,17 @@ use uuid::Uuid;
 use crate::{
     archive_install,
     archive_parts::PartScheme,
-    database::{Database, DatabaseState, now_seconds},
+    database::{Database, DatabaseState},
     download_resolver::{PlainHttp, ResolveError, ResolvedDownload, ResolvedFile},
     download_selection::{Layout, MirrorPlan, PartLayout},
     finalize_install,
 };
 
+mod enqueue;
 mod status;
 pub(crate) mod store;
+
+pub(crate) use enqueue::{DownloadOffer, NewDownload, UpdateTarget, enqueue};
 
 pub(crate) use status::{DownloadStatus, PauseReason};
 pub(crate) use store::pause_overview;
@@ -375,212 +378,6 @@ fn stored_layout(database: &Database, id: &str) -> Result<Option<PartLayout>, St
         .map(|stored| MirrorPlan::load(&stored).map(|plan| plan.parts))
         .transpose()
         .map(Option::flatten)
-}
-
-#[cfg(test)]
-pub fn enqueue(
-    database: &Database,
-    app_id: u32,
-    download_url: &str,
-    release_version: &str,
-    accept_unverified: bool,
-) -> Result<DownloadJob, String> {
-    enqueue_from_source(
-        database,
-        app_id,
-        download_url,
-        release_version,
-        accept_unverified,
-        None,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn enqueue_from_source(
-    database: &Database,
-    app_id: u32,
-    download_url: &str,
-    release_version: &str,
-    accept_unverified: bool,
-    source_id: Option<&str>,
-) -> Result<DownloadJob, String> {
-    enqueue_with_target(
-        database,
-        app_id,
-        download_url,
-        release_version,
-        accept_unverified,
-        source_id,
-        None,
-    )
-}
-
-pub(crate) fn enqueue_with_target(
-    database: &Database,
-    app_id: u32,
-    download_url: &str,
-    release_version: &str,
-    accept_unverified: bool,
-    source_id: Option<&str>,
-    update: Option<(&str, bool)>,
-) -> Result<DownloadJob, String> {
-    enqueue_prepared(
-        database,
-        app_id,
-        download_url,
-        release_version,
-        accept_unverified,
-        source_id,
-        update,
-        None,
-        PlanChoice::Derived,
-        None,
-    )
-}
-
-/// How `enqueue_prepared` fills the mirror plan stored with the new row.
-pub(crate) enum PlanChoice {
-    /// Build a plan from the source's supported candidates.
-    Derived,
-    /// Store this already checked plan, or none for a single native CDN link.
-    Given(Option<crate::download_selection::MirrorPlan>),
-}
-
-/// Candidate links for a source entry and whether its source is a Hydra source.
-fn source_candidates(
-    source: Option<&crate::legio_source_cache::SourceRow>,
-    entry: &crate::legio_source::SourceEntry,
-) -> (Vec<String>, bool) {
-    let candidates = source
-        .and_then(|source| {
-            entry
-                .id
-                .as_ref()
-                .and_then(|id| source.catalog.candidates.get(id))
-        })
-        .cloned()
-        .unwrap_or_else(|| vec![entry.download.url.clone()]);
-    let hydra = source
-        .is_some_and(|source| source.catalog.format == crate::source_catalog::SourceFormat::Hydra);
-    (candidates, hydra)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn enqueue_prepared(
-    database: &Database,
-    app_id: u32,
-    download_url: &str,
-    release_version: &str,
-    accept_unverified: bool,
-    source_id: Option<&str>,
-    update: Option<(&str, bool)>,
-    resolved_size: Option<u64>,
-    plan: PlanChoice,
-    library_id: Option<&str>,
-) -> Result<DownloadJob, String> {
-    let (source_id, entry, source_verified) = crate::game_updates::find_download(
-        database,
-        app_id,
-        download_url,
-        release_version,
-        source_id,
-    )?;
-    if !source_verified && !accept_unverified {
-        return Err("Confirm the unverified source before downloading".to_owned());
-    }
-    if let Some(actual) = resolved_size
-        && !crate::download_selection::size_matches(entry.download.size_bytes, actual)
-    {
-        return Err("Download does not match the size published by the source".into());
-    }
-    let source_rows = crate::legio_source_cache::cached_rows(database)?;
-    let source = source_rows.iter().find(|source| source.id == source_id);
-    let exact_size = resolved_size
-        .or(crate::link_check::cached_size(database, download_url)?)
-        .or(entry.download.size_bytes)
-        .filter(|size| *size > 0)
-        .ok_or("The host did not provide a download size")?;
-    let size = i64::try_from(exact_size)
-        .map_err(|_| "Download size exceeds local storage limits".to_owned())?;
-    let published_size = entry
-        .download
-        .size_bytes
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|_| "Published download size exceeds local storage limits".to_owned())?;
-    let id = Uuid::new_v4().to_string();
-    let created = now_seconds()?;
-
-    let mirror_plan = match plan {
-        PlanChoice::Given(plan) => plan,
-        PlanChoice::Derived => {
-            let (mut uris, hydra) = source_candidates(source, &entry);
-            // Unsupported links can never be downloaded; keep them only when
-            // nothing else is left so the job still fails with its own error.
-            if uris
-                .iter()
-                .any(|uri| crate::download_selection::supported(uri))
-            {
-                uris.retain(|uri| crate::download_selection::supported(uri));
-            }
-            if uris.len() == 1 && !hydra && crate::download_selection::native_cdn(&uris[0]) {
-                None
-            } else {
-                Some(crate::download_selection::MirrorPlan::new(
-                    uris,
-                    if hydra {
-                        None
-                    } else {
-                        entry.download.size_bytes
-                    },
-                ))
-            }
-        }
-    }
-    .map(|plan| plan.save())
-    .transpose()?;
-    store::insert(
-        database,
-        &store::NewRow {
-            id: &id,
-            app_id,
-            name: &entry.name,
-            release_version: &entry.release.version,
-            url: &entry.download.url,
-            sha256: entry.download.sha256.as_deref().unwrap_or(""),
-            size,
-            created,
-            source_verified,
-            source_id: &source_id,
-            source_entry_id: entry.id.as_deref(),
-            update,
-            mirror_plan,
-            published_size,
-            library_id,
-        },
-    )?;
-    Ok(DownloadJob {
-        id,
-        steam_app_id: app_id,
-        name: entry.name.clone(),
-        release_version: entry.release.version.clone(),
-        sha256: entry.download.sha256.clone(),
-        url: entry.download.url.clone(),
-        size_bytes: exact_size,
-        downloaded_bytes: 0,
-        speed_bps: 0,
-        eta_seconds: None,
-        status: DownloadStatus::Queued,
-        error: None,
-        updated_at: created,
-        target_game_id: update.map(|value| value.0.to_owned()),
-        pause_reason: None,
-        automatic_update: update.is_some_and(|value| value.1),
-        source_id: Some(source_id),
-        source_entry_id: entry.id.clone(),
-        parts: None,
-        actions: DownloadActions::new(DownloadStatus::Queued, false, false),
-    })
 }
 
 fn remove_stage(path: &Path) -> Result<(), String> {
@@ -1790,85 +1587,36 @@ pub async fn queue_download(
     crate::startup_recovery::wait(&app).await?;
     let database = app.state::<DatabaseState>().shared_database()?;
     let read_database = database.clone();
-    let lookup_url = download_url.clone();
-    let lookup_version = release_version.clone();
-    let lookup_source = source_id.clone();
-    let (selected_source, entry, mut candidates, hydra) =
-        tauri::async_runtime::spawn_blocking(move || {
-            let (origin, entry, verified) = crate::game_updates::find_download(
-                &read_database,
-                steam_app_id,
-                &lookup_url,
-                &lookup_version,
-                lookup_source.as_deref(),
-            )?;
-            if !verified && !accept_unverified {
-                return Err("Confirm the unverified source before downloading".to_owned());
-            }
-            let rows = crate::legio_source_cache::cached_rows(&read_database)?;
-            let row = rows
-                .iter()
-                .find(|row| row.id == origin)
-                .ok_or("Download source is unavailable")?;
-            let (candidates, hydra) = source_candidates(Some(row), &entry);
-            Ok::<_, String>((origin, entry, candidates, hydra))
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    let mut download_url = download_url;
-    let mut resolved_size = None;
-    if let Some(preferred) = preferred_uri {
-        if !candidates.contains(&preferred) {
-            return Err("Selected link is not part of this source release".into());
-        }
-        candidates.retain(|uri| uri != &preferred);
-        candidates.insert(0, preferred);
+    let mut offer = tauri::async_runtime::spawn_blocking(move || {
+        DownloadOffer::resolve(
+            &read_database,
+            steam_app_id,
+            &download_url,
+            &release_version,
+            source_id.as_deref(),
+            accept_unverified,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if let Some(preferred) = preferred_uri.as_deref() {
+        offer.prefer(preferred)?;
     }
-    candidates.retain(|uri| crate::download_selection::supported(uri));
-    let legacy_cdn =
-        !hydra && candidates.len() == 1 && crate::download_selection::native_cdn(&candidates[0]);
-    let mirror_plan = if legacy_cdn {
-        None
-    } else {
-        let expected_size = if hydra {
-            None
-        } else {
-            entry.download.size_bytes
-        };
+    if offer.is_mirrored() {
+        let expected_size = offer.expected_size();
         let checked = crate::link_check::check_links(
-            app.state::<DatabaseState>().shared_database()?,
+            database,
             &app.state::<DownloadQueueState>().link_client,
-            candidates
+            offer
+                .links()
                 .iter()
                 .map(|uri| (uri.clone(), expected_size))
                 .collect(),
-            PlainHttp::for_hash(entry.download.sha256.as_deref()),
+            PlainHttp::for_hash(offer.sha256()),
         )
         .await?;
-        let mut first_error = None;
-        let mut usable = Vec::new();
-        for uri in candidates {
-            match checked.get(&uri) {
-                Some(Ok(size)) => usable.push((uri, *size)),
-                Some(Err(error)) => {
-                    first_error.get_or_insert_with(|| error.clone());
-                }
-                None => {}
-            }
-        }
-        let Some((uri, size)) = usable.first() else {
-            return Err(
-                first_error.unwrap_or_else(|| "No supported download links are available".into())
-            );
-        };
-        resolved_size = Some(*size);
-        download_url = uri.clone();
-        Some(crate::download_selection::MirrorPlan::new(
-            usable.into_iter().map(|(uri, _)| uri).collect(),
-            expected_size,
-        ))
-    };
-    let source_id = Some(selected_source);
+        offer.keep_checked(&checked)?;
+    }
     let worker_app = app.clone();
     let job = tauri::async_runtime::spawn_blocking(move || {
         app.state::<DownloadQueueState>().directory()?;
@@ -1877,17 +1625,13 @@ pub async fn queue_download(
         }
         let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
         let _operation = manager.operation()?;
-        let job = enqueue_prepared(
+        let job = enqueue(
             app.state::<DatabaseState>().database()?,
-            steam_app_id,
-            &download_url,
-            &release_version,
-            accept_unverified,
-            source_id.as_deref(),
-            None,
-            resolved_size,
-            PlanChoice::Given(mirror_plan),
-            library_id.as_deref(),
+            NewDownload {
+                offer,
+                update: None,
+                library_id: library_id.as_deref(),
+            },
         )?;
         crate::download_policy::manual_start(
             app.state::<DatabaseState>().database()?,
@@ -2378,14 +2122,8 @@ mod tests {
             requests
         });
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let plan =
             crate::download_selection::MirrorPlan::new(vec![first.clone(), second.clone()], None);
         database
@@ -2438,14 +2176,8 @@ mod tests {
                 .unwrap();
         });
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let plan = crate::download_selection::MirrorPlan::new(vec![first.clone(), second], None);
         database
             .with_connection(|connection| {
@@ -2540,14 +2272,8 @@ mod tests {
             paths
         });
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let plan =
             crate::download_selection::MirrorPlan::new(vec![first.clone(), second], Some(10));
         database
@@ -2584,14 +2310,8 @@ mod tests {
     #[test]
     fn completion_notification_waits_for_installation_and_respects_settings() {
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let mut settings = database.settings().unwrap();
         settings.download_notifications = true;
         database.save_settings(settings.clone()).unwrap();
@@ -2678,14 +2398,8 @@ mod tests {
     #[test]
     fn kick_waits_for_startup_recovery() {
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let app = tauri::test::mock_builder()
             .manage(DatabaseState::new(Ok(directory.clone())))
             .manage(DownloadQueueState::new(Ok(directory.clone()), "test").unwrap())
@@ -2746,6 +2460,24 @@ mod tests {
         (database, directory)
     }
 
+    /// Queues a manual download of a Steam app 400 release.
+    fn queue_release(
+        database: &Database,
+        url: &str,
+        version: &str,
+        accept_unverified: bool,
+    ) -> Result<DownloadJob, String> {
+        let offer = DownloadOffer::resolve(database, 400, url, version, None, accept_unverified)?;
+        enqueue(
+            database,
+            NewDownload {
+                offer,
+                update: None,
+                library_id: None,
+            },
+        )
+    }
+
     #[test]
     fn queues_exact_release_for_shared_app_id() {
         let (database, directory) = database_with_source();
@@ -2765,22 +2497,10 @@ mod tests {
             })
             .unwrap();
 
-        let second = enqueue(
-            &database,
-            400,
-            "https://example.invalid/two.zip",
-            "2",
-            false,
-        )
-        .unwrap();
-        let first = enqueue(
-            &database,
-            400,
-            "https://example.invalid/one.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let second =
+            queue_release(&database, "https://example.invalid/two.zip", "2", false).unwrap();
+        let first =
+            queue_release(&database, "https://example.invalid/one.zip", "1", false).unwrap();
         assert_ne!(first.id, second.id);
         assert_eq!(
             (
@@ -2795,14 +2515,7 @@ mod tests {
             ("Portal", "1")
         );
         assert!(
-            enqueue(
-                &database,
-                400,
-                "https://example.invalid/missing.zip",
-                "1",
-                false
-            )
-            .is_err()
+            queue_release(&database, "https://example.invalid/missing.zip", "1", false).is_err()
         );
 
         drop(database);
@@ -2812,22 +2525,10 @@ mod tests {
     #[test]
     fn reordering_rewrites_the_queue_order_and_worker_priority() {
         let (database, directory) = database_with_source();
-        let first = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
-        let second = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let first =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+        let second =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
 
         reorder(&database, &[second.id.clone(), first.id.clone()]).unwrap();
         let ordered: Vec<String> = list(&database)
@@ -2865,14 +2566,8 @@ mod tests {
     fn download_writes_notify_subscribers() {
         let (database, directory) = database_with_source();
         let mut changes = database.subscribe_downloads_changes();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         assert!(changes.has_changed().unwrap());
         changes.borrow_and_update();
         database
@@ -2906,14 +2601,8 @@ mod tests {
     #[test]
     fn reorder_rolls_back_when_a_later_update_fails() {
         let (database, directory) = database_with_source();
-        let first = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let first =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let mut second = first.clone();
         second.id = Uuid::new_v4().to_string();
         database.with_connection(|connection| {
@@ -3033,14 +2722,8 @@ mod tests {
 
     fn downloaded_fixture() -> (Database, DownloadQueueState, DownloadJob, PathBuf) {
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let (bytes, hash) = archive_fixture();
         let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
         fs::write(queue.path(&job.id, "archive").unwrap(), bytes).unwrap();
@@ -3156,9 +2839,9 @@ mod tests {
             .unwrap();
         *database.source_cache.lock().unwrap() = None;
         let url = "https://example.invalid/portal.zip";
-        assert!(enqueue(&database, 400, url, "1", false).is_err());
-        let first = enqueue(&database, 400, url, "1", true).unwrap();
-        let second = enqueue(&database, 400, url, "2", true).unwrap();
+        assert!(queue_release(&database, url, "1", false).is_err());
+        let first = queue_release(&database, url, "1", true).unwrap();
+        let second = queue_release(&database, url, "2", true).unwrap();
         assert_eq!(first.sha256, None);
         assert_eq!(first.release_version, "1");
         assert_eq!(second.release_version, "2");
@@ -3392,22 +3075,10 @@ mod tests {
             ).map_err(database_error)?;
             Ok(())
         }).unwrap();
-        let queued = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
-        let failed = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let queued =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+        let failed =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         set_status(&database, &failed.id, DownloadStatus::Failed);
         let app = test_app(&directory);
 
@@ -3482,14 +3153,8 @@ mod tests {
     #[test]
     fn queue_survives_reopen_and_recovers_interrupted_transfer() {
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         assert_eq!(claim(&database).unwrap().unwrap().id, job.id);
         drop(database);
         let reopened = Database::open(&directory).unwrap();
@@ -3533,14 +3198,8 @@ mod tests {
 
         let (database, directory) = database_with_source();
         let app = test_app(&directory);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -3605,14 +3264,8 @@ mod tests {
 
         let (database, directory) = database_with_source();
         let app = test_app(&directory);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -3690,14 +3343,8 @@ mod tests {
 
         let (database, directory) = database_with_source();
         let app = test_app(&directory);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -3797,14 +3444,8 @@ mod tests {
             });
             let (database, directory) = database_with_source();
             let database = std::sync::Arc::new(database);
-            let job = enqueue(
-                &database,
-                400,
-                "https://example.invalid/portal.zip",
-                "1",
-                false,
-            )
-            .unwrap();
+            let job =
+                queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
             database.with_connection(|connection| {
                 connection.execute("UPDATE downloads SET mirror_plan=NULL,url=?2,size_bytes=100,published_size_bytes=100 WHERE id=?1",params![job.id,url]).map_err(database_error)?;
                 Ok(())
@@ -3864,14 +3505,8 @@ mod tests {
         });
         let (database, directory) = database_with_source();
         let database = std::sync::Arc::new(database);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -3923,14 +3558,8 @@ mod tests {
         });
         let (database, directory) = database_with_source();
         let database = std::sync::Arc::new(database);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -3985,14 +3614,8 @@ mod tests {
         });
         let (database, directory) = database_with_source();
         let database = std::sync::Arc::new(database);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -4043,14 +3666,8 @@ mod tests {
         });
         let (database, directory) = database_with_source();
         let database = std::sync::Arc::new(database);
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         database
             .with_connection(|connection| {
                 connection
@@ -4095,25 +3712,10 @@ mod tests {
     }
 
     #[test]
-    fn enqueue_stores_the_given_mirror_plan_in_the_new_row() {
+    fn enqueue_stores_the_mirror_plan_in_the_new_row() {
         let (database, directory) = database_with_source();
-        let plan = crate::download_selection::MirrorPlan::new(
-            vec!["https://example.invalid/portal.zip".into()],
-            Some(10),
-        );
-        let job = enqueue_prepared(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-            None,
-            None,
-            None,
-            PlanChoice::Given(Some(plan)),
-            None,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let stored: Option<String> = database
             .with_connection(|connection| {
                 connection
@@ -4136,18 +3738,22 @@ mod tests {
     #[test]
     fn enqueue_stores_only_a_registered_library() {
         let (database, directory) = database_with_source();
-        let enqueue_into = |library: &str| {
-            enqueue_prepared(
+        let enqueue_into = |library: &str| -> Result<DownloadJob, String> {
+            let offer = DownloadOffer::resolve(
                 &database,
                 400,
                 "https://example.invalid/portal.zip",
                 "1",
+                None,
                 false,
-                None,
-                None,
-                None,
-                PlanChoice::Given(None),
-                Some(library),
+            )?;
+            enqueue(
+                &database,
+                NewDownload {
+                    offer,
+                    update: None,
+                    library_id: Some(library),
+                },
             )
         };
         assert_eq!(
@@ -4214,14 +3820,8 @@ mod tests {
     fn unfinished_work_ignores_failures_and_user_decided_states() {
         let (database, directory) = database_with_source();
         let queue = DownloadQueueState::new(Ok(directory), "test").unwrap();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let unfinished = |status: &str, reason: Option<&str>, error: Option<&str>| {
             database
                 .with_connection(|connection| {
@@ -4494,15 +4094,9 @@ mod tests {
         let mut ids = vec![cancelled.id.clone()];
         for _ in 0..2 {
             ids.push(
-                enqueue(
-                    &database,
-                    400,
-                    "https://example.invalid/portal.zip",
-                    "1",
-                    false,
-                )
-                .unwrap()
-                .id,
+                queue_release(&database, "https://example.invalid/portal.zip", "1", false)
+                    .unwrap()
+                    .id,
             );
         }
         let installed = ids[1].clone();
@@ -4683,14 +4277,8 @@ mod tests {
     /// reverse so the order has to come from the names.
     fn multipart_job(host: &PartHost, parts: &[(String, Vec<u8>)]) -> MultipartFixture {
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         let folder = format!("{}/folder", host.base);
         let total: usize = parts.iter().map(|(_, bytes)| bytes.len()).sum();
         let joined: Vec<u8> = parts.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
@@ -4929,14 +4517,8 @@ mod tests {
                 .unwrap();
         });
         let (database, directory) = database_with_source();
-        let job = enqueue(
-            &database,
-            400,
-            "https://example.invalid/portal.zip",
-            "1",
-            false,
-        )
-        .unwrap();
+        let job =
+            queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
         // The previous format: no `format` field and no parts.
         let stored = format!(r#"{{"uris":["{url}"],"index":0,"failures":1,"expected_size":null}}"#);
         database

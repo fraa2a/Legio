@@ -553,12 +553,22 @@ mod tests {
             Ok(())
         }).unwrap();
         for _ in 0..2 {
-            crate::download_queue::enqueue(
+            let offer = crate::download_queue::DownloadOffer::resolve(
                 &database,
                 400,
                 "https://example.invalid/portal.zip",
                 "1",
+                None,
                 false,
+            )
+            .unwrap();
+            crate::download_queue::enqueue(
+                &database,
+                crate::download_queue::NewDownload {
+                    offer,
+                    update: None,
+                    library_id: None,
+                },
             )
             .unwrap();
         }
