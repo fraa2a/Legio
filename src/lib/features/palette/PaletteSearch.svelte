@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { t, language } from "../../i18n";
-  import Icon, { type IconName } from "../../components/ui/Icon.svelte";
+  import Icon from "../../components/ui/Icon.svelte";
   import { openSurface } from "../../components/ui/expanding-surface.svelte.js";
   import { popoverDuration, popoverEasing } from "../../utils/motion";
   import { appInfo } from "../../stores/app-info";
@@ -9,16 +9,13 @@
   import { shortcutsOpen } from "../../stores/shortcuts";
   import { games } from "../../stores/games";
   import { addGameDialogOpen, storeQuery } from "../../stores/library-ui";
-  import { openGame, openPlaytimeRecap, openSettings, sectionLabels, sections, selectSection, type Section } from "../../stores/navigation";
+  import { openGame, openPlaytimeRecap, openSettings, sectionLabels, sections, selectSection } from "../../stores/navigation";
   import { settingsCategories } from "../settings/settings-categories";
-  import { rankPaletteItems, type PaletteItem } from "./palette-model";
-
-  type Entry = PaletteItem & { icon: IconName; run: () => void };
+  import { paletteEntries, paletteResults, type PaletteActions, type PaletteEntry } from "./palette-model";
 
   let { id }: { id: string } = $props();
 
   const listId = $props.id();
-  const sectionIcons: Record<Section, IconName> = { home: "home", library: "library", store: "store", mods: "mods", downloads: "downloads" };
   const collapsed = { height: "0px", paddingTop: "0px", paddingBottom: "0px" };
 
   let root: HTMLDivElement;
@@ -31,19 +28,25 @@
   let closing = $state(false);
   const expanded = $derived(open && !closing);
 
-  const entries: Entry[] = $derived([
-    ...sections.map((section): Entry => ({ id: `section:${section}`, kind: "section", label: t(sectionLabels[section], $language), hint: t("Pagina", $language), icon: sectionIcons[section], run: () => selectSection(section) })),
-    ...$games.data.map((game): Entry => ({ id: `game:${game.id}`, kind: "game", label: game.name, hint: t("Libreria", $language), icon: "play", run: () => openGame(game.id) })),
-    { id: "action:add-game", kind: "action", label: t("Aggiungi gioco", $language), hint: t("Libreria", $language), icon: "plus", run: () => { selectSection("library"); addGameDialogOpen.set(true); } },
-    { id: "action:disk-usage", kind: "action", label: t("Cosa occupa spazio", $language), hint: t("Libreria", $language), icon: "folder", keywords: "disco spazio dimensione pulizia disk space size cleanup", run: () => diskUsageDialogOpen.set(true) },
-    { id: "action:playtime-recap", kind: "action", label: t("Annata di gioco", $language), hint: t(sectionLabels.home, $language), icon: "calendar", keywords: "recap statistiche tempo di gioco", run: openPlaytimeRecap },
-    { id: "action:shortcuts", kind: "action", label: t("Scorciatoie", $language), hint: t("Aiuto", $language), icon: "keyboard", keywords: "tastiera shortcuts keyboard", run: () => shortcutsOpen.set(true) },
-    ...settingsCategories($appInfo.data.platform).map((category): Entry => ({ id: `setting:${category.id}`, kind: "setting", label: t(category.label, $language), hint: t("Impostazioni", $language), icon: category.icon, run: () => openSettings(category.id) })),
-  ]);
-  const results: Entry[] = $derived([
-    ...rankPaletteItems(entries, query),
-    ...(query.trim() === "" ? [] : [{ id: "action:store-search", kind: "action", label: t("Cerca nello Store: {0}", $language, [query.trim()]), hint: t("Store", $language), icon: "search", run: () => { storeQuery.set(query.trim()); selectSection("store"); } } satisfies Entry]),
-  ]);
+  const actions: PaletteActions = {
+    selectSection,
+    openGame,
+    addGame: () => {
+      selectSection("library");
+      addGameDialogOpen.set(true);
+    },
+    openDiskUsage: () => diskUsageDialogOpen.set(true),
+    openPlaytimeRecap,
+    openShortcuts: () => shortcutsOpen.set(true),
+    openSettings,
+    searchStore: (search) => {
+      storeQuery.set(search);
+      selectSection("store");
+    },
+  };
+  const translate = (message: string, values: unknown[] = []) => t(message, $language, values);
+  const entries = $derived(paletteEntries({ sections, sectionLabels, games: $games.data, settings: settingsCategories($appInfo.data.platform), translate }, actions));
+  const results = $derived(paletteResults(entries, query, translate, actions));
   const selected = $derived(results[Math.min(active, results.length - 1)]);
 
   $effect(() => {
@@ -77,7 +80,7 @@
     };
   }
 
-  function choose(entry: Entry): void {
+  function choose(entry: PaletteEntry): void {
     // The store search entry reads the query, so it runs before the field is cleared.
     entry.run();
     query = "";

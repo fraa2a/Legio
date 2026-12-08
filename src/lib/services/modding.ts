@@ -210,7 +210,6 @@ export const buildModSupportReport = (gameId: string) => invoke<string>("build_m
 // Sanitized HTML, or null when the version has no such document.
 export const getModPackageDocument = (fullName: string, version: string, document: PackageDocument) =>
   invoke<string | null>("get_mod_package_document", { fullName, version, document });
-export const openModExternalLink = (url: string) => invoke<void>("open_mod_external_link", { url });
 
 export const setAllProfileModsEnabled = (profileId: string, enabled: boolean) =>
   invoke<ToggleOutcome>("set_all_profile_mods_enabled", { profileId, enabled });

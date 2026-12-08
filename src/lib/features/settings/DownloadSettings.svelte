@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { createSaveQueue } from "../../services/save-queue";
+  import { createAutosave } from "../../services/autosave.svelte.js";
   import { t, language } from "../../i18n";
-  import { onDestroy } from "svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import Slider from "../../components/ui/Slider.svelte";
@@ -22,7 +21,6 @@
   let typedLimit = $state<string | null>(null);
   let savingLimit = $state(false);
   let failedLimit: number | null = null;
-  const saveQueue = createSaveQueue();
 
   const draftBytes = $derived(limitDraft ?? $bandwidthLimit.data);
   const draftChanged = $derived(limitDraft !== null && draftBytes !== $bandwidthLimit.data);
@@ -30,22 +28,20 @@
   const limitText = $derived(thumbBytes === 0 ? "" : formatMegabytes(thumbBytes));
   const limitLabel = $derived(thumbBytes === 0 ? t("Senza limite", $language) : t("{0} MB/s", $language, [formatMegabytes(thumbBytes)]));
 
-  $effect(() => {
-    if (!draftChanged || savingLimit || draftBytes === failedLimit) return;
-    const timer = setTimeout(() => void applyLimit(), 500);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => {
-    const bytes = draftBytes;
-    const changed = draftChanged;
-    void saveQueue.flush(async () => {
-      if (changed && bytes !== failedLimit && bytes !== $bandwidthLimit.data) await applyLimit(bytes);
-    });
+  const autosave = createAutosave({
+    due: () => draftChanged && !savingLimit && draftBytes !== failedLimit,
+    save: () => applyLimit(),
+    finalSave: () => {
+      const bytes = draftBytes;
+      const changed = draftChanged;
+      return async () => {
+        if (changed && bytes !== failedLimit && bytes !== $bandwidthLimit.data) await applyLimit(bytes);
+      };
+    },
   });
 
   function applyLimit(bytes = draftBytes): Promise<void> {
-    return saveQueue.run(async () => {
+    return autosave.run(async () => {
       savingLimit = true;
       try {
         await saveBandwidthLimit(bytes);

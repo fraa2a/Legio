@@ -787,6 +787,16 @@ pub async fn remove_game(app: AppHandle, id: String) -> Result<(), String> {
 
 /// Remembers the profile of a launch that started. A failure is logged and does
 /// not affect the running game.
+fn record_launch_profile(app: &AppHandle, game_id: &str, profile_id: Option<&str>) {
+    let outcome = app
+        .state::<DatabaseState>()
+        .database()
+        .and_then(|database| database.set_last_launch_profile(game_id, profile_id));
+    if let Err(error) = outcome {
+        crate::application_log::failure("launch_profile_last_used", error);
+    }
+}
+
 #[tauri::command]
 pub async fn launch_game(
     app: AppHandle,
@@ -799,7 +809,26 @@ pub async fn launch_game(
         .inner()
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
-        manager.launch(&app, &game_id, profile, confirm_account_switch)
+        manager.record_launch_request(&game_id, false);
+        let result = app
+            .state::<DatabaseState>()
+            .database()
+            .and_then(|database| profile.resolve(database, &game_id))
+            .and_then(|profile_id| {
+                manager
+                    .launch_game(
+                        app.clone(),
+                        game_id.clone(),
+                        confirm_account_switch,
+                        profile_id.clone(),
+                    )
+                    .map(|()| profile_id)
+            });
+        match &result {
+            Ok(profile_id) => record_launch_profile(&app, &game_id, profile_id.as_deref()),
+            Err(_) => manager.record_launch_request(&game_id, true),
+        }
+        result.map(|_| ())
     })
     .await
     .map_err(|error| format!("Game launch task failed: {error}"))?

@@ -8,7 +8,8 @@
   import SelectField from "../../components/ui/SelectField.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
-  import { openModExternalLink, openModPackagePage, type ModUpdate, type PackageDetails, type PackageDocument, type PackageSummary, type ProfileMod } from "../../services/modding";
+  import { openModPackagePage, type ModUpdate, type PackageDetails, type PackageDocument, type PackageSummary, type ProfileMod } from "../../services/modding";
+  import { openExternalLink } from "../../services/external-link";
   import { packageDetails } from "../../stores/modding";
   import type { LoadStatus } from "../../stores/resource";
   import { toMessage } from "../../utils/errors";
@@ -209,12 +210,12 @@
 
     <div class="flex flex-wrap gap-2">
       {#if websiteUrl !== null}
-        <Button label={t("Sito web", $language)} variant="secondary" size="sm" onClick={() => void openLink(() => openModExternalLink(websiteUrl))}>
+        <Button label={t("Sito web", $language)} variant="secondary" size="sm" onClick={() => void openLink(() => openExternalLink(websiteUrl))}>
           <Icon name="globe" />
         </Button>
       {/if}
       {#if donationLink !== null}
-        <Button label={t("Dona", $language)} variant="secondary" size="sm" onClick={() => void openLink(() => openModExternalLink(donationLink))}>
+        <Button label={t("Dona", $language)} variant="secondary" size="sm" onClick={() => void openLink(() => openExternalLink(donationLink))}>
           <Icon name="heart" />
         </Button>
       {/if}
