@@ -29,7 +29,7 @@ test("source-distinct versions retain names and stable selection IDs", async () 
 
 test("release picker shows source badges alongside names and keeps the Steam badge", async () => {
   const { load } = createModuleLoader({
-    "src/lib/utils/motion": dataModule("export const reducedMotion = true;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const popoverEasing = 'linear';"),
     "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const language = writable("it"); export const t = value => value;`),
     "src/lib/features/library/SteamArtwork.svelte": dataModule("export default function () {}"),
     "src/lib/components/ui/Icon.svelte": dataModule("export default function () {}"),

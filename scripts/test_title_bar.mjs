@@ -199,7 +199,7 @@ async function titleBar() {
   const { load } = createModuleLoader({
     "src/lib/i18n": i18n,
     "src/lib/components/ui/Icon.svelte": await stub("<span></span>"),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = true, fadeDuration = 0, pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = true, fadeDuration = 0, pageTransitionDuration = 0, popoverDuration = 0, popoverEasing = 'linear';"),
     "src/lib/services/window": dataModule("export const closeWindow = async () => {}, isWindowMaximized = async () => false, minimizeWindow = async () => {}, onWindowResized = async () => () => {}, toggleMaximizeWindow = async () => {};"),
     "src/lib/stores/app-info": fromGlobal("titleBarFixture", ["appInfo"]),
     "src/lib/stores/games": fromGlobal("titleBarFixture", ["games"]),

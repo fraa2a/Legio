@@ -1,7 +1,8 @@
 <script lang="ts" generics="T extends string">
   import { tick } from "svelte";
   import { placePopover } from "../../utils/popover-placement";
-  import { reducedMotion } from "../../utils/motion";
+  import { ExpandingSurface, openSurface } from "./expanding-surface.svelte.js";
+  import { focusRovingItem, isRovingKey } from "./roving-focus";
   import Icon from "./Icon.svelte";
 
   let {
@@ -28,23 +29,21 @@
     class?: string;
   } = $props();
 
-  const duration = reducedMotion ? 0 : 200;
-  // Matches --legio-ease in app.css.
-  const easing = "cubic-bezier(0.2, 0, 0, 1)";
-  const collapsed = { height: "0px", paddingTop: "0px", paddingBottom: "0px" };
-
   let root: HTMLDivElement;
   let trigger: HTMLButtonElement;
-  let listbox = $state<HTMLDivElement>();
-  let open = $state(false);
-  let closing = $state(false);
+  const surface = new ExpandingSurface({
+    root: () => root,
+    trigger: () => trigger,
+    collapsed: { height: "0px", paddingTop: "0px", paddingBottom: "0px" },
+  });
   let above = $state(false);
   let optionsEdge = $state(0);
   let optionsLeft = $state(0);
   let optionsWidth = $state(0);
   let optionsMaxHeight = $state(256);
   const selectedLabel = $derived(options.find((option) => option.value === value)?.label ?? value);
-  const expanded = $derived(open && !closing);
+  const open = $derived(surface.open);
+  const expanded = $derived(surface.expanded);
 
   // The list continues the visible box: the hero container, otherwise the trigger.
   const large = $derived(variant !== "default");
@@ -55,108 +54,67 @@
   const bordered = $derived(variant === "hero" || (variant === "default" && !borderless));
   // A bordered box already draws the seam; otherwise the list draws it.
   const listBorder = $derived(bordered ? (above ? "border-x border-t" : "border-x border-b") : (above ? "border-b" : "border-t"));
-  const openSurface = "legio-popover shadow-xl shadow-black/30 light:shadow-zinc-900/15";
 
+  // Closes at once when disabled or scrolled, where the list would no longer line up.
   $effect(() => {
-    if (disabled) dismiss();
+    if (disabled) surface.dismiss();
   });
 
   $effect(() => {
     if (!open) return;
     const closeOnScroll = (event: Event) => {
-      if (!(event.target instanceof Node && root.contains(event.target))) dismiss();
+      if (!(event.target instanceof Node && root.contains(event.target))) surface.dismiss();
     };
     window.addEventListener("scroll", closeOnScroll, true);
-    window.addEventListener("resize", dismiss);
-    return () => {
-      window.removeEventListener("scroll", closeOnScroll, true);
-      window.removeEventListener("resize", dismiss);
-    };
+    return () => window.removeEventListener("scroll", closeOnScroll, true);
   });
 
-  function anchor(): HTMLElement {
-    return variant === "hero" ? root : trigger;
-  }
-
   async function showOptions(): Promise<void> {
-    if (disabled || open) return;
-    open = true;
-    await tick();
-    if (!open || !listbox) return;
-
-    const anchorRect = anchor().getBoundingClientRect();
-    optionsLeft = anchorRect.left;
-    optionsWidth = anchorRect.width;
-    optionsMaxHeight = 256;
-    await tick();
-    if (!open || !listbox?.isConnected) return;
-    listbox.showPopover();
-    const placement = placePopover(anchorRect, listbox.scrollHeight, window.innerHeight);
-    above = placement.above;
-    optionsEdge = above ? window.innerHeight - anchorRect.top : anchorRect.bottom;
-    optionsMaxHeight = placement.maxHeight;
-    await tick();
-    if (!open || !listbox?.isConnected) return;
-
-    if (duration > 0) {
-      listbox.animate([collapsed, { height: `${listbox.offsetHeight}px` }], { duration, easing });
-    }
+    if (disabled) return;
+    let anchorRect: DOMRect;
+    const listbox = await surface.show({
+      place: async () => {
+        anchorRect = (variant === "hero" ? root : trigger).getBoundingClientRect();
+        optionsLeft = anchorRect.left;
+        optionsWidth = anchorRect.width;
+        optionsMaxHeight = 256;
+        await tick();
+      },
+      settle: (panel) => {
+        const placement = placePopover(anchorRect, panel.scrollHeight, window.innerHeight);
+        above = placement.above;
+        optionsEdge = above ? window.innerHeight - anchorRect.top : anchorRect.bottom;
+        optionsMaxHeight = placement.maxHeight;
+      },
+    });
+    if (listbox === null) return;
     const selected = listbox.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
     (selected ?? listbox.querySelector<HTMLButtonElement>('[role="option"]'))?.focus({ preventScroll: true });
-  }
-
-  // Collapses the list back into the trigger before removing it.
-  function close(restoreFocus: boolean): void {
-    if (!open || closing) return;
-    if (restoreFocus) trigger.focus();
-    if (duration === 0 || !listbox) {
-      open = false;
-      return;
-    }
-    closing = true;
-    const animation = listbox.animate([{ height: `${listbox.offsetHeight}px` }, collapsed], { duration, easing, fill: "forwards" });
-    animation.onfinish = dismiss;
-  }
-
-  // Closes at once, for scrolling, resizing and disabling where the list would no longer line up.
-  function dismiss(): void {
-    open = false;
-    closing = false;
   }
 
   function choose(next: T): void {
     if (onChange) onChange(next);
     else value = next;
-    close(true);
+    surface.close(true);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape" && expanded) {
       event.preventDefault();
-      close(true);
+      surface.close(true);
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (!isRovingKey(event.key)) return;
     event.preventDefault();
     if (!open) {
       void showOptions();
       return;
     }
-    const buttons = [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')];
-    if (buttons.length === 0) return;
-    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-      : event.key === "ArrowDown" ? (current + 1) % buttons.length
-      : (current - 1 + buttons.length) % buttons.length;
-    buttons[next]?.focus();
+    focusRovingItem([...root.querySelectorAll<HTMLButtonElement>('[role="option"]')], event.key);
   }
 </script>
 
-<svelte:window onclick={(event) => {
-  if (open && !root?.contains(event.target as Node)) close(false);
-}} onfocusin={(event) => {
-  if (open && !root?.contains(event.target as Node)) close(false);
-}} />
+<svelte:window onclick={surface.closeOutside} onfocusin={surface.closeOutside} />
 
 <div bind:this={root} class="relative flex flex-col {variant === 'hero' ? `h-control-hero justify-center border border-legio-line-subtle ${boxShape} ${open ? openSurface : 'legio-glass'}` : 'gap-1.5'} {className}">
   <span id={`${id}-label`} class={labelHidden ? "sr-only" : variant === "hero" ? "px-3 pt-1 text-xs text-legio-fg-muted" : "text-sm font-medium text-legio-fg"}>{label}</span>
@@ -170,7 +128,7 @@
     aria-expanded={expanded}
     aria-controls={`${id}-options`}
     onkeydown={handleKeydown}
-    onclick={() => expanded ? close(true) : void showOptions()}
+    onclick={() => expanded ? surface.close(true) : void showOptions()}
     class="flex w-full items-center justify-between gap-3 px-3 text-left text-sm text-legio-fg transition-colors disabled:cursor-not-allowed disabled:opacity-50 {variant === 'hero'
       ? 'h-control-md rounded-control bg-transparent'
       : variant === 'toolbar'
@@ -182,7 +140,7 @@
   </button>
   {#if open}
     <div
-      bind:this={listbox}
+      bind:this={surface.panel}
       id={`${id}-options`}
       popover="manual"
       role="listbox"

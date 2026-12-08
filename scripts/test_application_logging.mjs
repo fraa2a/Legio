@@ -24,7 +24,7 @@ test("navigation does not wait for logging and ignores superseded requests", asy
   };
   const advance = time => { for (const animation of [...animations]) if (time >= animation.options.duration) animation.finish(); };
   const emptyView = dataModule("export default () => {};");
-  const mocks = { "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const pageTransitionDuration = 210;") };
+  const mocks = { "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const pageTransitionDuration = 210;") };
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "GameDetailView"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   const { loader, logger } = await fixture(mocks);
   logger.setApplicationLoggingEnabled(true);
@@ -74,7 +74,7 @@ test("Steam image display failures log safe asset context and keep a stable fall
   const { records, loader, logger } = await fixture({
     "src/lib/i18n": dataModule(storeImport + 'export const language = writable("it"); export const t = value => value;'),
     "src/lib/stores/window-activity": dataModule(storeImport + 'export const windowActive = writable(true); export const windowVisible = writable(true);'),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
   });
   globalThis.applicationLogInvoke = async (command, args) => {
     if (command === "report_application_event") { records.push(args); return; }
@@ -142,7 +142,7 @@ test("local icon display failures record a static warning without the game's ide
   const { records, loader, logger } = await fixture({
     "src/lib/i18n": dataModule(storeImport + 'export const language = writable("it"); export const t = value => value;'),
     "src/lib/stores/window-activity": dataModule(storeImport + 'export const windowActive = writable(true); export const windowVisible = writable(true);'),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
   });
   globalThis.applicationLogInvoke = async (command, args) => {
     if (command === "report_application_event") { records.push(args); return; }
@@ -264,7 +264,7 @@ test("logging settings default off and application and network toggles persist i
     "src/lib/stores/downloads": dataModule("export const installedFolder = { load: async () => {} };"),
     "src/lib/stores/app-info": dataModule(storeImport + 'export const appInfo = writable({data:{platform:"windows"}});'),
     "src/lib/services/game-settings": dataModule('export const getCompatibilityLogsDirectory = async () => null; export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
     "src/lib/components/ui/ConfirmDialog.svelte": dataModule("export default () => {};"),
   };
   const settingsLoader = createModuleLoader(mocks);
@@ -311,7 +311,7 @@ test("navigation records library checkpoints without disclosing a selected game 
   logger.setApplicationLoggingEnabled(true);
   const mocks = {
     "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.applicationLogInvoke(...args); // navigation ${++sequence}`),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
   };
   const emptyView = dataModule("export default () => {};");
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "GameDetailView"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
@@ -341,7 +341,7 @@ test("publishing one cover does not cancel another mounted cover's pending deman
   const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;
   const { loader, logger } = await fixture({
     "src/lib/i18n": dataModule(storeImport + 'export const language = writable("en"); export const t = value => value;'),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
+    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
   });
   logger.setApplicationLoggingEnabled(false);
   const waiting = new Map(); const cancelled = [];

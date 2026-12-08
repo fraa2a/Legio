@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import { get } from "svelte/store";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
+  import { ExpandingSurface, openSurface } from "../../components/ui/expanding-surface.svelte.js";
   import Icon from "../../components/ui/Icon.svelte";
   import { noticeTones } from "../../components/ui/notice-tones";
   import {
@@ -16,27 +16,19 @@
   } from "../../stores/notifications";
   import { failureReport, technicalDetail } from "../../utils/error-message";
   import { formatDateTime, formatRelativeTime } from "../../utils/format";
-  import { reducedMotion } from "../../utils/motion";
 
   const panelId = $props.id();
-  const duration = reducedMotion ? 0 : 200;
-  // Matches --legio-ease in app.css.
-  const easing = "cubic-bezier(0.2, 0, 0, 1)";
-  const collapsed = { height: "0px" };
-  const openSurface = "legio-popover shadow-xl shadow-black/30 light:shadow-zinc-900/15";
 
   let root: HTMLDivElement;
   let trigger: HTMLButtonElement;
-  let panel = $state<HTMLDivElement>();
-  let open = $state(false);
-  let closing = $state(false);
+  const surface = new ExpandingSurface({ root: () => root, trigger: () => trigger, collapsed: { height: "0px" } });
   let panelTop = $state(0);
   let panelRight = $state(0);
   // Entries newer than this were unread when the panel opened.
   let seenUpTo = $state(0);
   let now = $state(Date.now());
 
-  const expanded = $derived(open && !closing);
+  const expanded = $derived(surface.expanded);
   const unread = $derived($unreadNotifications.attention + $unreadNotifications.other);
   const triggerLabel = $derived.by(() => {
     if (unread === 0) return t("Notifiche", $language);
@@ -45,72 +37,35 @@
   });
 
   $effect(() => {
-    if (!open) return;
+    if (!surface.open) return;
     const timer = setInterval(() => { now = Date.now(); }, 30000);
-    window.addEventListener("resize", dismiss);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("resize", dismiss);
-    };
+    return () => clearInterval(timer);
   });
 
   async function show(): Promise<void> {
-    if (open) return;
+    if (surface.open) return;
     seenUpTo = get(readNotificationsUpTo);
     now = Date.now();
-    open = true;
     markNotificationsRead();
-    await tick();
-    if (!open || !panel) return;
-    const anchor = root.getBoundingClientRect();
-    panelTop = anchor.bottom;
-    panelRight = window.innerWidth - anchor.right;
-    panel.showPopover();
-    await tick();
-    if (!open || !panel?.isConnected) return;
-    if (duration > 0) panel.animate([collapsed, { height: `${panel.offsetHeight}px` }], { duration, easing });
-    panel.focus({ preventScroll: true });
-  }
-
-  // Collapses the panel back into the bell before removing it.
-  function close(restoreFocus: boolean): void {
-    if (!open || closing) return;
-    if (restoreFocus) trigger.focus();
-    if (duration === 0 || !panel) {
-      open = false;
-      return;
-    }
-    closing = true;
-    const animation = panel.animate([{ height: `${panel.offsetHeight}px` }, collapsed], { duration, easing, fill: "forwards" });
-    animation.onfinish = dismiss;
-  }
-
-  // Closes at once when the window resizes and the panel would no longer line up.
-  function dismiss(): void {
-    open = false;
-    closing = false;
-  }
-
-  function handleKeydown(event: KeyboardEvent): void {
-    if (event.key !== "Escape" || !expanded) return;
-    event.preventDefault();
-    event.stopPropagation();
-    close(true);
+    const panel = await surface.show({
+      place: () => {
+        const anchor = root.getBoundingClientRect();
+        panelTop = anchor.bottom;
+        panelRight = window.innerWidth - anchor.right;
+      },
+    });
+    panel?.focus({ preventScroll: true });
   }
 </script>
 
-<svelte:window onclick={(event) => {
-  if (open && !root?.contains(event.target as Node)) close(false);
-}} onfocusin={(event) => {
-  if (open && !root?.contains(event.target as Node)) close(false);
-}} />
+<svelte:window onclick={surface.closeOutside} onfocusin={surface.closeOutside} />
 
 <!-- The bell box and the panel form one surface: the box becomes the tab the panel hangs from. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={root}
-  onkeydown={handleKeydown}
-  class="relative flex h-control-md shrink-0 items-center p-1 {open ? `rounded-t-card ${openSurface}` : 'legio-glass rounded-card'}"
+  onkeydown={surface.closeOnEscape}
+  class="relative flex h-control-md shrink-0 items-center p-1 {surface.open ? `rounded-t-card ${openSurface}` : 'legio-glass rounded-card'}"
 >
   <button
     bind:this={trigger}
@@ -119,7 +74,7 @@
     aria-haspopup="dialog"
     aria-expanded={expanded}
     aria-controls={panelId}
-    onclick={() => expanded ? close(true) : void show()}
+    onclick={() => expanded ? surface.close(true) : void show()}
     class="relative inline-flex size-control-sm items-center justify-center rounded-control text-legio-fg-muted transition-colors hover:bg-legio-fill-hover hover:text-legio-fg {expanded ? 'bg-legio-fill-hover text-legio-fg' : ''}"
   >
     <Icon name="bell" />
@@ -132,9 +87,9 @@
       </span>
     {/if}
   </button>
-  {#if open}
+  {#if surface.open}
     <div
-      bind:this={panel}
+      bind:this={surface.panel}
       id={panelId}
       popover="manual"
       role="dialog"
@@ -147,7 +102,7 @@
     >
       <div class="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-2">
         <h2 id="{panelId}-title" class="text-sm font-semibold">{t("Notifiche", $language)}</h2>
-        <Button label={t("Cancella tutto", $language)} variant="ghost" size="sm" disabled={$notifications.length === 0} onClick={() => { clearNotifications(); panel?.focus(); }} />
+        <Button label={t("Cancella tutto", $language)} variant="ghost" size="sm" disabled={$notifications.length === 0} onClick={() => { clearNotifications(); surface.panel?.focus(); }} />
       </div>
       {#if $notifications.length === 0}
         <p class="px-4 pt-4 pb-6 text-center text-sm text-legio-fg-subtle">{t("Nessuna notifica in questa sessione.", $language)}</p>

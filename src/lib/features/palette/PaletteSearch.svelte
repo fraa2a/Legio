@@ -2,7 +2,8 @@
   import { tick } from "svelte";
   import { t, language } from "../../i18n";
   import Icon, { type IconName } from "../../components/ui/Icon.svelte";
-  import { reducedMotion } from "../../utils/motion";
+  import { openSurface } from "../../components/ui/expanding-surface.svelte.js";
+  import { popoverDuration, popoverEasing } from "../../utils/motion";
   import { appInfo } from "../../stores/app-info";
   import { diskUsageDialogOpen } from "../../stores/disk-usage";
   import { shortcutsOpen } from "../../stores/shortcuts";
@@ -18,9 +19,6 @@
 
   const listId = $props.id();
   const sectionIcons: Record<Section, IconName> = { home: "home", library: "library", store: "store", mods: "mods", downloads: "downloads" };
-  const duration = reducedMotion ? 0 : 200;
-  // Matches --legio-ease in app.css.
-  const easing = "cubic-bezier(0.2, 0, 0, 1)";
   const collapsed = { height: "0px", paddingTop: "0px", paddingBottom: "0px" };
 
   let root: HTMLDivElement;
@@ -62,17 +60,17 @@
     if (open) return;
     open = true;
     await tick();
-    if (duration > 0 && list) animation = list.animate([collapsed, { height: `${list.offsetHeight}px` }], { duration, easing });
+    if (popoverDuration > 0 && list) animation = list.animate([collapsed, { height: `${list.offsetHeight}px` }], { duration: popoverDuration, easing: popoverEasing });
   }
 
   function hide(): void {
     if (!open || closing) return;
-    if (duration === 0 || !list) {
+    if (popoverDuration === 0 || !list) {
       open = false;
       return;
     }
     closing = true;
-    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration, easing, fill: "forwards" });
+    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration: popoverDuration, easing: popoverEasing, fill: "forwards" });
     animation.onfinish = () => {
       open = false;
       closing = false;
@@ -111,7 +109,7 @@
 
 <div bind:this={root} class="@container relative w-full min-w-0">
   <label for={id} class="sr-only">{t("Cerca giochi, pagine e impostazioni", $language)}</label>
-  <div class="flex h-control-md items-center gap-2.5 px-3 text-legio-fg-subtle {expanded ? 'legio-popover rounded-t-card shadow-xl shadow-black/30 light:shadow-zinc-900/15' : 'legio-glass rounded-card'}">
+  <div class="flex h-control-md items-center gap-2.5 px-3 text-legio-fg-subtle {expanded ? `rounded-t-card ${openSurface}` : 'legio-glass rounded-card'}">
     <span class="shrink-0"><Icon name="search" /></span>
     <input
       {id}
@@ -144,7 +142,7 @@
       tabindex="-1"
       aria-label={t("Risultati", $language)}
       onpointerdown={(event) => event.preventDefault()}
-      class="legio-popover absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-b-card border-t border-legio-line-subtle p-1 shadow-xl shadow-black/30 light:shadow-zinc-900/15"
+      class="absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-b-card border-t border-legio-line-subtle p-1 {openSurface}"
     >
       {#each results as entry, index (entry.id)}
         <button
