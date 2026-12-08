@@ -357,7 +357,7 @@ pub(crate) fn uninstall(
     };
     remove_installation(database, id, &root, &protected)?;
     let mut warnings = Vec::new();
-    if let Err(error) = crate::game_lifecycle::cleanup_removed_game(app, id) {
+    if let Err(error) = cleanup_removed_game(app, id) {
         warnings.push(error);
     }
     if let Err(error) = crate::game_library::sync_default(app) {
@@ -380,11 +380,67 @@ pub async fn uninstall_game(
     .map_err(|e| format!("Game uninstall task failed: {e}"))?
 }
 
+pub(crate) fn cleanup_removed_game(app: &AppHandle, id: &str) -> Result<(), String> {
+    let mut errors = Vec::new();
+    if let Err(error) = app
+        .state::<crate::game_artwork::GameArtworkStore>()
+        .remove_for_game(id)
+    {
+        errors.push(format!("custom artwork: {error}"));
+    }
+    if let Err(error) = crate::desktop_shortcuts::remove(id) {
+        errors.push(format!("desktop shortcuts: {error}"));
+    }
+    match app.path().app_data_dir() {
+        Ok(data_dir) => {
+            if let Err(error) = remove_modding_directory(&data_dir, id) {
+                errors.push(format!("mod profiles: {error}"));
+            }
+        }
+        Err(error) => errors.push(format!("mod profiles: {error}")),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Game was removed, but cleanup failed: {}",
+            errors.join("; ")
+        ))
+    }
+}
+
+fn remove_modding_directory(data_dir: &Path, game_id: &str) -> Result<(), String> {
+    let directory = crate::modding::paths::ModdingPaths::new(data_dir).game_dir(game_id)?;
+    match fs::remove_dir_all(&directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Could not remove {}: {error}", directory.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::database::{CreateGameInput, database_error};
     use rusqlite::params;
+
+    #[test]
+    fn removes_only_the_game_modding_directory() {
+        let data_dir =
+            std::env::temp_dir().join(format!("legio-modding-cleanup-{}", uuid::Uuid::new_v4()));
+        let removed = "00000000-0000-4000-8000-000000000001";
+        let kept = "00000000-0000-4000-8000-000000000002";
+        let games = data_dir.join("modding").join("games");
+        fs::create_dir_all(games.join(removed).join("profiles")).unwrap();
+        fs::create_dir_all(games.join(kept)).unwrap();
+        remove_modding_directory(&data_dir, removed).unwrap();
+        assert!(!games.join(removed).exists());
+        assert!(games.join(kept).exists());
+        remove_modding_directory(&data_dir, removed).unwrap();
+        assert!(remove_modding_directory(&data_dir, "../x").is_err());
+        fs::remove_dir_all(data_dir).unwrap();
+    }
 
     #[test]
     fn system_directory_match() {

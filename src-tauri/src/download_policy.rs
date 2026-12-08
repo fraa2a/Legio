@@ -198,10 +198,7 @@ pub(crate) fn sync(
     queue: &DownloadQueueState,
 ) -> Result<bool, String> {
     let _operation = manager.operation()?;
-    let playing = manager
-        .list()?
-        .iter()
-        .any(|state| state.status != GameStatus::Idle);
+    let playing = manager.any_active()?;
     let jobs = store::policy_jobs(database)?;
     if jobs.is_empty() {
         return Ok(false);
@@ -278,12 +275,7 @@ pub(crate) fn manual_start(
     manager: &GameLaunchManager,
     id: &str,
 ) -> Result<(), String> {
-    if !database.settings()?.download_while_playing
-        && manager
-            .list()?
-            .iter()
-            .any(|state| state.status != GameStatus::Idle)
-    {
+    if !database.settings()?.download_while_playing && manager.any_active()? {
         store::set_manual_override(database, id)?;
     }
     Ok(())
@@ -312,11 +304,7 @@ pub(crate) fn processable(
     {
         return Ok(false);
     }
-    Ok(!database.settings()?.defer_extraction_while_playing
-        || manager
-            .list()?
-            .iter()
-            .all(|state| state.status == GameStatus::Idle))
+    Ok(!database.settings()?.defer_extraction_while_playing || !manager.any_active()?)
 }
 
 pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
