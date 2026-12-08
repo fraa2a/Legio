@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { t, language } from "../../i18n";
+  import { copyToClipboard } from "../../services/clipboard";
   import { showToast } from "../../stores/toast";
+  import { toMessage } from "../../utils/errors";
   import Icon from "./Icon.svelte";
   import IconButton from "./IconButton.svelte";
 
@@ -24,9 +26,9 @@
 
   async function copy(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      showToast(t("Impossibile copiare negli appunti.", $language), "error");
+      await copyToClipboard(text);
+    } catch (error) {
+      showToast(toMessage(error), "error");
       return;
     }
     copied = true;

@@ -106,8 +106,7 @@ pub(super) fn list(database: &Database) -> Result<Vec<DownloadJob>, String> {
     })
 }
 
-/// A row for a new queued job. `update` names the target game and whether
-/// the update was queued automatically.
+/// A row for a new queued job.
 pub(super) struct NewRow<'a> {
     pub id: &'a str,
     pub app_id: u32,
@@ -120,7 +119,7 @@ pub(super) struct NewRow<'a> {
     pub source_verified: bool,
     pub source_id: &'a str,
     pub source_entry_id: Option<&'a str>,
-    pub update: Option<(&'a str, bool)>,
+    pub update: Option<super::UpdateTarget<'a>>,
     pub mirror_plan: Option<String>,
     pub published_size: Option<i64>,
     pub library_id: Option<&'a str>,
@@ -159,8 +158,8 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
                     row.source_verified,
                     row.source_id,
                     row.source_entry_id,
-                    row.update.map(|value| value.0),
-                    row.update.is_some_and(|value| value.1),
+                    row.update.map(|target| target.game_id),
+                    row.update.is_some_and(|target| target.automatic),
                     row.mirror_plan,
                     row.published_size,
                     row.library_id

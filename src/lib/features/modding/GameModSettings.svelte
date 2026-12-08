@@ -8,6 +8,7 @@
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import type { Game } from "../../services/local-state";
   import { buildModSupportReport, openModLog, readModLog } from "../../services/modding";
+  import { copyToClipboard } from "../../services/clipboard";
   import { launchStateByGame } from "../../stores/launch";
   import { bindGame, loadModdableGames, moddableGameById, moddableGames, restoreGameFolder } from "../../stores/modding";
   import { openModManager } from "../../stores/navigation";
@@ -55,12 +56,7 @@
   }
 
   async function copyText(load: () => Promise<string>, done: string): Promise<void> {
-    const text = await load();
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      throw new Error(t("Impossibile copiare negli appunti.", $language));
-    }
+    await copyToClipboard(await load());
     showToast(done, "success");
   }
 

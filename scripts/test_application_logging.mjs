@@ -25,7 +25,7 @@ test("navigation does not wait for logging and ignores superseded requests", asy
   const advance = time => { for (const animation of [...animations]) if (time >= animation.options.duration) animation.finish(); };
   const emptyView = dataModule("export default () => {};");
   const mocks = { "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const pageTransitionDuration = 210;") };
-  for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "GameDetailView"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
+  for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   const { loader, logger } = await fixture(mocks);
   logger.setApplicationLoggingEnabled(true);
   const messages = [];
@@ -314,7 +314,7 @@ test("navigation records library checkpoints without disclosing a selected game 
     "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
   };
   const emptyView = dataModule("export default () => {};");
-  for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "GameDetailView"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
+  for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
     mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   }
   const loader = createModuleLoader(mocks);

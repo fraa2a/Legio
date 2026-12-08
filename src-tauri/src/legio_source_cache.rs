@@ -808,13 +808,22 @@ mod tests {
         assert!(installed.sources[0].is_local);
         assert_eq!(installed.sources[0].name, "converted.json");
         let id = installed.sources[0].id.clone();
-        let job = crate::download_queue::enqueue_from_source(
+        let offer = crate::download_queue::DownloadOffer::resolve(
             &database,
             400,
             "https://example.invalid/a.zip",
             "1",
-            true,
             Some(&id),
+            true,
+        )
+        .unwrap();
+        let job = crate::download_queue::enqueue(
+            &database,
+            crate::download_queue::NewDownload {
+                offer,
+                update: None,
+                library_id: None,
+            },
         )
         .unwrap();
         let sizes = database
@@ -842,27 +851,33 @@ mod tests {
         let source = crate::source_catalog::parse_source(br#"{"name":"SteamGG","downloads":[{"title":"Portal","uris":["https://gofile.io/d/a","https://example.test/other.zip"]}]}"#, &[(400, "Portal".to_owned())]).unwrap();
         insert_catalog(&database, "https://example.test/hydra.json", source, 100).unwrap();
         let source_id = snapshot(&database, 100).unwrap().sources[0].id.clone();
-        assert!(
-            crate::download_queue::enqueue(
+        let resolve = |url: &str, accept_unverified: bool| {
+            crate::download_queue::DownloadOffer::resolve(
                 &database,
                 400,
-                "https://example.test/other.zip",
+                url,
                 "Portal",
-                false
+                Some(&source_id),
+                accept_unverified,
             )
-            .is_err()
-        );
-        let job = crate::download_queue::enqueue_prepared(
+        };
+        assert!(resolve("https://example.test/other.zip", false).is_err());
+        let mut offer = resolve("https://example.test/other.zip", true).unwrap();
+        let checked = crate::link_check::LinkResults::from([
+            (
+                "https://gofile.io/d/a".to_owned(),
+                Err("offline".to_owned()),
+            ),
+            ("https://example.test/other.zip".to_owned(), Ok(123)),
+        ]);
+        offer.keep_checked(&checked).unwrap();
+        let job = crate::download_queue::enqueue(
             &database,
-            400,
-            "https://example.test/other.zip",
-            "Portal",
-            true,
-            Some(&source_id),
-            None,
-            Some(123),
-            crate::download_queue::PlanChoice::Derived,
-            None,
+            crate::download_queue::NewDownload {
+                offer,
+                update: None,
+                library_id: None,
+            },
         )
         .unwrap();
         let stored = database
@@ -883,21 +898,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(stored, ("https://example.test/other.zip".into(), 123, None));
-        assert!(
-            crate::download_queue::enqueue_prepared(
-                &database,
-                400,
-                "https://attacker.test/other.zip",
-                "Portal",
-                true,
-                Some(&source_id),
-                None,
-                Some(123),
-                crate::download_queue::PlanChoice::Derived,
-                None
-            )
-            .is_err()
-        );
+        assert!(resolve("https://attacker.test/other.zip", true).is_err());
         assert_eq!(
             cached_rows(&database).unwrap()[0].manifest.unverified[0]
                 .download
