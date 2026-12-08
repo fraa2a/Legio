@@ -216,17 +216,23 @@ fn enqueue_update(
         .chain(&origin.manifest.unverified)
         .find(|entry| entry.id.as_deref() == Some(&update.entry_id))
         .ok_or("Release is no longer available")?;
-    let job = crate::download_queue::enqueue_with_target(
+    let offer = crate::download_queue::DownloadOffer::resolve(
         database,
         update.steam_app_id,
         &entry.download.url,
         &entry.release.version,
-        accept_unverified,
         Some(&update.source_id),
-        Some((game_id, automatic)),
+        accept_unverified,
     )?;
-    let id = job.id().to_owned();
-    Ok(id)
+    let job = crate::download_queue::enqueue(
+        database,
+        crate::download_queue::NewDownload {
+            offer,
+            update: Some(crate::download_queue::UpdateTarget { game_id, automatic }),
+            library_id: None,
+        },
+    )?;
+    Ok(job.id().to_owned())
 }
 
 #[tauri::command]
