@@ -49,15 +49,6 @@ impl DownloadQueueState {
         Ok(self.job_files(id)?.path(extension))
     }
 
-    pub(super) fn part_path(
-        &self,
-        id: &str,
-        index: usize,
-        finished: bool,
-    ) -> Result<PathBuf, String> {
-        Ok(self.job_files(id)?.part_path(index, finished))
-    }
-
     pub(super) fn part_paths(&self, id: &str, layout: &PartLayout) -> Result<Vec<PathBuf>, String> {
         let files = self.job_files(id)?;
         Ok((0..layout.parts.len())

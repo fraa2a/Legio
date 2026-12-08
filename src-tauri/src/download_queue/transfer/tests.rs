@@ -878,7 +878,7 @@ fn multipart_job_downloads_every_part_and_extracts_them_together() {
     );
     for (index, (_, bytes)) in parts.iter().enumerate() {
         assert_eq!(
-            &fs::read(queue.part_path(&job.id, index, true).unwrap()).unwrap(),
+            &fs::read(queue.job_files(&job.id).unwrap().part_path(index, true)).unwrap(),
             bytes
         );
     }
@@ -940,7 +940,7 @@ fn a_failed_part_is_retried_without_downloading_finished_parts_again() {
     );
     for (index, (_, bytes)) in parts.iter().enumerate() {
         assert_eq!(
-            &fs::read(queue.part_path(&job.id, index, true).unwrap()).unwrap(),
+            &fs::read(queue.job_files(&job.id).unwrap().part_path(index, true)).unwrap(),
             bytes
         );
     }
@@ -979,9 +979,13 @@ fn restart_continues_from_the_first_incomplete_part() {
             Ok(())
         })
         .unwrap();
-    fs::write(queue.part_path(&job.id, 0, true).unwrap(), &parts[0].1).unwrap();
     fs::write(
-        queue.part_path(&job.id, 1, false).unwrap(),
+        queue.job_files(&job.id).unwrap().part_path(0, true),
+        &parts[0].1,
+    )
+    .unwrap();
+    fs::write(
+        queue.job_files(&job.id).unwrap().part_path(1, false),
         &parts[1].1[..500],
     )
     .unwrap();
@@ -1007,7 +1011,7 @@ fn restart_continues_from_the_first_incomplete_part() {
         vec!["get game.part2.rar from 500", "get game.part3.rar"]
     );
     assert_eq!(
-        &fs::read(queue.part_path(&job.id, 1, true).unwrap()).unwrap(),
+        &fs::read(queue.job_files(&job.id).unwrap().part_path(1, true)).unwrap(),
         &parts[1].1
     );
     drop(database);
@@ -1042,16 +1046,17 @@ fn an_incomplete_set_fails_with_the_missing_part() {
 fn cancelling_removes_every_part_file() {
     let (database, queue, job, directory) = downloaded_fixture();
     let files = [
-        queue.part_path(&job.id, 0, true).unwrap(),
-        queue.part_path(&job.id, 1, true).unwrap(),
-        queue.part_path(&job.id, 2, false).unwrap(),
+        queue.job_files(&job.id).unwrap().part_path(0, true),
+        queue.job_files(&job.id).unwrap().part_path(1, true),
+        queue.job_files(&job.id).unwrap().part_path(2, false),
     ];
     for file in &files {
         fs::write(file, b"part").unwrap();
     }
     let unrelated = queue
-        .part_path(&Uuid::new_v4().to_string(), 0, true)
-        .unwrap();
+        .job_files(&Uuid::new_v4().to_string())
+        .unwrap()
+        .part_path(0, true);
     fs::write(&unrelated, b"other").unwrap();
     set_status(&database, &job.id, DownloadStatus::Cancelled);
     clean_cancelled(&queue, &database).unwrap();
