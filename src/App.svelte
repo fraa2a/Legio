@@ -6,6 +6,7 @@
   import { adjustAccent } from "./lib/services/game-accent";
   import { appInfo } from "./lib/stores/app-info";
   import { isHyprland } from "./lib/services/app";
+  import { prefersDark } from "./lib/stores/color-scheme";
   import AppBackground from "./lib/components/layout/AppBackground.svelte";
   import { startArtworkSelectionTracking } from "./lib/services/artwork-work";
   import { onMount } from "svelte";
@@ -47,8 +48,7 @@
   const backgroundActive = derived([windowActive, hasRunningGame], ([$active, $running]) => $active && !$running);
   const appearance = $derived($appearancePreview?.appearance ?? $settings.data.appearance);
   const theme = $derived($appearancePreview?.theme ?? $settings.data.theme);
-  let prefersDark = $state(window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const palette = $derived(activePalette(theme, prefersDark));
+  const palette = $derived(activePalette(theme, $prefersDark));
   const gameAccent = $derived(appearance.gameAccent && $gameArtColor !== null ? adjustAccent($gameArtColor.color, palette.palette, palette.scheme) : null);
   const accent = $derived(gameAccent ?? resolvedAccent(palette, appearance));
 
@@ -69,25 +69,17 @@
       : () => {};
     if (import.meta.env.PROD) void checkForAppUpdateWhenEnabled();
 
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const updateSystemTheme = () => {
-      prefersDark = media.matches;
-    };
-
-    media.addEventListener("change", updateSystemTheme);
-
     return () => {
       stopArtworkSelection();
       stopArtworkDisplays();
       stopMedia();
       stopUpdateChecks();
       stopNotificationEvents();
-      media.removeEventListener("change", updateSystemTheme);
     };
   });
 
   $effect(() => {
-    applyAppearance(document.documentElement, theme, appearance, prefersDark,
+    applyAppearance(document.documentElement, theme, appearance, $prefersDark,
       isHyprland($appInfo.data), gameAccent);
   });
 

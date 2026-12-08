@@ -98,23 +98,29 @@
     void updates.load();
   });
 
+  // Lives outside the effect so a list reload neither refetches nor discards details still in flight.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- must not become an effect dependency
+  const pendingDetails = new Set<string>();
+  let destroyed = false;
+
+  $effect(() => () => { destroyed = true; });
+
   $effect(() => {
     const list = $mods.data;
     const community = ecosystemGameId;
-    let cancelled = false;
     const known = untrack(() => details);
     for (const mod of list) {
       const key = modKey(mod.fullName);
-      if (!mod.onlineSource || key in known) continue;
+      if (!mod.onlineSource || key in known || pendingDetails.has(key)) continue;
+      pendingDetails.add(key);
       packageDetails(community, mod.fullName).then(
-        (value) => { if (!cancelled) details = { ...details, [key]: value }; },
+        (value) => { if (!destroyed) details = { ...details, [key]: value }; },
         (error: unknown) => {
           console.warn("Could not read mod details", error);
-          if (!cancelled) details = { ...details, [key]: null };
+          if (!destroyed) details = { ...details, [key]: null };
         },
-      );
+      ).finally(() => pendingDetails.delete(key));
     }
-    return () => { cancelled = true; };
   });
 
   const removeDependents = $derived(removeTarget?.dependents ?? []);

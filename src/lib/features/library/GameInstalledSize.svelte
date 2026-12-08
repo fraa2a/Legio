@@ -16,7 +16,7 @@
   $effect(() => {
     if (!hasFolder || size !== undefined || $diskUsage.status !== "ready" || $diskUsage.data.computing || requestedFor === game.id) return;
     requestedFor = game.id;
-    // A failure leaves the line hidden; the size dialog reports it.
+    // invoke() logs a failure; the line stays hidden.
     void requestDiskUsage(game.id).catch(() => {});
   });
 </script>

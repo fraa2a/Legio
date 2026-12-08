@@ -11,6 +11,7 @@
   import { appearancePreview } from "../../stores/appearance";
   import { appInfo } from "../../stores/app-info";
   import { isHyprland } from "../../services/app";
+  import { prefersDark } from "../../stores/color-scheme";
   import { settings, updateSettings } from "../../stores/settings";
   import Icon from "../../components/ui/Icon.svelte";
   import RadioCard from "../../components/ui/RadioCard.svelte";
@@ -62,7 +63,7 @@
   let disposed = false;
 
   const serialized = $derived(JSON.stringify({ theme, appearance: draft }));
-  const paletteAccent = $derived(activePalette(theme, document.documentElement.dataset.theme !== "light").palette.accent);
+  const paletteAccent = $derived(activePalette(theme, $prefersDark).palette.accent);
   const dirty = $derived(serialized !== baseline);
   const backgroundId = $derived(draft.background);
   const hyprland = $derived(isHyprland($appInfo.data));
