@@ -1339,12 +1339,33 @@ mod tests {
         database.save_settings(settings).unwrap();
         let first = uuid::Uuid::new_v4().to_string();
         let next = uuid::Uuid::new_v4().to_string();
-        database.with_connection(|c| {
-            for (id, target, status, position) in [(&first, Some(game.id.as_str()), "downloading", 1), (&next, None, "queued", 2)] {
-                c.execute("INSERT INTO downloads (id,steam_app_id,name,release_version,url,sha256,size_bytes,status,created_at,updated_at,target_game_id,queue_position,automatic_update) VALUES (?1,400,'Game','2','https://example.test/game.zip','',10,?2,1,1,?3,?4,1)", rusqlite::params![id,status,target,position]).map_err(crate::database::database_error)?;
+        for (id, target, status, position) in [
+            (
+                &first,
+                Some(game.id.as_str()),
+                crate::download_queue::DownloadStatus::Downloading,
+                1,
+            ),
+            (
+                &next,
+                None,
+                crate::download_queue::DownloadStatus::Queued,
+                2,
+            ),
+        ] {
+            let row = crate::download_queue::store::TestDownload::new(id, status)
+                .app(400)
+                .version("2")
+                .size(10)
+                .position(position)
+                .automatic();
+            match target {
+                Some(game_id) => row.update_of(game_id),
+                None => row,
             }
-            Ok(())
-        }).unwrap();
+            .insert(&database)
+            .unwrap();
+        }
         manager
             .reserve_launch(
                 &game.id,
@@ -1415,12 +1436,21 @@ mod tests {
         database.save_settings(settings).unwrap();
         let first = uuid::Uuid::new_v4().to_string();
         let next = uuid::Uuid::new_v4().to_string();
-        database.with_connection(|c| {
-            for (id, target) in [(&first, Some(game.id.as_str())), (&next, None)] {
-                c.execute("INSERT INTO downloads (id,steam_app_id,name,release_version,url,sha256,size_bytes,status,created_at,updated_at,target_game_id) VALUES (?1,400,'Game','2','https://example.test/game.zip','',10,'queued',1,1,?2)", rusqlite::params![id,target]).map_err(crate::database::database_error)?;
+        for (id, target) in [(&first, Some(game.id.as_str())), (&next, None)] {
+            let row = crate::download_queue::store::TestDownload::new(
+                id,
+                crate::download_queue::DownloadStatus::Queued,
+            )
+            .app(400)
+            .version("2")
+            .size(10);
+            match target {
+                Some(game_id) => row.update_of(game_id),
+                None => row,
             }
-            Ok(())
-        }).unwrap();
+            .insert(&database)
+            .unwrap();
+        }
         manager
             .reserve_launch(
                 &game.id,

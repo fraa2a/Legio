@@ -492,8 +492,18 @@ mod tests {
         let job = uuid::Uuid::new_v4().to_string();
         database.with_connection(|connection| {
             connection.execute("UPDATE games SET executable_path = ?2, installation_root = ?3 WHERE id = ?1", rusqlite::params![game.id, target.join("game.exe").to_string_lossy(), target.to_string_lossy()]).unwrap();
-            connection.execute("INSERT INTO downloads (id,steam_app_id,name,release_version,url,sha256,size_bytes,status,created_at,updated_at,staged_path,target_game_id) VALUES (?1,400,'Game','2','https://example.test/game.zip','',1,'staged',1,1,?2,?3)", rusqlite::params![job, stage.to_string_lossy(), game.id]).unwrap(); Ok(())
+            Ok(())
         }).unwrap();
+        crate::download_queue::store::TestDownload::new(
+            &job,
+            crate::download_queue::DownloadStatus::Staged,
+        )
+        .app(400)
+        .version("2")
+        .staged_at(&stage)
+        .update_of(&game.id)
+        .insert(&database)
+        .unwrap();
         (root, database, game.id, job)
     }
     #[test]

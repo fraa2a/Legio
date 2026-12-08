@@ -168,19 +168,17 @@ mod tests {
                         params![&game.id, executable.to_string_lossy()],
                     )
                     .map_err(|error| error.to_string())?;
-                connection
-                    .execute(
-                        "INSERT INTO downloads
-                         (id, steam_app_id, name, release_version, url, sha256, size_bytes,
-                          status, created_at, updated_at, final_path)
-                         VALUES (?1, 42, 'Game', '1', 'https://example.test/game', 'hash', 1,
-                                 'installed', 1, 1, ?2)",
-                        params![&game.id, install.to_string_lossy()],
-                    )
-                    .map_err(|error| error.to_string())?;
                 Ok(())
             })
             .unwrap();
+        crate::download_queue::store::TestDownload::new(
+            &game.id,
+            crate::download_queue::DownloadStatus::Installed,
+        )
+        .sha256("hash")
+        .installed_at(&install)
+        .insert(&database)
+        .unwrap();
         assert!(detected(&database, &database.game(&game.id).unwrap()).unwrap());
         drop(database);
         fs::remove_dir_all(root).unwrap();

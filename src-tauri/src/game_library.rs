@@ -1313,14 +1313,19 @@ mod tests {
                     [&broken.id],
                 )
                 .map_err(database_error)?;
-                c.execute(
-                    "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256, size_bytes, downloaded_bytes, status, created_at, updated_at, install_token) VALUES (?1, 42, 'Game', '1', 'https://example.test/game.zip', 'hash', 4, 4, 'installed', 1, 1, 'token')",
-                    [&id],
-                )
-                .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
+        crate::download_queue::store::TestDownload::new(
+            &id,
+            crate::download_queue::DownloadStatus::Installed,
+        )
+        .sha256("hash")
+        .size(4)
+        .downloaded(4)
+        .install_token("token")
+        .insert(&database)
+        .unwrap();
         assert!(adopt_existing(&database).unwrap_err().contains("Broken"));
         assert!(!root.join(".legio-install-intent").exists());
         let token: Option<String> = database
@@ -1913,18 +1918,16 @@ mod tests {
         let default_root = dunce::canonicalize(directory.join("games")).unwrap();
         sync(&database, &default_root).unwrap();
         let added = add_library(&database, &directory, "drive").unwrap();
-        database
-            .with_connection(|c| {
-                for (id, status) in [("active", "queued"), ("failed", "failed")] {
-                    c.execute(
-                        "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256, size_bytes, status, created_at, updated_at, library_id) VALUES (?1, 42, 'Game', '1', 'https://example.test/game.zip', '', 4, ?2, 1, 1, ?3)",
-                        params![id, status, added],
-                    )
-                    .map_err(database_error)?;
-                }
-                Ok(())
-            })
-            .unwrap();
+        for (id, status) in [
+            ("active", crate::download_queue::DownloadStatus::Queued),
+            ("failed", crate::download_queue::DownloadStatus::Failed),
+        ] {
+            crate::download_queue::store::TestDownload::new(id, status)
+                .size(4)
+                .library(&added)
+                .insert(&database)
+                .unwrap();
+        }
         assert_eq!(
             remove(&database, &added, &default_root).unwrap_err(),
             "Finish or cancel the downloads for this library first"

@@ -781,14 +781,18 @@ mod tests {
         let stage = data_dir.join("downloads").join(format!("{id}.stage"));
         fs::create_dir_all(stage.join("bin")).unwrap();
         fs::write(stage.join("bin/game.exe"), b"game").unwrap();
-        database.with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256, size_bytes, downloaded_bytes, status, created_at, updated_at, staged_path)
-                 VALUES (?1, 42, 'Test Game', '1.0', 'https://example.test/game.zip', 'hash', 4, 4, 'staged', 1, 1, ?2)",
-                params![id, stage.to_string_lossy()],
-            ).map_err(database_error)?;
-            Ok(())
-        }).unwrap();
+        crate::download_queue::store::TestDownload::new(
+            &id,
+            crate::download_queue::DownloadStatus::Staged,
+        )
+        .name("Test Game")
+        .version("1.0")
+        .sha256("hash")
+        .size(4)
+        .downloaded(4)
+        .staged_at(&stage)
+        .insert(&database)
+        .unwrap();
         (database, data_dir, id)
     }
 

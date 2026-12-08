@@ -582,10 +582,14 @@ mod tests {
     #[test]
     fn pending_updates_prevent_file_deletion() {
         let f = Fixture::new();
-        f.database.with_connection(|connection| {
-            connection.execute("INSERT INTO downloads (id,steam_app_id,name,release_version,url,sha256,size_bytes,status,created_at,updated_at,target_game_id) VALUES (?1,400,'Game','1','https://example.org/game.zip','',1,'paused',0,0,?2)", params![uuid::Uuid::new_v4().to_string(), f.id]).map_err(database_error)?;
-            Ok(())
-        }).unwrap();
+        crate::download_queue::store::TestDownload::new(
+            &uuid::Uuid::new_v4().to_string(),
+            crate::download_queue::DownloadStatus::Paused,
+        )
+        .app(400)
+        .update_of(&f.id)
+        .insert(&f.database)
+        .unwrap();
         assert!(remove_installation(&f.database, &f.id, &f.directory, &[]).is_err());
         assert!(f.directory.join("bin/game.exe").is_file());
         assert!(f.database.game(&f.id).is_ok());
