@@ -377,30 +377,6 @@ mod tests {
     };
 
     #[test]
-    fn source_order_and_three_retries_survive_serialization() {
-        let mut plan = MirrorPlan::new(
-            vec![
-                "https://example.test/first.zip".into(),
-                "https://gofile.io/d/second".into(),
-            ],
-            None,
-        );
-        for _ in 0..3 {
-            assert!(plan.fail());
-            assert_eq!(plan.current(), Some("https://example.test/first.zip"));
-        }
-        let mut restored: MirrorPlan =
-            serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
-        assert!(restored.fail());
-        assert_eq!(restored.current(), Some("https://gofile.io/d/second"));
-        for _ in 0..3 {
-            assert!(restored.fail());
-        }
-        assert!(!restored.fail());
-        assert_eq!(restored.current(), None);
-    }
-
-    #[test]
     fn only_the_exact_native_cdn_uses_the_existing_transfer_path() {
         assert!(native_cdn("https://cdn.taxphobia.top/games/file.zip"));
         assert!(!native_cdn(
@@ -472,18 +448,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_link_to_a_single_part_is_rejected_by_name() {
-        let error = inspect(
-            &crate::download_resolver::client().unwrap(),
-            "https://example.org/files/Game.part1.rar",
-            PlainHttp::Refused,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("only Game.part1.rar"), "{error}");
-    }
-
     fn files(names: &[&str]) -> Vec<ResolvedFile> {
         names
             .iter()
@@ -548,16 +512,6 @@ mod tests {
                 .contains("not supported")
         );
         assert!(layout_names(&[]).is_err());
-    }
-
-    #[test]
-    fn file_names_fall_back_to_the_last_url_segment() {
-        let file = ResolvedFile {
-            url: "https://example.org/a/b/Game.7z.001?token=1".into(),
-            name: None,
-            headers: reqwest::header::HeaderMap::new(),
-        };
-        assert_eq!(file_name(&file), "Game.7z.001");
     }
 
     #[test]

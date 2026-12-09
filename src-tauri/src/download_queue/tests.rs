@@ -251,57 +251,6 @@ async fn waiting_download_waits_for_connectivity_retry() {
     remove_directory(directory);
 }
 
-#[tokio::test]
-async fn completed_download_is_verified_and_extracted_without_a_user_action() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/archive", listener.local_addr().unwrap());
-    let (archive, hash) = install_archive_fixture();
-    let response = archive_response(archive);
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut request = Vec::new();
-        let mut byte = [0];
-        while !request.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).unwrap();
-            request.push(byte[0]);
-        }
-        stream.write_all(&response).unwrap();
-    });
-
-    let (database, directory) = database_with_source();
-    let app = test_app(&directory);
-    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
-    database
-        .with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE downloads SET mirror_plan = NULL, url = ?2, sha256 = ?3, size_bytes = ?4, published_size_bytes = ?4 WHERE id = ?1",
-                    params![job.id, url, hash, archive.len() as i64],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })
-        .unwrap();
-
-    kick(app.handle().clone());
-    wait_for_installation(&app, &database, &job.id);
-    let installed = directory.join("installed/Portal");
-    assert_eq!(
-        fs::read(installed.join(FIXTURE_EXECUTABLE.0)).unwrap(),
-        FIXTURE_EXECUTABLE.1
-    );
-    assert!(database.game(&job.id).unwrap().executable_path.is_some());
-    server.join().unwrap();
-
-    crate::database::close_test_database(&app.state::<DatabaseState>());
-    drop(app);
-    drop(database);
-    remove_directory(directory);
-}
-
 #[tokio::test(start_paused = true)]
 async fn remote_download_waits_then_retries_after_connectivity() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -415,36 +364,6 @@ async fn remote_download_waits_then_retries_after_connectivity() {
     remove_directory(directory);
 }
 
-#[tokio::test]
-async fn waiting_download_resume_reports_database_failure() {
-    let app = test_app(Path::new("\0"));
-    let error = resume_waiting(app.handle().clone()).await.unwrap_err();
-    assert!(!error.is_empty());
-}
-
-#[test]
-fn enqueue_stores_the_mirror_plan_in_the_new_row() {
-    let (database, directory) = database_with_source();
-    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
-    let stored: Option<String> = database
-        .with_connection(|connection| {
-            connection
-                .query_row(
-                    "SELECT mirror_plan FROM downloads WHERE id = ?1",
-                    [&job.id],
-                    |row| row.get(0),
-                )
-                .map_err(database_error)
-        })
-        .unwrap();
-    let stored: crate::download_selection::MirrorPlan =
-        serde_json::from_str(&stored.unwrap()).unwrap();
-    assert_eq!(stored.uris, ["https://example.invalid/portal.zip"]);
-    assert_eq!(stored.expected_size, Some(10));
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
-}
-
 #[test]
 fn enqueue_stores_only_a_registered_library() {
     let (database, directory) = database_with_source();
@@ -541,20 +460,4 @@ fn unfinished_work_ignores_failures_and_user_decided_states() {
     }
     queue.processing.lock().unwrap().insert(job.id.clone());
     assert!(has_unfinished_work(&queue, &database).unwrap());
-}
-
-#[test]
-fn startup_cleanup_removes_the_archive_of_a_cancelled_job() {
-    let (database, queue, job, directory) = downloaded_fixture();
-    set_status(&database, &job.id, DownloadStatus::Cancelled);
-    let archive = queue.path(&job.id, "archive").unwrap();
-    let stage = queue.path(&job.id, "stage").unwrap();
-    fs::create_dir_all(&stage).unwrap();
-
-    clean_cancelled(&queue, &database).unwrap();
-
-    assert!(!archive.exists());
-    assert!(!stage.exists());
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
 }

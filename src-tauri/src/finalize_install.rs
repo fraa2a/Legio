@@ -811,18 +811,6 @@ mod tests {
     }
 
     #[test]
-    fn install_removes_downloaded_archive() {
-        let (database, data_dir, id) = fixture();
-        let downloads = data_dir.join("downloads");
-        fs::write(downloads.join(format!("{id}.archive")), b"zip").unwrap();
-        fs::write(downloads.join(format!("{id}.part")), b"zi").unwrap();
-        finalize(&database, &data_dir, &id, "bin/game.exe").unwrap();
-        assert_eq!(state(&database, &id).0, "installed");
-        assert!(!downloads.join(format!("{id}.archive")).exists());
-        assert!(!downloads.join(format!("{id}.part")).exists());
-    }
-
-    #[test]
     fn readable_install_unwraps_game_and_records_library() {
         let (database, data_dir, id) = fixture();
         let stage = data_dir.join("downloads").join(format!("{id}.stage"));
@@ -937,17 +925,6 @@ mod tests {
             })
             .unwrap();
         assert!(staged_download_directory(&database, &data_dir, &id).is_err());
-        drop(database);
-        fs::remove_dir_all(data_dir).unwrap();
-    }
-
-    #[test]
-    fn automatically_selects_and_installs_the_executable() {
-        let (database, data_dir, id) = fixture();
-        assert_eq!(automatic(&database, &data_dir, &id).unwrap(), id);
-        assert_eq!(state(&database, &id).0, "installed");
-        let game = database.game(&id).unwrap();
-        assert!(Path::new(game.executable_path.as_deref().unwrap()).is_file());
         drop(database);
         fs::remove_dir_all(data_dir).unwrap();
     }

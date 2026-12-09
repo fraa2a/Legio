@@ -1058,10 +1058,13 @@ fn cancelling_removes_every_part_file() {
         .unwrap()
         .part_path(0, true);
     fs::write(&unrelated, b"other").unwrap();
+    let stage = queue.path(&job.id, "stage").unwrap();
+    fs::create_dir_all(&stage).unwrap();
     set_status(&database, &job.id, DownloadStatus::Cancelled);
     clean_cancelled(&queue, &database).unwrap();
     assert!(files.iter().all(|file| !file.exists()));
     assert!(!queue.path(&job.id, "archive").unwrap().exists());
+    assert!(!stage.exists());
     assert!(unrelated.exists());
     drop(database);
     fs::remove_dir_all(directory).unwrap();

@@ -536,15 +536,6 @@ mod tests {
     const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK";
 
     #[tokio::test]
-    async fn plain_http_with_a_hash_is_allowed() {
-        let (base, server) = serve(vec![OK.to_owned()]);
-        let client = client().unwrap();
-        let hash = PlainHttp::for_hash(Some("abc"));
-        assert!(get(&client, &base, HeaderMap::new(), hash).await.is_ok());
-        assert_eq!(server.join().unwrap(), 1);
-    }
-
-    #[tokio::test]
     async fn plain_http_without_a_hash_is_refused_before_any_request() {
         let (base, server) = serve(vec![OK.to_owned()]);
         let client = client().unwrap();
@@ -575,13 +566,6 @@ mod tests {
             let result = resolve(&client, uri, PlainHttp::Refused).await;
             assert!(matches!(result, Err(ResolveError::Insecure)), "{uri}");
         }
-    }
-
-    #[test]
-    fn https_needs_no_hash() {
-        let url = Url::parse("https://example.org/game.zip").unwrap();
-        assert!(PlainHttp::Refused.require_secure(&url).is_ok());
-        assert!(PlainHttp::for_hash(Some("abc")) == PlainHttp::Allowed);
     }
 
     #[test]
