@@ -413,7 +413,6 @@ mod tests {
     fn settings_outside_the_allowlist_never_reach_the_bundle() {
         let settings = Settings {
             download_path: Some("/mnt/SENTINEL_PATH/games".to_owned()),
-            store_sort: "SENTINEL_SORT".to_owned(),
             ..Settings::default()
         };
         let mut input = inputs(Vec::new());

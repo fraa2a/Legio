@@ -271,10 +271,10 @@ pub struct Settings {
     pub steam_library_poll_minutes: u32,
     #[serde(default = "default_true")]
     pub sync_steam_games: bool,
-    #[serde(default = "default_store_sort")]
-    pub store_sort: String,
-    #[serde(default = "default_store_availability")]
-    pub store_availability: String,
+    #[serde(default)]
+    pub store_sort: crate::catalog::CatalogSort,
+    #[serde(default)]
+    pub store_availability: crate::catalog::CatalogAvailability,
     #[serde(default)]
     pub download_path: Option<String>,
     #[serde(default = "default_true")]
@@ -395,14 +395,6 @@ fn default_steam_library_poll_minutes() -> u32 {
     DEFAULT_STEAM_LIBRARY_POLL_MINUTES
 }
 
-fn default_store_sort() -> String {
-    "relevance".to_owned()
-}
-
-fn default_store_availability() -> String {
-    "all".to_owned()
-}
-
 fn validate_steam_library_poll_minutes(minutes: u32) -> Result<(), String> {
     if (MIN_STEAM_LIBRARY_POLL_MINUTES..=MAX_STEAM_LIBRARY_POLL_MINUTES).contains(&minutes) {
         Ok(())
@@ -423,8 +415,8 @@ impl Default for Settings {
             language: crate::locale::LanguagePreference::System,
             steam_library_poll_minutes: DEFAULT_STEAM_LIBRARY_POLL_MINUTES,
             sync_steam_games: true,
-            store_sort: default_store_sort(),
-            store_availability: default_store_availability(),
+            store_sort: crate::catalog::CatalogSort::default(),
+            store_availability: crate::catalog::CatalogAvailability::default(),
             download_path: None,
             close_to_tray: true,
             hide_on_game_start: true,
@@ -748,18 +740,6 @@ impl Database {
         crate::appearance::validate(&settings.appearance)?;
         validate_steam_library_poll_minutes(settings.steam_library_poll_minutes)?;
         validate_library_view(&settings.library_view)?;
-        if !matches!(
-            settings.store_sort.as_str(),
-            "relevance" | "name_asc" | "name_desc"
-        ) {
-            return Err("Invalid Store sort preference".to_owned());
-        }
-        if !matches!(
-            settings.store_availability.as_str(),
-            "all" | "available" | "verified"
-        ) {
-            return Err("Invalid Store availability preference".to_owned());
-        }
         if settings
             .pending_update_notes
             .as_ref()
@@ -2888,8 +2868,8 @@ mod tests {
             },
             sidebar_collapsed: false,
             sync_steam_games: false,
-            store_sort: "name_desc".to_owned(),
-            store_availability: "verified".to_owned(),
+            store_sort: crate::catalog::CatalogSort::NameDesc,
+            store_availability: crate::catalog::CatalogAvailability::Verified,
             verify_verified_downloads: false,
             ..Settings::default()
         };
