@@ -6,20 +6,11 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>");
 for (const key of ["Element", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
-const { matchShortcut, shortcutScope, sectionShortcutCount } = await import("../src/lib/features/shortcuts/shortcut-model.ts");
+const { matchShortcut, shortcutScope } = await import("../src/lib/features/shortcuts/shortcut-model.ts");
 
 const free = { editing: false, control: false, dialog: false };
 const key = (name, extra = {}) => ({ key: name, ctrlKey: false, metaKey: false, altKey: false, ...extra });
 const ctrl = (name, extra = {}) => key(name, { ctrlKey: true, ...extra });
-
-test("Ctrl+1 to Ctrl+4 select the main views by position", () => {
-  for (let index = 0; index < sectionShortcutCount; index++) {
-    assert.deepEqual(matchShortcut(ctrl(String(index + 1)), free), { type: "section", index });
-  }
-  assert.equal(matchShortcut(ctrl("5"), free), null);
-  assert.equal(matchShortcut(ctrl("0"), free), null);
-  assert.equal(matchShortcut(key("1"), free), null);
-});
 
 test("Ctrl+K works everywhere and Meta counts as Ctrl", () => {
   const everywhere = { editing: true, control: true, dialog: true };

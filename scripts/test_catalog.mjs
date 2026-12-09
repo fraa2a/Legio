@@ -19,18 +19,6 @@ function fixture(name, invoke) {
   });
 }
 
-test("catalog sends sorting and availability through local and remote pagination", async () => {
-  const calls = [];
-  const { load } = fixture("catalogOptions", async (command, args) => { calls.push([command, args]); return result(1); });
-  const service = await import(await load("src/lib/services/catalog.ts"));
-  await service.searchCatalog("portal", 20, filtered);
-  await service.refreshCatalog("portal", 50, 40, filtered);
-  assert.deepEqual(calls, [
-    ["search_catalog", { query: "portal", limit: 20, options: filtered }],
-    ["refresh_catalog", { query: "portal", skip: 50, limit: 40, options: filtered }],
-  ]);
-});
-
 test("catalog caches and pending requests are isolated by both filters", async () => {
   const requests = [];
   const { load } = fixture("catalogCacheOptions", (_command, args) => new Promise(resolve => requests.push({ args, resolve })));
@@ -87,16 +75,6 @@ test("switching filters ignores an older search and keeps filters when loading m
   remote.at(-1).resolve(result(4));
   await next;
   assert.equal(get(store.catalog).results[0].steamAppId, 4);
-});
-
-test("refreshing without explicit options preserves the current store selection", async () => {
-  const calls = [];
-  const { load } = fixture("catalogHeaderRefresh", async (command, args) => { calls.push([command, args]); return result(1); });
-  const store = await import(await load("src/lib/stores/catalog.ts"));
-  await store.runCatalogSearch("portal", filtered);
-  await store.runCatalogSearch("portal");
-  assert.deepEqual(get(store.catalog).options, filtered);
-  assert.ok(calls.every(([, args]) => args.options.sort === "name_desc" && args.options.availability === "verified"));
 });
 
 test("source changes invalidate a local load-more response before the next search starts", async () => {

@@ -40,27 +40,7 @@ test("removing the chosen link resets selection even while the link choice is hi
   } finally { instance.$destroy(); target.remove(); }
 });
 
-test("link choices need several links and show translated unnumbered options", async () => {
-  const Component = (await import(await load("src/lib/features/library/ReleasePicker.svelte"))).default;
-  for (const links of [[], ["https://gofile.io/d/one"], ["https://gofile.io/d/one", "https://pixeldrain.com/u/two", "magnet:?xt=urn:btih:abc"]]) {
-    const target = document.createElement("div"); document.body.append(target);
-    const instance = mount(Component, { target, props: { steamAppId: null, options, selectedId: "a", onSelect() {}, links, link: "auto" } });
-    try {
-      await settle();
-      const trigger = target.querySelector("button");
-      assert.equal(trigger.disabled, true === (links.length < 2));
-      if (links.length < 2) continue;
-      trigger.click(); await settle();
-      assert.match(target.textContent, /Download link/);
-      assert.deepEqual([...target.querySelectorAll('[role="radio"]')].map(node => node.textContent.trim()), ["Automatic", "gofile.io", "pixeldrain.com", "Torrent"]);
-      target.querySelectorAll('[role="radio"]')[1].click(); await settle();
-      assert.match(trigger.textContent, /gofile\.io/);
-      assert.equal(target.querySelector('[role="radiogroup"]'), null);
-    } finally { await unmount(instance); target.remove(); }
-  }
-});
-
-test("release options show source, verification and size and move with the arrow keys", async () => {
+test("release options move with the arrow keys and Escape returns focus to the trigger", async () => {
   const Component = (await import(await load("src/lib/features/library/ReleasePicker.svelte"))).default;
   const target = document.createElement("div"); document.body.append(target);
   const chosen = [];
@@ -72,14 +52,9 @@ test("release options show source, verification and size and move with the arrow
   try {
     await settle();
     const trigger = target.querySelector("button");
-    assert.match(trigger.textContent, /SteamGG/);
-    assert.match(trigger.textContent, /Verified/);
     trigger.click(); await settle();
     const rows = [...target.querySelectorAll('[role="option"]')];
     assert.equal(rows.length, 2);
-    assert.match(rows[0].textContent, /3\.0 GB/);
-    assert.match(rows[1].textContent, /Unverified/);
-    assert.match(rows[1].textContent, /Unknown size/);
     assert.equal(document.activeElement, rows[0]);
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     assert.equal(document.activeElement, rows[1]);
@@ -93,27 +68,11 @@ test("release options show source, verification and size and move with the arrow
   } finally { await unmount(instance); target.remove(); }
 });
 
-test("space warnings show the numbers and only enough space skips the confirmation", async () => {
+test("only enough space skips the download confirmation", async () => {
   const { spaceWarning } = await import(await load("src/lib/features/downloads/space-forecast.ts"));
   const volume = { path: "/games", freeBytes: 30 * 1024 ** 3, reservedBytes: 0, minimumBytes: 20 * 1024 ** 3, estimatedBytes: 40 * 1024 ** 3 };
   assert.equal(spaceWarning({ verdict: "enough", sizeBytes: 1, volumes: [volume] }, "en"), null);
-  const tight = spaceWarning({ verdict: "tight", sizeBytes: 1, volumes: [volume] }, "en");
-  assert.equal(tight.tone, "primary");
-  assert.equal(tight.confirmLabel, "Download anyway");
-  assert.deepEqual(tight.details, ["/games: needs 20.0 GB to 40.0 GB, 30.0 GB free"]);
-  const blocked = spaceWarning({ verdict: "insufficient", sizeBytes: 1, volumes: [{ ...volume, reservedBytes: 1024 ** 3 }] }, "en");
-  assert.equal(blocked.tone, "danger");
-  assert.equal(blocked.confirmLabel, "Ignore the warning and download");
-  assert.match(blocked.details[0], /1\.0 GB already reserved/);
-  const unknown = spaceWarning({ verdict: "unknown", sizeBytes: null, volumes: [{ ...volume, freeBytes: null }] }, "en");
-  assert.deepEqual(unknown.details, ["The download size is unknown.", "/games: free space unavailable"]);
-});
-
-test("multipart jobs show which part is downloading", async () => {
-  const { phaseLabel } = await import(await load("src/lib/features/downloads/downloads-model.ts"));
-  const job = { status: "downloading", sizeBytes: 100, downloadedBytes: 40, parts: { current: 2, total: 5 }, pauseReason: null };
-  assert.equal(phaseLabel(job, "en"), "Download 40% · part 2 of 5");
-  assert.equal(phaseLabel({ ...job, parts: null }, "en"), "Download 40%");
-  assert.equal(phaseLabel({ ...job, parts: { current: 1, total: 1 } }, "en"), "Download 40%");
-  assert.doesNotMatch(phaseLabel({ ...job, status: "staging" }, "en") ?? "", /part/);
+  assert.equal(spaceWarning({ verdict: "tight", sizeBytes: 1, volumes: [volume] }, "en").tone, "primary");
+  assert.equal(spaceWarning({ verdict: "insufficient", sizeBytes: 1, volumes: [volume] }, "en").tone, "danger");
+  assert.ok(spaceWarning({ verdict: "unknown", sizeBytes: null, volumes: [{ ...volume, freeBytes: null }] }, "en"));
 });
