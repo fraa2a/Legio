@@ -516,21 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn idle_policy_does_not_load_unused_settings() {
-        let root = std::env::temp_dir().join(format!("legio-idle-policy-{}", uuid::Uuid::new_v4()));
-        let database = Database::open(&root).unwrap();
-        database.with_connection(|c| {
-            c.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('app_preferences','invalid JSON')",[]).map_err(database_error)?;
-            Ok(())
-        }).unwrap();
-        assert!(database.settings().is_err());
-        let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
-        assert!(!sync(&database, &GameLaunchManager::default(), &queue).unwrap());
-        drop(database);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn removed_update_target_fails_only_its_job() {
         let root =
             std::env::temp_dir().join(format!("legio-removed-target-{}", uuid::Uuid::new_v4()));

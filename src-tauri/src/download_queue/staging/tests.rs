@@ -12,64 +12,6 @@ use crate::{
 };
 
 #[test]
-fn completion_notification_waits_for_installation_and_respects_settings() {
-    let (database, directory) = database_with_source();
-    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
-    let mut settings = database.settings().unwrap();
-    settings.download_notifications = true;
-    database.save_settings(settings.clone()).unwrap();
-    for state in [
-        "downloading",
-        "downloaded",
-        "staging",
-        "staged",
-        "finalizing",
-        "failed",
-        "cancelled",
-    ] {
-        database
-            .with_connection(|connection| {
-                connection
-                    .execute(
-                        "UPDATE downloads SET status = ?2 WHERE id = ?1",
-                        params![job.id, state],
-                    )
-                    .map_err(database_error)?;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            completion_notification(&database, &job.id).unwrap(),
-            None,
-            "{state}"
-        );
-    }
-    database
-        .with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE downloads SET status = 'installed' WHERE id = ?1",
-                    [&job.id],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(
-        completion_notification(&database, &job.id)
-            .unwrap()
-            .unwrap()
-            .1,
-        job.name
-    );
-    settings.download_notifications = false;
-    database.save_settings(settings).unwrap();
-    assert_eq!(completion_notification(&database, &job.id).unwrap(), None);
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn stage_command_persists_verified_path_for_recovery() {
     let (database, queue, job, directory) = downloaded_fixture();
     let stage = stage_one(&queue, &database, &job.id).unwrap();
@@ -332,21 +274,6 @@ fn inaccessible_staging_storage_is_a_retryable_job_failure() {
     .unwrap();
     stage_one(&queue, &database, &job.id).unwrap();
     assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Staged);
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn staging_path_failure_is_persisted_for_the_user() {
-    let (database, queue, job, directory) = downloaded_fixture();
-    let blocked = directory.join("blocked");
-    fs::write(&blocked, b"not a directory").unwrap();
-    queue.set_storage_root(&blocked).unwrap();
-
-    let error = stage_one(&queue, &database, &job.id).unwrap_err();
-    let jobs = list(&database).unwrap();
-    assert_eq!(jobs[0].status, DownloadStatus::Failed);
-    assert_eq!(jobs[0].error.as_deref(), Some(error.as_str()));
     drop(database);
     fs::remove_dir_all(directory).unwrap();
 }

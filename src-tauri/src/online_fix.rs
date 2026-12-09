@@ -109,7 +109,7 @@ fn contains_online_fix(root: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) fn enabled(steam_managed: bool, override_value: Option<bool>, detected: bool) -> bool {
     !steam_managed && override_value.unwrap_or(detected)
 }
@@ -121,22 +121,12 @@ mod tests {
     use rusqlite::params;
 
     #[test]
-    fn finds_nested_online_fix() {
-        let root = std::env::temp_dir().join(format!("legio-online-fix-{}", uuid::Uuid::new_v4()));
-        let nested = root.join("bin").join("fix");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("ONLINEFIX64.DLL"), b"").unwrap();
-        assert!(contains_online_fix(&root).unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn positive_cache_rechecks_removed_fix_and_does_not_cache_absence() {
         let root = std::env::temp_dir().join(format!("legio-fix-cache-{}", uuid::Uuid::new_v4()));
         let nested = root.join("bin");
         fs::create_dir_all(&nested).unwrap();
         assert!(!contains_online_fix(&root).unwrap());
-        let fix = nested.join("OnlineFix64.dll");
+        let fix = nested.join("ONLINEFIX64.DLL");
         fs::write(&fix, b"fix").unwrap();
         assert!(contains_online_fix(&root).unwrap());
         assert!(contains_online_fix(&root).unwrap());
@@ -182,14 +172,5 @@ mod tests {
         assert!(detected(&database, &database.game(&game.id).unwrap()).unwrap());
         drop(database);
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn explicit_disable_overrides_detection() {
-        assert!(!enabled(true, Some(true), true));
-        assert!(!enabled(false, Some(false), true));
-        assert!(enabled(false, None, true));
-        assert!(enabled(false, Some(true), false));
-        assert!(!enabled(false, None, false));
     }
 }

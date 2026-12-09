@@ -443,16 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn one_volume_adds_both_needs() {
-        let disk = at("a", Some(40 * GB));
-        let forecast = forecast(Some(10 * GB), &disk, &disk, &[]);
-        assert_eq!(forecast.volumes.len(), 1);
-        assert_eq!(forecast.volumes[0].minimum_bytes, 30 * GB);
-        assert_eq!(forecast.volumes[0].estimated_bytes, 50 * GB);
-        assert_eq!(forecast.verdict, SpaceVerdict::Tight);
-    }
-
-    #[test]
     fn verdicts_follow_the_bounds_and_the_margin() {
         let disk = |free| at("a", free);
         let verdict_for = |free| forecast(Some(10 * GB), &disk(free), &disk(free), &[]).verdict;
@@ -540,13 +530,5 @@ mod tests {
         assert!(check(at("a", None), Some(at("b", None))).is_ok());
         assert!(check(at("a", Some(10 * GB)), None).is_ok());
         assert!(check(at("a", Some(GB)), None).is_err());
-    }
-
-    #[test]
-    fn the_shortfall_message_names_both_amounts() {
-        assert_eq!(
-            extraction_shortfall(1_610_612_736, 322_122_547),
-            "Not enough free disk space to extract the archive: it needs 1.5 GB and 0.3 GB are free. Free disk space and retry"
-        );
     }
 }

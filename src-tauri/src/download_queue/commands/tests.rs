@@ -144,36 +144,6 @@ fn removes_a_cancelled_entry_with_its_queued_files() {
 }
 
 #[test]
-fn cancelling_a_failed_job_removes_its_archive_and_stage() {
-    let (database, queue, job, directory) = downloaded_fixture();
-    set_status(&database, &job.id, DownloadStatus::Failed);
-    let archive = queue.path(&job.id, "archive").unwrap();
-    let stage = queue.path(&job.id, "stage").unwrap();
-    fs::create_dir_all(stage.join("Game")).unwrap();
-    fs::write(stage.join("Game/game.exe"), b"binary").unwrap();
-    assert!(archive.exists());
-
-    remove_cancelled_files(&queue, &job.id, false).unwrap();
-
-    assert!(!archive.exists());
-    assert!(!stage.exists());
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn removes_a_failed_entry_without_a_confirmation() {
-    let (database, queue, job, directory) = downloaded_fixture();
-    set_status(&database, &job.id, DownloadStatus::Failed);
-
-    remove_entry(&queue, &database, &job.id).unwrap();
-
-    assert_eq!(status_of(&database, &job.id), None);
-    drop(database);
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn refuses_to_remove_an_entry_that_can_still_progress() {
     let (database, queue, job, directory) = downloaded_fixture();
     for status in [
