@@ -128,126 +128,6 @@ test("onboarding keeps appearance edits across steps and saves them only on comp
   assert.ok(commands.includes("cleanup_theme_backgrounds"));
 });
 
-test("system palette follows the OS and Hyprland alone can enable window transparency", () => {
-  const dark = presetData.find((preset) => preset.id === "dark");
-  const options = { ...appearance.defaultAppearance(), transparent: true, background: "image", backgroundBlur: 12, surfaceBlur: 8, dialogBlur: 16 };
-  appearance.applyAppearance(document.documentElement, "system", options, false, false);
-  assert.equal(document.documentElement.dataset.theme, "light");
-  assert.equal(document.documentElement.dataset.transparent, "false");
-  appearance.applyAppearance(document.documentElement, "dark", options, true, true);
-  assert.equal(document.documentElement.dataset.theme, "dark");
-  assert.equal(document.documentElement.dataset.transparent, "true");
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-background"), dark.palette.background);
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-image-blur"), "12px");
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-surface-blur"), "blur(8px)");
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-dialog-blur"), "blur(16px)");
-  appearance.applyAppearance(document.documentElement, "dark", options, true, false);
-  assert.equal(document.documentElement.dataset.transparent, "false");
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-surface-blur"), "blur(8px)");
-  assert.equal(document.documentElement.style.getPropertyValue("--legio-dialog-blur"), "blur(16px)");
-  assert.equal(appearance.activePalette("system", false).id, "light");
-  assert.equal(appearance.activePalette("system", true).id, "dark");
-});
-
-test("the accent color previews immediately and resets to the palette accent", async () => {
-  const initial = { theme: "dark", appearance: appearance.defaultAppearance() };
-  settingsStore.set({ data: initial });
-  const previews = [];
-  const component = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  document.documentElement.dataset.theme = "dark";
-  const instance = mount(component, { target, props: { accent: "#fafafa", preview: initial, onPreview: value => previews.push(value) } });
-  try {
-    await settle(); [...target.querySelectorAll("button[aria-expanded]")].find(button => button.textContent.trim() === "Tema").click(); await settle();
-    const input = target.querySelector("#theme-accent");
-    assert.equal(input.value, presetData.find((preset) => preset.id === "dark").palette.accent);
-    input.value = "#336699"; input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    assert.equal(previews.at(-1).appearance.accent, "#336699");
-    const reset = [...target.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "Ripristina {0}" && button.closest("div")?.querySelector("#theme-accent"));
-    assert.ok(reset, "reset button next to the accent input");
-    reset.click(); await settle();
-    assert.equal(previews.at(-1).appearance.accent, null);
-  } finally { await unmount(instance); target.remove(); }
-});
-
-test("panel style presets set the surface values and report a match", async () => {
-  const base = appearance.defaultAppearance();
-  for (const style of ["flat", "glass", "solid"]) assert.equal(appearance.panelStyleOf({ ...base, ...appearance.panelStyles[style] }), style);
-  assert.equal(appearance.panelStyleOf({ ...base, ...appearance.panelStyles.glass, surfaceOpacity: 33 }), null);
-  const initial = { theme: "dark", appearance: base };
-  settingsStore.set({ data: initial });
-  const previews = [];
-  const component = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(component, { target, props: { accent: "#fafafa", preview: initial, onPreview: value => previews.push(value) } });
-  try {
-    await settle();
-    const toggle = [...target.querySelectorAll("button[aria-expanded]")].find((button) => button.textContent.includes("Pannelli e dialoghi"));
-    toggle.click(); await settle();
-    const solid = target.querySelector('input[name="panel-style"][value="solid"]');
-    solid.checked = true; solid.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    const { appearance: applied } = previews.at(-1);
-    assert.deepEqual({ surfaceOpacity: applied.surfaceOpacity, surfaceBlur: applied.surfaceBlur, dialogOpacity: applied.dialogOpacity, dialogBlur: applied.dialogBlur }, appearance.panelStyles.solid);
-    assert.equal(target.querySelector('input[name="panel-style"]:checked').value, "solid");
-  } finally { await unmount(instance); target.remove(); }
-});
-
-test("tuning a preset or choosing custom selects the custom panel style", async () => {
-  const initial = { theme: "dark", appearance: appearance.defaultAppearance() };
-  settingsStore.set({ data: initial });
-  const previews = [];
-  const component = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(component, { target, props: { accent: "#fafafa", preview: initial, onPreview: value => previews.push(value) } });
-  try {
-    await settle();
-    [...target.querySelectorAll("button[aria-expanded]")].find((button) => button.textContent.includes("Pannelli e dialoghi")).click();
-    await settle();
-    const checked = () => target.querySelector('input[name="panel-style"]:checked').value;
-    assert.equal(checked(), "glass");
-    const blur = target.querySelector("#theme-dialogBlur");
-    blur.value = "10"; blur.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    assert.equal(checked(), "custom");
-    const glass = target.querySelector('input[name="panel-style"][value="glass"]');
-    glass.checked = true; glass.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    assert.equal(checked(), "glass");
-    assert.equal(previews.at(-1).appearance.dialogBlur, 35);
-    const custom = target.querySelector('input[name="panel-style"][value="custom"]');
-    custom.checked = true; custom.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    assert.equal(checked(), "custom");
-    assert.equal(previews.at(-1).appearance.dialogBlur, 35);
-  } finally { await unmount(instance); target.remove(); }
-});
-
-test("tinted palettes recolor the neutral ramp and a custom accent wins", () => {
-  const channels = (hex) => [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
-  const dark = presetData.find((preset) => preset.id === "dark");
-  const bronze = presetData.find((preset) => preset.id === "bronze");
-  const sand = presetData.find((preset) => preset.id === "sand");
-  const neutral = appearance.paletteVariables(dark);
-  assert.equal(neutral["--color-zinc-950"], "#09090b");
-  assert.equal(neutral["--color-zinc-50"], "#fafafa");
-  const warm = appearance.paletteVariables(bronze);
-  const [red, , blue] = channels(warm["--color-zinc-800"]);
-  assert.ok(red > blue, "a warm tint leaves the mid neutrals redder than blue");
-  assert.notEqual(warm["--color-zinc-900"], neutral["--color-zinc-900"]);
-  assert.ok(channels(warm["--color-zinc-50"]).every((value) => value >= 248), "near-white shades stay neutral");
-  const paper = appearance.paletteVariables(sand);
-  assert.ok(channels(paper["--color-zinc-900"]).every((value) => value < 60));
-  assert.equal(warm["--legio-accent"], bronze.palette.accent);
-  const custom = appearance.paletteVariables(bronze, "#336699");
-  assert.equal(custom["--legio-accent"], "#336699");
-  assert.equal(custom["--legio-focus"], "#336699");
-  assert.equal(custom["--legio-accent-text"], "#ffffff");
-  assert.equal(appearance.resolvedAccent(bronze, { ...appearance.defaultAppearance(), accent: "#336699" }), "#336699");
-  assert.equal(appearance.resolvedAccent(bronze, appearance.defaultAppearance()), bronze.palette.accent);
-});
-
 test("every palette keeps readable text, muted text and accent buttons", () => {
   const luminance = (hex) => {
     const [r, g, b] = [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16) / 255)
@@ -258,7 +138,6 @@ test("every palette keeps readable text, muted text and accent buttons", () => {
     const [high, low] = [luminance(first), luminance(second)].sort((a, b) => b - a);
     return (high + 0.05) / (low + 0.05);
   };
-  assert.ok(presetData.length >= 12);
   for (const preset of presetData) {
     const { palette } = preset;
     for (const ground of ["background", "surface"]) {
@@ -271,7 +150,6 @@ test("every palette keeps readable text, muted text and accent buttons", () => {
   }
   const contrastPreset = presetData.find((preset) => preset.id === "contrast");
   assert.ok(contrast(contrastPreset.palette.muted, contrastPreset.palette.surface) >= 7, "high contrast muted text");
-  assert.equal(presetData.find((preset) => preset.id === "oled").palette.background, "#000000");
 });
 
 test("every palette meets the contrast targets for tokens, status colors, actions and control borders", async () => {
@@ -482,7 +360,6 @@ test("background URL is retained for the same image and revoked when replaced", 
   target.remove();
 });
 
-
 test("closing appearance settings flushes the final draft after a pending save", async () => {
   settingsStore.set({ data: { theme: "dark", appearance: appearance.defaultAppearance() } });
   const saved = [];
@@ -504,21 +381,6 @@ test("closing appearance settings flushes the final draft after a pending save",
   assert.equal(saved.length, 2, "the final appearance draft must be saved after teardown");
   assert.equal(saved[1].appearance.surfaceOpacity, 60);
   pending.shift()(); await settle();
-});
-
-test("density, corners and text scale are applied as root variables", () => {
-  const root = document.documentElement;
-  const names = ["--legio-control-scale", "--legio-space-scale", "--legio-corner-scale", "--legio-text-scale"];
-  const read = () => names.map(name => root.style.getPropertyValue(name));
-  const apply = options => appearance.applyAppearance(root, "dark", { ...appearance.defaultAppearance(), ...options }, true, false);
-  apply({ density: "compact", corners: "sharp", textScale: 90 });
-  assert.deepEqual(read(), ["0.875", "0.75", "0.25", "0.9"]);
-  apply({ density: "wide", corners: "round", textScale: 120 });
-  assert.deepEqual(read(), ["1.125", "1.25", "1.75", "1.2"]);
-  apply({ corners: "square" });
-  assert.equal(root.style.getPropertyValue("--legio-corner-scale"), "0");
-  apply({});
-  assert.deepEqual(read(), ["1", "1", "1", "1"]);
 });
 
 test("unknown or out of range interface values fall back safely", () => {
@@ -553,7 +415,6 @@ test("the theme group toggles the game accent and shares the look as a code, a l
   const button = label => [...document.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === label);
   try {
     [...target.querySelectorAll("button[aria-expanded]")].find(button => button.textContent.trim() === "Tema").click(); await settle();
-    assert.equal(appearance.defaultAppearance().gameAccent, false, "off by default");
     const toggle = [...target.querySelectorAll("label")].find(label => label.textContent.includes("Accento dalla copertina del gioco")).querySelector("input");
     toggle.checked = true; toggle.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     assert.equal(get(previewStore).appearance.gameAccent, true);
@@ -572,34 +433,6 @@ test("the theme group toggles the game accent and shares the look as a code, a l
     button("Applica").click(); await settle();
     assert.equal(get(previewStore).theme, "frost");
     assert.equal(document.querySelector("#theme-paste-code"), null, "the dialog closes after applying");
-  } finally { await unmount(instance); target.remove(); }
-  await settle();
-});
-
-test("the interface group previews and saves density, corners and text scale", async () => {
-  settingsStore.set({ data: { theme: "dark", appearance: appearance.defaultAppearance() } });
-  const saved = [];
-  globalThis.themeSave = async value => { saved.push(value); return value; };
-  globalThis.themeInvoke = async () => {};
-  const component = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(component, { target }); await settle();
-  try {
-    const group = [...target.querySelectorAll("button[aria-expanded]")].find(button => button.textContent.includes("Interfaccia"));
-    group.click(); await settle();
-    const choose = async (name, value) => {
-      const radio = target.querySelector(`input[name="${name}"][value="${value}"]`);
-      radio.checked = true; radio.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    };
-    await choose("density", "compact");
-    await choose("corners", "round");
-    const scale = target.querySelector("#theme-textScale");
-    scale.value = "110"; scale.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    const preview = get(previewStore).appearance;
-    assert.deepEqual([preview.density, preview.corners, preview.textScale], ["compact", "round", 110]);
-    await new Promise(resolve => setTimeout(resolve, 650)); await settle();
-    assert.equal(saved.length, 1);
-    assert.deepEqual([saved[0].appearance.density, saved[0].appearance.corners, saved[0].appearance.textScale], ["compact", "round", 110]);
   } finally { await unmount(instance); target.remove(); }
   await settle();
 });

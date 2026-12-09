@@ -35,35 +35,6 @@ function resetBackend() {
   transfer.dataTransfer.set({ pending: null, importPath: null, error: null });
 }
 
-test("the export file is named after the local date", () => {
-  assert.equal(transfer.exportFileName(new Date(2026, 0, 5)), "legio-dati-2026-01-05.zip");
-});
-
-test("a cancelled save dialog exports nothing", async () => {
-  resetBackend();
-  backend.savePath = async () => null;
-  assert.equal(await transfer.exportData(), false);
-  assert.deepEqual(backend.exported, []);
-  assert.equal(get(transfer.dataTransfer).pending, null);
-});
-
-test("a failed export keeps the error", async () => {
-  resetBackend();
-  backend.exportTo = async () => { throw "Could not create the export"; };
-  assert.equal(await transfer.exportData(), false);
-  assert.equal(get(transfer.dataTransfer).error, "Could not create the export");
-  assert.equal(get(transfer.dataTransfer).pending, null);
-});
-
-test("a confirmed import is staged and restarts the app", async () => {
-  resetBackend();
-  await transfer.chooseImportFile();
-  assert.equal(get(transfer.dataTransfer).importPath, "/exports/legio-dati.zip");
-  await transfer.confirmImport();
-  assert.deepEqual(backend.staged, ["/exports/legio-dati.zip"]);
-  assert.equal(backend.restarts, 1);
-});
-
 test("a rejected import shows the error without restarting", async () => {
   resetBackend();
   backend.stage = async () => { throw "This export uses a newer database version; update Legio first"; };

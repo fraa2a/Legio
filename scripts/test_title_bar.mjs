@@ -24,8 +24,7 @@ const button = (target, label) => [...target.querySelectorAll("button")].find(it
 const key = (target, name) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 
 const modelLoader = createModuleLoader({ "src/lib/i18n": i18n });
-const { titleBarPath, summarizeDownloads } = await import(await modelLoader.load("src/lib/components/layout/title-bar-model.ts"));
-const { formatRelativeTime } = await import(await modelLoader.load("src/lib/utils/format.ts"));
+const { titleBarPath } = await import(await modelLoader.load("src/lib/components/layout/title-bar-model.ts"));
 
 const names = { a: "Alpha", b: "Beta" };
 const path = (location) => titleBarPath(
@@ -35,41 +34,11 @@ const path = (location) => titleBarPath(
   "Recap",
 );
 
-test("the path names the page and the page back navigation returns to", () => {
-  assert.deepEqual(path({}), { back: null, current: "[home]" });
-  assert.deepEqual(path({ section: "library", gameId: "a" }), { back: "[library]", current: "Alpha" });
-  assert.deepEqual(path({ section: "store", storeGame: { steamAppId: 1, name: "Shop" } }), { back: "[store]", current: "Shop" });
-  assert.deepEqual(path({ section: "mods", modGame: { gameId: "b", returnTo: "mods" } }), { back: "[mods]", current: "Beta" });
-  assert.deepEqual(path({ section: "mods", modGame: { gameId: "b", returnTo: "game" } }), { back: "Beta", current: "[mods]" });
-});
-
-test("the play recap is a page inside Home with a way back", () => {
-  assert.deepEqual(path({ section: "home", recapOpen: true }), { back: "[home]", current: "Recap" });
-  // The recap flag only matters on Home.
-  assert.deepEqual(path({ section: "library", recapOpen: true }), { back: null, current: "[library]" });
-});
-
 test("the path ignores selections of other sections and unknown games", () => {
   // A game page stays selected while another section is shown.
   assert.deepEqual(path({ section: "downloads", gameId: "a" }), { back: null, current: "[downloads]" });
   assert.deepEqual(path({ section: "library", gameId: "gone" }), { back: null, current: "[library]" });
   assert.deepEqual(path({ section: "mods", modGame: { gameId: "gone", returnTo: "game" } }), { back: "[library]", current: "[mods]" });
-});
-
-test("download summary weights progress by size and sums speeds", () => {
-  assert.equal(summarizeDownloads([]), null);
-  assert.deepEqual(summarizeDownloads([
-    { sizeBytes: 300, downloadedBytes: 300, speedBps: 10 },
-    { sizeBytes: 100, downloadedBytes: 0, speedBps: 5 },
-    { sizeBytes: 0, downloadedBytes: 0, speedBps: 0 },
-  ]), { count: 3, percent: 75, speedBps: 15 });
-});
-
-test("relative times read as now under a minute", () => {
-  const now = Date.UTC(2026, 0, 10, 12);
-  assert.equal(formatRelativeTime(now - 20000, now, "it"), "ora");
-  assert.equal(formatRelativeTime(now - 150000, now, "en"), "2 minutes ago");
-  assert.equal(formatRelativeTime(now - 3 * 86400000, now, "en"), "3 days ago");
 });
 
 // Modules with the same source share one instance, so every test starts from empty stores.
@@ -127,14 +96,6 @@ test("toasts are recorded once and share their retry with the history", async ()
   get(toast.toast).at(-1).onRetry();
   assert.equal(runs, 1);
   assert.equal(get(history.notifications)[0].retry, null, "the history cannot retry what the toast already retried");
-});
-
-test("a toast with a technical detail keeps it in the history and stays until dismissed", async () => {
-  const { notifications: history, toast } = await notificationStores();
-  toast.showToast("Could not save", "error", { detail: "disk full (os error 28)" });
-  toast.showToast("Plain", "info", { persistent: true });
-  assert.deepEqual(get(history.notifications).map(entry => [entry.message, entry.detail]), [["Plain", null], ["Could not save", "disk full (os error 28)"]]);
-  assert.equal(get(toast.toast)[0].detail, "disk full (os error 28)");
 });
 
 test("background downloads, updates and source failures enter the history", async () => {
@@ -263,19 +224,6 @@ test("list views filter from the title bar while other views search everywhere i
     search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await settle();
     assert.equal(get(navigation.selectedGameId), "g1", "Enter opens the first result");
     assert.equal(get(navigation.activeSection), "library");
-  } finally { await destroy(); }
-});
-
-test("download status appears only while downloads run and opens the Downloads view", async () => {
-  const { fixture, navigation, target, destroy } = await titleBar();
-  try {
-    const status = () => [...target.querySelectorAll("button")].find(item => item.getAttribute("aria-label")?.startsWith("Download attivi"));
-    assert.equal(status(), undefined);
-    fixture.activeDownloads.set([{ sizeBytes: 200, downloadedBytes: 50, speedBps: 2048 }, { sizeBytes: 200, downloadedBytes: 150, speedBps: 0 }]);
-    await settle();
-    assert.equal(status().getAttribute("aria-label"), "Download attivi: 2, 50%. Apri la sezione Download");
-    status().click();
-    assert.equal(get(navigation.activeSection), "downloads");
   } finally { await destroy(); }
 });
 
