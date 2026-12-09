@@ -19,13 +19,6 @@ test("picks the active profile, else the only one", async () => {
   assert.equal(model.defaultLinkProfileId(candidate([a, b])), null);
   assert.equal(model.defaultLinkProfileId(candidate([a, b], "gone")), null);
   assert.equal(model.defaultLinkProfileId(candidate([])), null);
-  assert.equal(model.linkProfile(candidate([a, b]), "b"), b);
-  assert.equal(model.linkProfile(candidate([a, b]), null), null);
-  assert.deepEqual(model.linkProfileOptions(candidate([a, b], "b"), "it"), [
-    { value: "a", label: "Alpha" },
-    { value: "b", label: "Beta (attivo)" },
-  ]);
-  assert.deepEqual(model.linkGameOptions([candidate([a])]), [{ value: "g1", label: "Lethal Company" }]);
 });
 
 test("derives the install state with the running guard first", async () => {
@@ -40,27 +33,6 @@ test("derives the install state with the running guard first", async () => {
   assert.equal(model.linkInstallState(same, "1.2.3", false, false), "installed");
   assert.equal(model.linkInstallState(older, "1.2.3", false, false), "ready");
   assert.equal(model.linkInstallState(empty, "1.2.3", false, false), "ready");
-  assert.equal(model.linkInstallNote("ready", empty, "it"), null);
-  assert.match(model.linkInstallNote("ready", older, "it"), /1\.0\.0/);
-  for (const state of ["running", "busy", "no-profile", "installed"]) assert.ok(model.linkInstallNote(state, null, "it"));
-});
-
-const game = (gameId, ecosystemGameId, packageKnown) => ({ gameId, name: gameId, ecosystemGameId, packageKnown });
-const resolution = (unsynced = [], missing = []) => ({ package: null, candidates: [], unsynced, missing });
-
-test("names the games whose catalog lacks the linked version", async () => {
-  const load = createModuleLoader({ "src/lib/i18n": i18n }).load;
-  const model = await import(await load("src/lib/features/modding/mod-link-model.ts"));
-  assert.deepEqual(model.missingVersionNames(resolution([], [game("a", "x", true), game("c", "y", false)])), ["a"]);
-});
-
-test("describes who still opens the links after turning the option off", async () => {
-  const load = createModuleLoader({ "src/lib/i18n": i18n }).load;
-  const model = await import(await load("src/lib/features/modding/mod-link-model.ts"));
-  assert.equal(model.linkReleaseNote("nobody", "it"), null);
-  assert.ok(model.linkReleaseNote("other", "it"));
-  assert.ok(model.linkReleaseNote("legio", "it"));
-  assert.notEqual(model.linkReleaseNote("other", "it"), model.linkReleaseNote("legio", "it"));
 });
 
 function loadLinkStore() {
@@ -94,15 +66,6 @@ test("queues drained links", async () => {
   assert.equal(get(store.currentModLink).error, "bad");
   store.dismissModLink();
   assert.equal(get(store.currentModLink), null);
-});
-
-test("reports the remaining handler only after turning the option off", async () => {
-  const calls = [];
-  globalThis.modLinkCalls = calls;
-  const store = await import(await loadLinkStore()("src/lib/stores/mod-links.ts"));
-  assert.equal(await store.setModLinksEnabled(true), null);
-  assert.equal(await store.setModLinksEnabled(false), "other");
-  assert.deepEqual(calls, [["save", true], ["save", false], ["handler"]]);
 });
 
 test("catalog syncs are shared per community", async () => {

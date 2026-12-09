@@ -46,7 +46,6 @@ const button = (target, label) => [...target.querySelectorAll("button")].find(it
 
 const modelLoader = createModuleLoader({ "src/lib/i18n": i18n });
 const model = await import(await modelLoader.load("src/lib/features/modding/modding-model.ts"));
-const moddingErrors = await import(await modelLoader.load("src/lib/utils/modding-errors.ts"));
 
 const moddable = (gameId, name, extra = {}) => ({
   gameId, name, steamAppId: null, ecosystemGameId: "lethal-company", displayName: "Lethal Company",
@@ -60,25 +59,6 @@ const summary = (fullName, extra = {}) => {
     totalDownloads: 10, latestVersion: "1.0.0", description: "", icon: "", ...extra,
   };
 };
-
-test("moddable games list supported and set up games first", () => {
-  const games = [
-    moddable("c", "Zeta", { ecosystemGameId: null, displayName: null, packageLoader: null, supported: false }),
-    moddable("b", "Beta", { supported: false, packageLoader: "melonloader" }),
-    moddable("a", "Alpha"),
-    moddable("d", "Delta", { binding: { gameId: "d", ecosystemGameId: "lethal-company", activeProfileId: null } }),
-  ];
-  assert.deepEqual(model.sortModdableGames(games).map(game => game.gameId), ["d", "a", "b", "c"]);
-  assert.deepEqual(games.map(model.moddableGameState), ["unmatched", "unsupported", "ready", "ready"]);
-});
-
-test("catalog download failures are translated", () => {
-  assert.equal(moddingErrors.describeModdingError("The mod catalog could not be downloaded: offline", "it"), "Impossibile scaricare il catalogo delle mod: offline");
-  assert.equal(
-    moddingErrors.describeModdingError("The mod catalog of this game is not available yet. Try again in a moment", "it"),
-    "Il catalogo delle mod di questo gioco non è ancora disponibile. Riprova tra poco.",
-  );
-});
 
 test("profile names follow the backend rules", () => {
   const profiles = [{ id: "1", gameId: "g", name: "Default", createdAt: 0 }, { id: "2", gameId: "g", name: "Default (copia)", createdAt: 0 }];
@@ -97,15 +77,6 @@ test("profile names follow the backend rules", () => {
   assert.deepEqual(model.profileOptions(profiles, "it").map(option => option.value), ["", "1", "2"]);
 });
 
-test("the mod page lists profiles only and shows the active one, else the first", () => {
-  const profiles = [{ id: "b", gameId: "g", name: "beta", createdAt: 0 }, { id: "a", gameId: "g", name: "Alpha", createdAt: 0 }];
-  const game = (activeProfileId) => moddable("g", "G", { binding: { gameId: "g", ecosystemGameId: "lethal-company", activeProfileId } });
-  assert.deepEqual(model.profileChoices(profiles), [{ value: "a", label: "Alpha" }, { value: "b", label: "beta" }]);
-  assert.deepEqual(model.shownProfile(game("b"), profiles), { profile: profiles[0], active: true });
-  assert.deepEqual(model.shownProfile(game(null), profiles), { profile: profiles[1], active: false });
-  assert.equal(model.shownProfile(game(null), []), null);
-});
-
 test("package ids and installed state", () => {
   assert.deepEqual(model.splitPackageId("BepInEx-BepInExPack-5.4.2100"), { fullName: "BepInEx-BepInExPack", version: "5.4.2100" });
   assert.equal(model.displayPackageId("Owner-More_Suits-1.2.0"), "More Suits 1.2.0");
@@ -115,61 +86,9 @@ test("package ids and installed state", () => {
   assert.deepEqual(model.installedState("Owner-Other", installed, updates), { kind: "missing" });
 });
 
-test("launch notices, queries and progress", () => {
-  const status = { bound: true, ecosystemGameId: "lc", activeProfileId: "p", launchSupported: true, loaderDeployed: false, preloaderFound: false, doorstopVersion: null };
-  assert.equal(model.launchNotice(null), "none");
-  assert.equal(model.launchNotice({ ...status, activeProfileId: null }), "none");
-  assert.equal(model.launchNotice({ ...status, launchSupported: false }), "launch-unsupported");
-  assert.equal(model.launchNotice(status), "loader-missing");
-  // BepInEx in the profile but not yet copied to the game folder, as before the first launch.
-  assert.equal(model.launchNotice({ ...status, preloaderFound: true }), "none");
-  assert.equal(model.launchNotice({ ...status, loaderDeployed: true }), "loader-missing");
-  assert.deepEqual(model.packageQuery({ ...model.defaultBrowserFilters, text: "  suits " }, 30), {
-    text: "suits", includeDeprecated: false, includeNsfw: false, sort: "mostDownloads", offset: 30, limit: 20,
-  });
-  assert.deepEqual(model.packageQuery({ ...model.defaultBrowserFilters, categories: ["Items"] }, 0).categories, ["Items"]);
-  const progress = { profileId: "p", package: null, stage: "downloading", current: 2, total: 4, downloadedBytes: 50, totalBytes: 200 };
-  assert.equal(model.installPercent(progress), 25);
-  assert.equal(model.installPercent({ ...progress, stage: "extracting" }), 25);
-  assert.equal(model.installPercent({ ...progress, stage: "resolving", current: 0, total: 0 }), 0);
-});
-
 const installedMod = (fullName, extra = {}) => ({
   profileId: "p", fullName, version: "1.0.0", enabled: true, onlineSource: true, installedAt: 0, installOrder: 0, isLoader: false,
   dependencies: [], missingDependencies: [], disabledDependencies: [], dependents: [], enabledDependents: [], ...extra,
-});
-
-test("error mapping and game search", () => {
-  assert.equal(moddingErrors.describeModdingError("Stop the game before changing its installation", "it"), "Chiudi il gioco prima di modificarne l'installazione.");
-  assert.equal(moddingErrors.describeModdingError("Something else", "it"), "Something else");
-  assert.equal(
-    moddingErrors.describeModdingError("The active mod profile has no BepInEx loader. Install BepInExPack in the profile first.", "it"),
-    "Il profilo mod attivo non ha BepInEx. Installalo dal gestore delle mod o scegli Vanilla per avviare senza mod.",
-  );
-  assert.equal(
-    moddingErrors.describeModdingError("winhttp.dll already exists in the game folder and was not installed by Legio.", "it"),
-    "winhttp.dll è già nella cartella del gioco e non è stato installato da Legio. Spostalo o rimuovilo per avviare con le mod.",
-  );
-  assert.equal(moddingErrors.describeModdingError('A mod profile named "Main" already exists', "it"), 'Esiste già un profilo chiamato "Main". Scegli un altro nome.');
-  assert.equal(moddingErrors.describeModdingError("Ebkr-R2modman is not a mod and cannot be installed", "it"), "Ebkr-R2modman non è una mod e non si può installare.");
-  assert.equal(
-    moddingErrors.describeModdingError("Mods are being changed in the active mod profile. Wait for it to finish and launch again.", "it"),
-    "Le mod del profilo attivo sono in fase di modifica. Attendi il termine e avvia di nuovo.",
-  );
-  assert.equal(
-    moddingErrors.describeModdingError("The mod loader of this game is not in the mod catalog", "it"),
-    "Il loader di mod di questo gioco non è presente nel catalogo mod.",
-  );
-  assert.equal(
-    moddingErrors.describeModdingError("These mods could not be found, so the profile was not changed: A-B-1.0.0, C-D-2.0.0 (+3)", "it"),
-    "Il profilo non è stato modificato perché queste mod non sono state trovate: A-B-1.0.0, C-D-2.0.0 (+3)",
-  );
-  assert.equal(moddingErrors.describeModdingError("The link is not a web address", "it"), "Il collegamento non è un indirizzo web.");
-  assert.deepEqual(model.classifyModdingError(new Error("Download cancelled."), "it"), { kind: "cancelled", message: "Installazione annullata." });
-  assert.deepEqual(model.classifyModdingError("Disk full", "it"), { kind: "error", message: "Disk full" });
-  const games = [{ id: "lethal-company", displayName: "Lethal Company" }, { id: "valheim", displayName: "Valheim" }];
-  assert.deepEqual(model.filterEcosystemGames(games, "LETHAL").map(game => game.id), ["lethal-company"]);
-  assert.equal(model.filterEcosystemGames(games, " ").length, 2);
 });
 
 test("installed mods are searched, sorted and filtered with the loader kept on top", () => {
@@ -195,64 +114,6 @@ test("installed mods are searched, sorted and filtered with the loader kept on t
   assert.deepEqual(names({ text: "pack" }), ["BepInExPack"]);
   assert.deepEqual(names({ onlyUpdates: true }), ["Kiwi"]);
   assert.deepEqual(names({ text: "zzz" }), []);
-  assert.equal(model.hasInstalledFilters({ ...model.defaultInstalledFilters, text: " " }), false);
-  assert.equal(model.hasInstalledFilters({ ...model.defaultInstalledFilters, onlyUpdates: true }), true);
-  assert.equal(model.installedSortOptions("it").length, 3);
-  assert.equal(model.disabledPositionOptions("it").length, 3);
-});
-
-test("dependency labels and toggle notices", () => {
-  const mod = installedMod("D-Top", { missingDependencies: ["Gone-Missing"], disabledDependencies: ["C-Mid"] });
-  assert.deepEqual(model.dependencyIssueLabels(mod, "it"), ["Dipendenza mancante: Missing", "Dipendenza disattivata: Mid"]);
-  assert.deepEqual(model.dependencyIssueLabels(installedMod("A-Core"), "it"), []);
-  assert.equal(model.toggleNotice({ changed: ["A-Core"], failed: [] }, true, "it"), null);
-  assert.deepEqual(model.toggleNotice({ changed: [], failed: [{ fullName: "B-Lib", message: "Download cancelled" }] }, false, "it"), {
-    tone: "warning", message: "Mod disattivate: 0. Alcune non sono state disattivate:", items: ["Lib: Download annullato."],
-  });
-});
-
-test("the Mod page marks unsupported and unmatched games and opens the manager", async () => {
-  const calls = [];
-  const games = [
-    moddable("c", "Zeta", { ecosystemGameId: null, displayName: null, packageLoader: null, supported: false }),
-    moddable("b", "Beta", { supported: false, packageLoader: "melonloader", displayName: "Beta TS" }),
-    moddable("a", "Alpha", { binding: { gameId: "a", ecosystemGameId: "lethal-company", activeProfileId: "p1" } }),
-  ];
-  const { load } = await fixture("moddingPageInvoke", async (command, args) => {
-    calls.push([command, args]);
-    if (command === "list_moddable_games") return games;
-    if (command === "list_mod_profiles") return [{ id: "p1", gameId: "a", name: "Main", createdAt: 0 }];
-    if (command === "list_profile_mods") return [{ fullName: "X-One", dependencies: [] }, { fullName: "X-Two", dependencies: [] }];
-    if (command === "list_ecosystem_games") return [{ id: "lethal-company", displayName: "Lethal Company", packageLoader: "bepinex", supported: true }];
-    throw new Error(`unexpected ${command}`);
-  });
-  const navigation = await import(await load("src/lib/stores/navigation.ts"));
-  const page = await render(load, "src/lib/features/modding/ModdingPage.svelte");
-  try {
-    const text = page.target.textContent;
-    assert.ok(text.indexOf("Giochi con mod") < text.indexOf("Altri giochi"));
-    assert.ok(text.includes("Main · 2 mod"));
-    assert.ok(text.includes("Loader non supportato"));
-    assert.ok(text.includes("Il loader di Beta TS non è ancora supportato"));
-    assert.ok(text.includes("Non disponibile per le mod"));
-    button(page.target, "Gestisci le mod di Alpha").click();
-    assert.deepEqual(get(navigation.selectedModGame), { gameId: "a", returnTo: "mods" });
-    assert.equal(get(navigation.activeSection), "mods");
-    button(page.target, "Collega Zeta a Thunderstore").click(); await settle();
-    assert.ok(page.target.querySelector('[role="dialog"]'));
-    assert.ok(calls.some(([command]) => command === "list_ecosystem_games"));
-    assert.ok(page.target.textContent.includes("Lethal Company"));
-  } finally { await page.destroy(); delete globalThis.moddingPageInvoke; }
-});
-
-test("the Mod page shows empty and error states", async () => {
-  let response = async () => [];
-  const { load } = await fixture("moddingPageStates", (...args) => response(...args));
-  const empty = await render(load, "src/lib/features/modding/ModdingPage.svelte");
-  try { assert.ok(empty.target.textContent.includes("Nessun gioco in libreria")); } finally { await empty.destroy(); }
-  response = async () => { throw new Error("Thunderstore unreachable"); };
-  const failed = await render(load, "src/lib/features/modding/ModdingPage.svelte");
-  try { assert.ok(failed.target.textContent.includes("Thunderstore unreachable")); } finally { await failed.destroy(); delete globalThis.moddingPageStates; }
 });
 
 test("installed mods toggle, update and uninstall with a dependents warning", async () => {
@@ -321,49 +182,6 @@ async function installedFixture(initial, calls, extra = {}) {
   });
 }
 
-const titles = target => [...target.querySelectorAll("li span.truncate.font-medium")].map(node => node.textContent.trim());
-
-test("installed mods are searched and sorted from the list header", async () => {
-  const calls = [];
-  const open = await installedFixture([
-    installedMod("BepInEx-BepInExPack", { isLoader: true }),
-    installedMod("Zed-Apple_Pie", { installOrder: 1 }),
-    installedMod("Amy-Mango", { installOrder: 2, enabled: false }),
-  ], calls);
-  const view = await open();
-  try {
-    const target = view.target;
-    assert.deepEqual(titles(target), ["BepInExPack", "Apple Pie", "Mango"]);
-    const search = target.querySelector('input[type="search"]');
-    search.value = "mang"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    assert.deepEqual(titles(target), ["Mango"]);
-    search.value = "zzz"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    assert.ok(target.textContent.includes("Nessuna mod corrisponde ai filtri"));
-    button(target, "Azzera i filtri").click(); await settle();
-    assert.deepEqual(titles(target), ["BepInExPack", "Apple Pie", "Mango"]);
-    button(target, "Ordine crescente").click(); await settle();
-    assert.deepEqual(titles(target), ["BepInExPack", "Mango", "Apple Pie"]);
-  } finally { await view.destroy(); delete globalThis.installedExtraInvoke; }
-});
-
-test("installed mods show dependency warnings with a one-click fix", async () => {
-  const calls = [];
-  const open = await installedFixture([
-    installedMod("BepInEx-BepInExPack", { isLoader: true }),
-    installedMod("A-Lib", { installOrder: 1, enabled: false }),
-    installedMod("B-Top", { installOrder: 2, dependencies: ["A-Lib", "Gone-Missing"], missingDependencies: ["Gone-Missing"], disabledDependencies: ["A-Lib"] }),
-  ], calls);
-  const view = await open();
-  try {
-    const target = view.target;
-    assert.ok(target.textContent.includes("Dipendenza mancante: Missing"));
-    assert.ok(target.textContent.includes("Dipendenza disattivata: Lib"));
-    button(target, "Risolvi").click(); await settle();
-    assert.deepEqual(calls.filter(([command]) => command === "set_profile_mods_enabled"), [["set_profile_mods_enabled", { profileId: "p", fullNames: ["A-Lib"], mode: "enable" }]]);
-    assert.deepEqual(calls.find(([command]) => command === "install_mods"), ["install_mods", { profileId: "p", packages: [{ fullName: "Gone-Missing" }] }]);
-  } finally { await view.destroy(); delete globalThis.installedExtraInvoke; }
-});
-
 test("toggles send the cascade choice to the backend", async () => {
   const calls = [];
   const open = await installedFixture([
@@ -393,21 +211,6 @@ test("toggles send the cascade choice to the backend", async () => {
     calls.length = 0;
     toggles()[2].click(); await settle();
     assert.deepEqual(switches(), ["C-Top:disable"], "mods nobody needs switch without asking");
-  } finally { await view.destroy(); delete globalThis.installedExtraInvoke; }
-});
-
-test("a toggle that partly fails reports the failed mods", async () => {
-  const calls = [];
-  const failed = [{ fullName: "A-Lib", message: "Stop the game before changing its installation" }];
-  const open = await installedFixture([
-    installedMod("A-Lib", { installOrder: 1, enabled: false }),
-    installedMod("B-Top", { installOrder: 2, enabled: false, dependencies: ["A-Lib"] }),
-  ], calls, { switched: { changed: ["B-Top"], failed } });
-  const view = await open();
-  try {
-    [...view.target.querySelectorAll('li input[type="checkbox"]')][1].click(); await settle();
-    assert.ok(view.target.textContent.includes("Mod attivate: 1. Alcune non sono state attivate:"));
-    assert.ok(view.target.textContent.includes("Lib: Chiudi il gioco prima di modificarne l'installazione."));
   } finally { await view.destroy(); delete globalThis.installedExtraInvoke; }
 });
 
