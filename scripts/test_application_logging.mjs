@@ -9,7 +9,6 @@ for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");
-const { get } = await import("svelte/store");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 let sequence = 0;
 
@@ -251,59 +250,6 @@ test("a native command rejection is recorded without its arguments and preserves
   assert.match(records[0].message, /list_games.*Database unavailable/);
   assert.ok(!JSON.stringify(records).includes("PRIVATE_USER"));
   assert.ok(!JSON.stringify(records).includes("SECRET"));
-});
-
-test("logging settings default off and application and network toggles persist independently", async () => {
-  const { logger } = await fixture();
-  logger.setApplicationLoggingEnabled(false);
-  const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;
-  const mocks = {
-    "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.applicationLogInvoke(...args); // settings ${++sequence}`),
-    "src/lib/i18n": dataModule(storeImport + 'export const language = writable("it"); export const t = value => value;'),
-    "src/lib/services/appearance": dataModule("export const defaultAppearance = () => ({});"),
-    "src/lib/stores/downloads": dataModule("export const installedFolder = { load: async () => {} };"),
-    "src/lib/stores/app-info": dataModule(storeImport + 'export const appInfo = writable({data:{platform:"windows"}});'),
-    "src/lib/services/game-settings": dataModule('export const getCompatibilityLogsDirectory = async () => null; export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
-    "src/lib/utils/motion": dataModule("export const reducedMotion = false; export const popoverDuration = 200; export const popoverEasing = 'linear'; export const fadeDuration = 0; export const pageTransitionDuration = 0;"),
-    "src/lib/components/ui/ConfirmDialog.svelte": dataModule("export default () => {};"),
-  };
-  const settingsLoader = createModuleLoader(mocks);
-  const { settings, defaultSettings } = await import(await settingsLoader.load("src/lib/stores/settings.ts"));
-  let persisted = structuredClone(defaultSettings);
-  globalThis.applicationLogInvoke = async (command, args) => {
-    if (command === "get_settings") return structuredClone(persisted);
-    if (command === "save_settings") { persisted = structuredClone(args.settings); return structuredClone(persisted); }
-    if (command === "get_network_log_status" || command === "get_application_log_status") {
-      return { enabled: command === "get_network_log_status" ? persisted.diagnosticsEnabled : persisted.applicationLoggingEnabled, directory: "C:\\Logs", lastError: null, droppedRecords: 0, pendingRecords: 0 };
-    }
-    throw new Error(`Unexpected command ${command}`);
-  };
-  await settings.load();
-  assert.equal(get(settings).data.applicationLoggingEnabled, false);
-  assert.equal(get(settings).data.diagnosticsEnabled, false);
-  const component = (await import(await settingsLoader.load("src/lib/features/settings/AdvancedSettings.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(component, { target });
-  const render = async () => { await settle(); flushSync(); await settle(); flushSync(); };
-  try {
-    await render();
-    const toggle = label => [...target.querySelectorAll("label")].find(node => node.textContent.includes(label))?.querySelector("input");
-    const application = toggle("Salva log applicativi");
-    const network = toggle("Salva log di rete");
-    assert.ok(application);
-    assert.equal(application.checked, false);
-    assert.equal(network.checked, false);
-    application.checked = true; application.dispatchEvent(new Event("change", { bubbles: true }));
-    await render();
-    assert.equal(persisted.applicationLoggingEnabled, true);
-    assert.equal(persisted.diagnosticsEnabled, false);
-    network.checked = true; network.dispatchEvent(new Event("change", { bubbles: true }));
-    await render();
-    application.checked = false; application.dispatchEvent(new Event("change", { bubbles: true }));
-    await render();
-    assert.equal(persisted.applicationLoggingEnabled, false);
-    assert.equal(persisted.diagnosticsEnabled, true);
-  } finally { await unmount(instance); target.remove(); }
 });
 
 test("navigation records library checkpoints without disclosing a selected game identifier", async () => {

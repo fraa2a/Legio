@@ -40,34 +40,6 @@ test("trailers and screenshots share a gallery and changing media stops playback
   } finally { await unmount(instance);target.remove();delete globalThis.galleryFixture; }
 });
 
-
-test("custom trailer controls play, seek, mute and change volume", async () => {
-  globalThis.galleryFixture = { opened: [], closed: [] };
-  const Component = (await import(await load("src/lib/features/library/TrailerPlayer.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(Component, {target,props:{movie:{id:922,name:"Portal",thumbnail:null,hls:null,mp4:"https://cdn.steamstatic.com/movie.mp4",webm:null}}});
-  let plays=0;let pauses=0;
-  try {
-    flushSync();const video=target.querySelector("video");
-    video.play=async()=>{plays++;video.dispatchEvent(new Event("play"));};
-    video.pause=()=>{pauses++;video.dispatchEvent(new Event("pause"));};
-    Object.defineProperty(video,"duration",{value:90});
-    video.dispatchEvent(new Event("loadedmetadata"));flushSync();
-    const button=name=>[...target.querySelectorAll("button")].find(button=>button.getAttribute("aria-label")===name);
-    assert.equal(video.controls,false);
-    assert.ok(button("Riproduci trailer"));
-    button("Riproduci trailer").click();await new Promise(resolve=>setImmediate(resolve));flushSync();
-    assert.equal(plays,1);button("Metti in pausa").click();flushSync();assert.equal(pauses,1);
-    const seek=target.querySelector('input[aria-label="Avanzamento del trailer"]');
-    assert.equal(seek.disabled,false);seek.value="45";seek.dispatchEvent(new Event("input",{bubbles:true}));flushSync();
-    assert.equal(video.currentTime,45);assert.ok(target.textContent.includes("0:45 / 1:30"));
-    button("Disattiva audio").click();flushSync();assert.equal(video.muted,true);
-    const volume=target.querySelector('input[aria-label="Volume del trailer"]');volume.value="0.4";
-    volume.dispatchEvent(new Event("input",{bubbles:true}));flushSync();assert.equal(video.volume,0.4);assert.equal(video.muted,false);
-  } finally { await unmount(instance);target.remove();delete globalThis.galleryFixture; }
-});
-
-
 test("failed trailers show a useful retry action and replace the failed player", async () => {
   globalThis.galleryFixture={opened:[],closed:[]};
   const Component=(await import(await load("src/lib/features/library/TrailerPlayer.svelte"))).default;

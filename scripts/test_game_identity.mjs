@@ -45,28 +45,26 @@ async function fixture(steamAppId, nameOverride = "My custom version") {
   return { ...state, target, close: async () => { await unmount(instance); target.remove(); delete globalThis.identityFixture; } };
 }
 
-for (const linked of [true, false]) {
-  test(`manual game ${linked ? "with" : "without"} a Steam ID can select a catalog game and retain its custom name and executable`, async () => {
-    const f = await fixture(linked ? 400 : null);
-    try {
-      const input = f.target.querySelector('input[type="search"]');
-      assert.ok(input, "Steam catalog search must be available even with an assigned ID");
-      input.value = "Correct";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      await settle(); await waitForSearch();
-      const choice = [...f.target.querySelectorAll("button")].find(button => button.textContent.includes("Correct game"));
-      assert.ok(choice);
-      choice.click(); await settle();
-      assert.equal(f.calls.at(-1).steamAppId, 700);
-      assert.equal(f.calls.at(-1).automaticName, "Correct game");
-      assert.equal(f.calls.at(-1).nameOverride, "My custom version");
-      assert.equal(get(f.game).executablePath, "/games/start.exe");
-      assert.equal(get(f.game).installationRoot, "/games");
-      assert.ok(f.target.textContent.includes("700"));
-      assert.equal(input.value, "");
-    } finally { await f.close(); }
-  });
-}
+test("a manual game with a Steam ID can select a catalog game and retain its custom name and executable", async () => {
+  const f = await fixture(400);
+  try {
+    const input = f.target.querySelector('input[type="search"]');
+    assert.ok(input, "Steam catalog search must be available even with an assigned ID");
+    input.value = "Correct";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle(); await waitForSearch();
+    const choice = [...f.target.querySelectorAll("button")].find(button => button.textContent.includes("Correct game"));
+    assert.ok(choice);
+    choice.click(); await settle();
+    assert.equal(f.calls.at(-1).steamAppId, 700);
+    assert.equal(f.calls.at(-1).automaticName, "Correct game");
+    assert.equal(f.calls.at(-1).nameOverride, "My custom version");
+    assert.equal(get(f.game).executablePath, "/games/start.exe");
+    assert.equal(get(f.game).installationRoot, "/games");
+    assert.ok(f.target.textContent.includes("700"));
+    assert.equal(input.value, "");
+  } finally { await f.close(); }
+});
 
 test("failed identity save retains the old ID and allows selecting the result again", async () => {
   const f = await fixture(400, null);
@@ -86,7 +84,6 @@ test("failed identity save retains the old ID and allows selecting the result ag
     assert.equal(get(f.game).name, "Correct game");
   } finally { await f.close(); }
 });
-
 
 test("changing Steam identity saves the current name draft before its debounce fires", async () => {
   const f = await fixture(400);

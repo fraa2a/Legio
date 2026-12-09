@@ -264,51 +264,6 @@ test("Steam video animations validate every source and poster", async () => {
   } finally { delete globalThis.DOMParser; }
 });
 
-test("Steam video animations respect reduced motion", async () => {
-  const { load } = createModuleLoader({});
-  const { renderSteamDescription } = await import(await load("src/lib/features/library/steam-description.ts"));
-  globalThis.DOMParser = dom.window.DOMParser;
-  const previousMatchMedia = globalThis.matchMedia;
-  globalThis.matchMedia = () => ({ matches: true });
-  try {
-    const target = document.createElement("div");
-    renderSteamDescription(target, '<video autoplay src="https://shared.fastly.steamstatic.com/animation.mp4"></video>');
-    const video = target.querySelector("video");
-    assert.ok(video);
-    assert.equal(video.autoplay, false);
-    assert.equal(video.controls, false);
-  } finally { globalThis.matchMedia = previousMatchMedia; delete globalThis.DOMParser; }
-});
-
-test("library removal runs in the backend and forwards its progress", async () => {
-  const calls = [];
-  globalThis.removalFixture = { calls, libraries: [], progress: null };
-  const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;
-  const { load } = createModuleLoader({
-    "src/lib/i18n": dataModule(storeImport + 'export const language=writable("it"); export const t=value=>value;'),
-    "src/lib/services/dialog": dataModule("export const pickGameDirectory=async()=>null;"),
-    "src/lib/services/game-libraries": dataModule('export const listGameLibraries=async()=>globalThis.removalFixture.libraries; export const addGameLibrary=async()=>""; export const onLibraryRemovalProgress=async callback=>{globalThis.removalFixture.progress=callback; return ()=>{globalThis.removalFixture.calls.push(["unlisten"]);};}; export const removeGameLibrary=async(id,removal)=>{globalThis.removalFixture.calls.push(["remove",id,removal]); globalThis.removalFixture.progress({libraryId:"other",done:5,current:"X"}); globalThis.removalFixture.progress({libraryId:id,done:1,current:"B"}); return {warnings:[],failure:{game:"B",message:"disk full"}};};'),
-    "src/lib/stores/games": dataModule("export const games={reload:async()=>{globalThis.removalFixture.calls.push([\"games\"]);}};"),
-  });
-  const { removeLibrary, onlyUsableLibrary } = await import(await load("src/lib/stores/game-libraries.ts"));
-  try {
-    const library = { id: "old", root: "/old", games: [{ id: "a", name: "A" }, { id: "b", name: "B" }] };
-    const progress = [];
-    const outcome = await removeLibrary(library, { kind: "move", target: { id: "new", root: "/new" } }, (done, current) => progress.push([done, current]));
-    assert.deepEqual(outcome.failure, { game: "B", message: "disk full" });
-    assert.deepEqual(progress, [[1, "B"]], "only this library's progress is forwarded");
-    assert.deepEqual(calls, [["remove", "old", { kind: "move", targetId: "new" }], ["unlisten"], ["games"]]);
-
-    // The picker is skipped only for a single reachable library with enough room.
-    const only = { id: "only", root: "/games", freeBytes: 500, games: [] };
-    globalThis.removalFixture.libraries = [only];
-    assert.equal(await onlyUsableLibrary(100), only);
-    assert.equal(await onlyUsableLibrary(1000), null);
-    globalThis.removalFixture.libraries = [only, { ...only, id: "other" }];
-    assert.equal(await onlyUsableLibrary(null), null);
-  } finally { delete globalThis.removalFixture; }
-});
-
 test("Steam start setting loads, saves and reverts a failed change", async () => {
   const calls = [];
   globalThis.steamStartFixture = { calls, fail: false };

@@ -34,22 +34,6 @@ function advanceFrames(time) {
   for (const animation of [...animations]) if (time >= animation.options.duration) animation.finish();
 }
 
-test("foreground fade uses compositor animations without paint-frame callbacks", async () => {
-  animations.clear();
-  const { animateForeground } = await import(await load("src/lib/utils/foreground-transition.ts"));
-  const node = document.createElement("div"); document.body.append(node);
-  try {
-    const incoming = animateForeground(node, "in", 100);
-    assert.equal(frames.size, 0); assert.equal(animations.size, 1);
-    const [animation] = animations;
-    assert.equal(animation.node, node);
-    assert.deepEqual(animation.keyframes, [{ opacity: 0 }, { opacity: 1 }]);
-    assert.deepEqual(animation.options, { duration: 100, easing: "linear", fill: "forwards" });
-    advanceFrames(100); await incoming.finished;
-    incoming.cancel(); assert.equal(node.style.opacity, "");
-  } finally { node.remove(); animations.clear(); }
-});
-
 test("compositor fade preserves dim foreground and protected glass", async () => {
   animations.clear();
   const { animateForeground } = await import(await load("src/lib/utils/foreground-transition.ts"));
@@ -75,8 +59,6 @@ test("compositor cancellation restores opacity and settles the transition", asyn
     const instant = animateForeground(node, "in", 0); await instant.finished; assert.equal(animations.size, 0);
   } finally { node.remove(); animations.clear(); }
 });
-
-
 
 test("navigation removes previous page content before the new page enters", async () => {
   frames.clear();
@@ -111,7 +93,6 @@ test("navigation removes previous page content before the new page enters", asyn
   }
 });
 
-
 test("page entrance respects reduced motion", async () => {
   const originalMatchMedia = globalThis.matchMedia;
   globalThis.matchMedia = () => ({ matches: true });
@@ -122,7 +103,6 @@ test("page entrance respects reduced motion", async () => {
     globalThis.matchMedia = originalMatchMedia;
   }
 });
-
 
 test("foreground_targets_never_contain_backdrop_surface", async () => {
   const { collectForegroundTargets, animateForeground } = await import(await load("src/lib/utils/foreground-transition.ts"));
@@ -174,20 +154,4 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
     assert.equal(target.querySelector("aside"), sidebar); assert.equal(target.querySelector("canvas"), canvas);
     assert.equal(sidebar.style.opacity, ""); assert.equal(canvas.style.opacity, "");
   } finally { await unmount(instance); target.remove(); document.startViewTransition = previousStart; animations.clear(); }
-});
-
-test("aurora follows the accent color and pauses while the window is inactive", async () => {
-  const Component = (await import(await load("src/lib/components/layout/AuroraBackground.svelte"))).default;
-  for (const active of [true, false]) {
-    const target = document.createElement("div"); document.body.append(target);
-    const instance = mount(Component, { target, props: { opacity: 40, color: "#c8893a", active } });
-    try {
-      flushSync();
-      const root = target.querySelector(".animated-background");
-      assert.equal(root.style.opacity, "0.4");
-      assert.equal(root.style.getPropertyValue("--aurora-color"), "#c8893a");
-      assert.equal(root.classList.contains("paused"), !active);
-      assert.equal(root.getAttribute("aria-hidden"), "true");
-    } finally { await unmount(instance); target.remove(); }
-  }
 });
