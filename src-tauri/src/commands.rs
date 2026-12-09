@@ -1045,29 +1045,20 @@ mod desktop_environment_tests {
     use super::normalize_desktop_environment;
 
     #[test]
-    fn hyprland_signature_wins_over_current_desktop() {
-        assert_eq!(
-            normalize_desktop_environment(true, Some("KDE")),
-            Some("hyprland".to_owned())
-        );
-    }
-
-    #[test]
-    fn current_desktop_uses_the_first_entry() {
-        assert_eq!(
-            normalize_desktop_environment(false, Some("ubuntu:GNOME")),
-            Some("ubuntu".to_owned())
-        );
-        assert_eq!(
-            normalize_desktop_environment(false, Some("KDE")),
-            Some("kde".to_owned())
-        );
-    }
-
-    #[test]
-    fn missing_or_empty_current_desktop_is_unknown() {
-        assert_eq!(normalize_desktop_environment(false, None), None);
-        assert_eq!(normalize_desktop_environment(false, Some("  ")), None);
+    fn desktop_environment_is_normalized() {
+        for (hyprland, current, expected) in [
+            (true, Some("KDE"), Some("hyprland")),
+            (false, Some("ubuntu:GNOME"), Some("ubuntu")),
+            (false, Some("KDE"), Some("kde")),
+            (false, None, None),
+            (false, Some("  "), None),
+        ] {
+            assert_eq!(
+                normalize_desktop_environment(hyprland, current).as_deref(),
+                expected,
+                "{current:?}"
+            );
+        }
     }
 }
 

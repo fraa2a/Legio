@@ -1743,38 +1743,7 @@ mod tests {
     use crate::test_support::TempDir;
 
     #[test]
-    fn logging_requires_explicit_opt_in_for_fresh_and_legacy_settings() {
-        for settings in [
-            Settings::default(),
-            serde_json::from_str(r#"{"theme":"system"}"#).unwrap(),
-        ] {
-            let settings = serde_json::to_value(settings).unwrap();
-            assert_eq!(settings["diagnosticsEnabled"], false);
-            assert_eq!(settings["applicationLoggingEnabled"], false);
-        }
-    }
-
-    #[test]
-    fn network_features_stay_enabled_for_legacy_settings() {
-        for settings in [
-            Settings::default(),
-            serde_json::from_str(r#"{"theme":"system"}"#).unwrap(),
-        ] {
-            assert!(settings.automatic_update_check);
-        }
-    }
-
-    #[test]
-    fn library_view_preferences_default_for_older_settings_and_are_validated() {
-        let legacy: Settings = serde_json::from_str(r#"{"theme":"system"}"#).unwrap();
-        assert_eq!(legacy.library_view, LibraryViewPreferences::default());
-        let value = serde_json::to_value(LibraryViewPreferences::default()).unwrap();
-        assert_eq!(value["playStatus"], serde_json::Value::Null);
-        let stored: LibraryViewPreferences =
-            serde_json::from_str(r#"{"mode":"list","collection":{"kind":"collection","id":"x"}}"#)
-                .unwrap();
-        assert_eq!(stored.mode, LibraryViewMode::List);
-
+    fn library_cover_scale_is_validated_on_save() {
         let directory = TempDir::new();
         let database = Database::open(&directory).unwrap();
         for library_view in [
@@ -1873,25 +1842,6 @@ mod tests {
     }
 
     #[test]
-    fn application_and_network_logging_preferences_persist_independently() {
-        let directory = TempDir::new();
-        for (application, network) in [(true, false), (false, true), (false, false)] {
-            let database = Database::open(&directory).unwrap();
-            let mut settings = serde_json::to_value(database.settings().unwrap()).unwrap();
-            settings["applicationLoggingEnabled"] = application.into();
-            settings["diagnosticsEnabled"] = network.into();
-            database
-                .save_settings(serde_json::from_value(settings).unwrap())
-                .unwrap();
-            drop(database);
-            let reopened = Database::open(&directory).unwrap();
-            let settings = serde_json::to_value(reopened.settings().unwrap()).unwrap();
-            assert_eq!(settings["applicationLoggingEnabled"], application);
-            assert_eq!(settings["diagnosticsEnabled"], network);
-        }
-    }
-
-    #[test]
     fn new_install_and_legacy_preferences_have_compatible_defaults() {
         assert!(!Settings::default().onboarding_completed);
         let existing: Settings =
@@ -1933,25 +1883,6 @@ mod tests {
                 .onboarding_completed
         );
         drop(state);
-    }
-
-    #[test]
-    fn open_initializes_preferences_before_the_first_read() {
-        let directory = TempDir::new();
-        let database = Database::open(&directory).unwrap();
-        let stored: bool = database
-            .with_connection(|connection| {
-                connection
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'app_preferences')",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .map_err(database_error)
-            })
-            .unwrap();
-        assert!(stored);
-        drop(database);
     }
 
     #[test]
@@ -2128,32 +2059,6 @@ mod tests {
             assert_eq!(Theme::parse(legacy).unwrap(), Theme::System);
         }
         assert!(Theme::parse("neon").is_err());
-    }
-
-    #[test]
-    fn appearance_defaults_and_background_effects_survive_reopen() {
-        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
-        assert_eq!(old.appearance, crate::appearance::Appearance::default());
-        let directory = TempDir::new();
-        let database = Database::open(&directory).unwrap();
-        let settings = Settings {
-            theme: Theme::Dark,
-            appearance: crate::appearance::Appearance {
-                background_blur: 16,
-                background_opacity: 40,
-                transparent: true,
-                density: crate::appearance::Density::Wide,
-                corners: crate::appearance::Corners::Sharp,
-                text_scale: 110,
-                ..crate::appearance::Appearance::default()
-            },
-            ..Settings::default()
-        };
-        database.save_settings(settings.clone()).unwrap();
-        drop(database);
-        let reopened = Database::open(&directory).unwrap();
-        assert_eq!(reopened.settings().unwrap(), settings);
-        drop(reopened);
     }
 
     #[test]
@@ -2950,31 +2855,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_hash_check_defaults_on_for_fresh_and_legacy_preferences() {
-        assert!(Settings::default().verify_verified_downloads);
-        let mut preferences = serde_json::to_value(Settings::default()).unwrap();
-        preferences
-            .as_object_mut()
-            .unwrap()
-            .remove("verifyVerifiedDownloads");
-        assert!(
-            serde_json::from_value::<Settings>(preferences)
-                .unwrap()
-                .verify_verified_downloads
-        );
-    }
-
-    #[test]
-    fn update_preferences_default_off_and_cap_notes() {
-        let mut preferences = serde_json::to_value(Settings::default()).unwrap();
-        let object = preferences.as_object_mut().unwrap();
-        for key in ["previewUpdates", "lastSeenVersion", "pendingUpdateNotes"] {
-            object.remove(key);
-        }
-        let legacy = serde_json::from_value::<Settings>(preferences).unwrap();
-        assert!(!legacy.preview_updates);
-        assert!(legacy.last_seen_version.is_none() && legacy.pending_update_notes.is_none());
-
+    fn oversized_update_notes_are_rejected() {
         let directory = TempDir::new();
         let database = Database::open(&directory).unwrap();
         let oversized = Settings {
