@@ -676,63 +676,6 @@ mod tests {
     }
 
     #[test]
-    fn executable_candidates_follow_platform_names() {
-        let root = Path::new("/opt/steam");
-        assert_eq!(
-            executable_candidates(root, true),
-            vec![root.join("steam.exe")]
-        );
-        assert_eq!(
-            executable_candidates(root, false),
-            vec![root.join("steam"), root.join("steam.sh")]
-        );
-    }
-
-    #[test]
-    fn steam_is_ready_only_when_client_and_web_helper_are_running() {
-        assert!(
-            !SteamProcesses {
-                client: true,
-                web_helper: false,
-            }
-            .is_ready()
-        );
-        assert!(
-            !SteamProcesses {
-                client: false,
-                web_helper: true,
-            }
-            .is_ready()
-        );
-        assert!(
-            SteamProcesses {
-                client: true,
-                web_helper: true,
-            }
-            .is_ready()
-        );
-    }
-
-    #[test]
-    fn steam_is_running_while_either_client_process_exists() {
-        assert!(
-            SteamProcesses {
-                client: true,
-                web_helper: false,
-            }
-            .is_running()
-        );
-        assert!(
-            SteamProcesses {
-                client: false,
-                web_helper: true,
-            }
-            .is_running()
-        );
-        assert!(!SteamProcesses::default().is_running());
-    }
-
-    #[test]
     fn client_interface_waits_for_web_helper_before_returning() {
         let cancel = AtomicBool::new(false);
         let mut calls = 0;

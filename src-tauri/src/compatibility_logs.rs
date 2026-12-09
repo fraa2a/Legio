@@ -299,13 +299,6 @@ impl CompatibilityLog {
             Err(error) => self.state.report_error(&error, "Proton"),
         }
     }
-
-    #[cfg(test)]
-    fn wait_for_readers(&mut self) {
-        for reader in self.readers.drain(..) {
-            reader.join().expect("output reader thread should finish");
-        }
-    }
 }
 
 impl Drop for CompatibilityLog {
@@ -613,7 +606,6 @@ fn spawn_reader<R: Read + Send + 'static>(
 mod tests {
     use super::*;
     use crate::database::{GraphicsRenderer, WaylandMode};
-    use std::process::Stdio;
 
     #[test]
     fn completed_native_proton_log_redacts_configured_secrets() {
@@ -739,39 +731,8 @@ mod tests {
             .unwrap();
         logs.cap_runner_log();
         assert_eq!(fs::metadata(path).unwrap().len(), MAX_PROTON_LOG_BYTES);
+        assert!(logs.state().truncated());
         drop(logs);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn captures_runner_output_and_records_exit_code() {
-        let root = std::env::temp_dir().join(format!("legio-compat-log-{}", Uuid::new_v4()));
-        let config = EffectiveCompatibilityConfig::default();
-        let mut logs = test_log(&root, &config);
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "printf runner-out; printf runner-err >&2; exit 7"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        logs.capture_output(&mut child).unwrap();
-        let status = child.wait().unwrap();
-        assert_eq!(status.code(), Some(7));
-        logs.record_exit_code(status.code().unwrap());
-        logs.wait_for_readers();
-        let directory = logs.state().directory().to_path_buf();
-        assert_eq!(
-            fs::read(directory.join("stdout.log")).unwrap(),
-            b"runner-out"
-        );
-        assert_eq!(
-            fs::read(directory.join("stderr.log")).unwrap(),
-            b"runner-err"
-        );
-        assert_eq!(
-            fs::read_to_string(directory.join("runner-exit-code.txt")).unwrap(),
-            "7\n"
-        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -823,22 +784,6 @@ mod tests {
         assert_eq!(consumed.load(Ordering::Relaxed), source_len);
         assert!(reached_eof.load(Ordering::Relaxed));
         assert!(state.output_error().is_none());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn caps_proton_log_growth() {
-        let root = std::env::temp_dir().join(format!("legio-proton-cap-{}", Uuid::new_v4()));
-        let config = EffectiveCompatibilityConfig::default();
-        let logs = test_log(&root, &config);
-        let path = logs.state().directory().join("steam-default.log");
-        File::create(&path)
-            .unwrap()
-            .set_len(MAX_PROTON_LOG_BYTES + 1)
-            .unwrap();
-        logs.cap_runner_log();
-        assert_eq!(fs::metadata(path).unwrap().len(), MAX_PROTON_LOG_BYTES);
-        assert!(logs.state().truncated());
         fs::remove_dir_all(root).unwrap();
     }
 

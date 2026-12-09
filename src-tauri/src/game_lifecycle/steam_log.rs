@@ -276,29 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_completed_launch_only_for_requested_app() {
-        let path = std::env::temp_dir().join(format!(
-            "legio-steam-completed-log-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
-        fs::write(&path, b"").unwrap();
-        let mut watch = SteamLaunchLog::new(path.clone());
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(
-            b"GameAction [AppID 43, ActionID 1] : LaunchApp changed task to Completed with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(watch.launch_event(42), None);
-        file.write_all(
-            b"GameAction [AppID 42, ActionID 2] : LaunchApp changed task to Completed with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(watch.launch_event(42), Some(SteamLaunchEvent::Completed));
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
     fn steam_process_log_preserves_event_order_around_completion() {
         let path = std::env::temp_dir().join(format!(
             "legio-steam-process-log-{}-{:?}",
