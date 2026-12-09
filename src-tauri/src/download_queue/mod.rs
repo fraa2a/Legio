@@ -139,6 +139,18 @@ pub struct DownloadQueueState {
     processing: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
+/// Creates the download directory if needed and refuses anything but a real directory.
+pub(crate) fn prepare_download_directory(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|error| format!("Could not create download directory: {error}"))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("Could not inspect download directory: {error}"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("Download directory is not a regular directory".to_owned());
+    }
+    Ok(())
+}
+
 impl DownloadQueueState {
     pub fn new(data_dir: Result<PathBuf, tauri::Error>, version: &str) -> Result<Self, String> {
         let client = crate::download_resolver::client_builder()
@@ -204,13 +216,7 @@ impl DownloadQueueState {
             .lock()
             .map_err(|_| "Download directory state is unavailable".to_owned())?
             .clone();
-        fs::create_dir_all(&path)
-            .map_err(|error| format!("Could not create download directory: {error}"))?;
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("Could not inspect download directory: {error}"))?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err("Download directory is not a regular directory".to_owned());
-        }
+        prepare_download_directory(&path)?;
         Ok(path)
     }
 
