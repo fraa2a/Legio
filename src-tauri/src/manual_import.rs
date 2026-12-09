@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     catalog::{self, CatalogGame},
-    database::{Database, DatabaseState, Game, database_error, required_name},
+    database::{Database, DatabaseState, GAME_COLUMNS, Game, database_error, required_name},
     network::NetworkState,
 };
 
@@ -249,8 +249,8 @@ pub fn set_executable(state: &DatabaseState, game_id: &str, value: &str) -> Resu
     let path = path.to_str().ok_or("executable path is not valid UTF-8")?;
     state.database()?.with_connection(|connection| {
         connection.query_row(
-            "UPDATE games SET executable_path = ?2, installation_root = ?3 WHERE id = ?1 AND steam_install_path IS NULL
-             RETURNING id, steam_app_id, automatic_name, name_override, steam_install_path, steam_account_id, executable_path, installation_root",
+            &format!("UPDATE games SET executable_path = ?2, installation_root = ?3 WHERE id = ?1 AND steam_install_path IS NULL
+             RETURNING {GAME_COLUMNS}"),
             params![id, path, root.to_string_lossy()], crate::database::game_from_row,
         ).optional().map_err(|error| match error {
             rusqlite::Error::SqliteFailure(failure, _)
@@ -292,7 +292,7 @@ pub(crate) fn import_into(database: &Database, input: ManualImportInput) -> Resu
             params![id, automatic_name, name_override, executable_path, root.to_string_lossy()],
         ).map_err(database_error)?;
         connection.query_row(
-            "SELECT id, steam_app_id, automatic_name, name_override, steam_install_path, steam_account_id, executable_path, installation_root FROM games WHERE id = ?1",
+            &format!("SELECT {GAME_COLUMNS} FROM games WHERE id = ?1"),
             [&id], crate::database::game_from_row,
         ).map_err(database_error)
     })
