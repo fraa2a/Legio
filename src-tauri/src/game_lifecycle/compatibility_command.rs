@@ -72,7 +72,7 @@ pub(super) fn prepare<R: Runtime>(
     if !config.environment.contains_key("WINEDEBUG") && !config.debug_logging {
         command.env("WINEDEBUG", "-all");
     }
-    super::apply_dll_overrides(&mut command, config);
+    super::validation::apply_dll_overrides(&mut command, config);
     command.env("WINEPREFIX", wine_prefix);
     if !direct_proton {
         command.env_remove("STEAM_COMPAT_DATA_PATH");

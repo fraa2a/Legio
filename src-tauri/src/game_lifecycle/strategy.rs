@@ -16,7 +16,8 @@ use super::compatibility_command;
 use super::{GameLaunchManager, LaunchContext, validate_launch_arguments};
 #[cfg(target_os = "linux")]
 use super::{
-    game_compatdata_path, game_wine_prefix, validate_dll_overrides, validate_launch_environment,
+    prefix::{game_compatdata_path, game_wine_prefix},
+    validation::{validate_dll_overrides, validate_launch_environment},
 };
 #[cfg(target_os = "linux")]
 use crate::compatibility_logs::CompatibilityLog;

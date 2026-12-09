@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::steam_log::{SteamLaunchLog, SteamLaunchProgress};
 use super::strategy::LaunchStrategy;
-use super::{GameLaunchManager, GameStatus, LaunchContext, SteamLaunchLog, SteamLaunchProgress};
+use super::{GameLaunchManager, GameStatus, LaunchContext};
 #[cfg(target_os = "linux")]
 use crate::compatibility_logs::CompatibilityLog;
 use crate::database::Database;

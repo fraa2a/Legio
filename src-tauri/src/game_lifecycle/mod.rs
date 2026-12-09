@@ -1,15 +1,16 @@
 #[cfg(target_os = "linux")]
 mod compatibility_command;
 mod monitor;
+#[cfg(target_os = "linux")]
+mod prefix;
+mod steam_log;
 mod strategy;
+mod validation;
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,19 +18,16 @@ use std::thread;
 #[cfg(target_os = "linux")]
 use crate::compatibility_logs::{CompatibilityLog, CompatibilityLogState};
 use crate::database::AppliedCompatibilityOptions;
-#[cfg(target_os = "linux")]
-use crate::database::EffectiveCompatibilityConfig;
 use crate::database::{Database, DatabaseState};
-#[cfg(target_os = "linux")]
-use crate::runner_discovery::RunnerKind;
 use serde::Serialize;
 use strategy::{LaunchStrategy, RunnerSource, StartAction};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{game_process, steam_process};
 
-const LOG_READ_LIMIT: u64 = 128 * 1024;
-const LOG_LINE_LIMIT: usize = 8 * 1024;
+pub(crate) use validation::validate_launch_arguments;
+#[cfg(target_os = "linux")]
+pub(crate) use validation::{validate_launch_environment, validate_saved_compatibility};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +35,16 @@ pub(crate) enum GameStatus {
     Idle,
     Launching,
     Running,
+}
+
+impl GameStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Launching => "launching",
+            Self::Running => "running",
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -597,16 +605,7 @@ impl GameLaunchManager {
 
     fn set_state(&self, game_id: &str, status: GameStatus, error: Option<String>) {
         if let Some(journal) = &self.journal {
-            journal.record(
-                game_id,
-                match status {
-                    GameStatus::Idle => "idle",
-                    GameStatus::Launching => "launching",
-                    GameStatus::Running => "running",
-                },
-                error.is_some(),
-                None,
-            );
+            journal.record(game_id, status.as_str(), error.is_some(), None);
         }
         let mut entries = match self.lock() {
             Ok(entries) => entries,
@@ -618,14 +617,7 @@ impl GameLaunchManager {
         if let Some(entry) = entries.get_mut(game_id) {
             #[cfg(target_os = "linux")]
             if let Some(log) = &entry.compatibility_log {
-                log.record_event(
-                    match status {
-                        GameStatus::Idle => "idle",
-                        GameStatus::Launching => "launching",
-                        GameStatus::Running => "running",
-                    },
-                    error.as_deref(),
-                );
+                log.record_event(status.as_str(), error.as_deref());
             }
             #[cfg(windows)]
             if status == GameStatus::Idle {
@@ -709,381 +701,13 @@ fn remove_modding_directory(data_dir: &Path, game_id: &str) -> Result<(), String
     }
 }
 
-#[cfg(target_os = "linux")]
-fn game_compatdata_path(
-    data_dir: &Path,
-    game_id: &str,
-    prefix_root: Option<&str>,
-    prefix_path: Option<&str>,
-) -> Result<PathBuf, String> {
-    if let Some(prefix_path) = prefix_path.filter(|path| !path.is_empty()) {
-        return create_prefix_directory(Path::new(prefix_path), None);
-    }
-
-    let root = match prefix_root.filter(|path| !path.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => data_dir.join("compatdata"),
-    };
-    create_prefix_directory(&root, Some(game_id))
-}
-
-#[cfg(target_os = "linux")]
-fn create_prefix_directory(root: &Path, game_id: Option<&str>) -> Result<PathBuf, String> {
-    if !root.is_absolute() || root.to_string_lossy().chars().any(char::is_control) {
-        return Err(
-            "Compatibility prefix paths must be absolute and contain no control characters"
-                .to_owned(),
-        );
-    }
-    fs::create_dir_all(root)
-        .map_err(|error| format!("Could not create compatibility prefix directory: {error}"))?;
-    let root = dunce::canonicalize(root)
-        .map_err(|error| format!("Could not resolve compatibility prefix directory: {error}"))?;
-    let Some(game_id) = game_id else {
-        if !root.is_dir() {
-            return Err("Compatibility prefix path is not a directory".to_owned());
-        }
-        return Ok(root);
-    };
-    let prefix = root.join(game_id);
-    fs::create_dir_all(&prefix)
-        .map_err(|error| format!("Could not create game compatibility prefix: {error}"))?;
-    let prefix = dunce::canonicalize(&prefix)
-        .map_err(|error| format!("Could not resolve game compatibility prefix: {error}"))?;
-    if !prefix.starts_with(&root) {
-        return Err("Game compatibility prefix escapes its configured root".to_owned());
-    }
-    Ok(prefix)
-}
-
-#[cfg(target_os = "linux")]
-fn game_wine_prefix(compatdata: &Path, kind: RunnerKind) -> Result<PathBuf, String> {
-    let nested = compatdata.join("pfx");
-    let root_is_prefix =
-        compatdata.join("system.reg").is_file() || compatdata.join("drive_c").is_dir();
-    if root_is_prefix && nested.exists() {
-        let nested_prefix = dunce::canonicalize(&nested)
-            .map_err(|error| format!("Could not inspect existing Wine prefix: {error}"))?;
-        if nested_prefix != compatdata
-            && (kind != RunnerKind::Wine
-                || nested_prefix.join("system.reg").is_file()
-                || nested_prefix.join("drive_c").is_dir())
-        {
-            return Err("Existing Wine prefix has a separate pfx directory. Resolve the conflicting layouts before launching".to_owned());
-        }
-    }
-    if root_is_prefix {
-        return Ok(compatdata.to_path_buf());
-    }
-    if nested.exists() || kind != RunnerKind::Wine {
-        fs::create_dir_all(&nested)
-            .map_err(|error| format!("Could not create Wine prefix: {error}"))?;
-        let prefix = dunce::canonicalize(nested)
-            .map_err(|error| format!("Could not resolve Wine prefix: {error}"))?;
-        if !prefix.starts_with(compatdata) {
-            return Err("Wine prefix escapes its compatibility directory".to_owned());
-        }
-        return Ok(prefix);
-    }
-    Ok(compatdata.to_path_buf())
-}
-
-pub(crate) fn validate_launch_arguments(arguments: &[String]) -> Result<(), String> {
-    if arguments.iter().any(|argument| argument.contains('\0')) {
-        return Err("Launch arguments cannot contain null characters".to_owned());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_launch_environment(
-    environment: &std::collections::BTreeMap<String, String>,
-) -> Result<(), String> {
-    game_process::validate_environment_variables(environment, "Compatibility environment")?;
-    for key in environment.keys() {
-        if [
-            "WINEPREFIX",
-            "PROTONPATH",
-            "SteamAppId",
-            "SteamGameId",
-            "STEAM_COMPAT_APP_ID",
-            "UMU_ID",
-            "STEAM_COMPAT_DATA_PATH",
-            "STEAM_COMPAT_CLIENT_INSTALL_PATH",
-            "WINEDLLOVERRIDES",
-        ]
-        .iter()
-        .any(|reserved| key.eq_ignore_ascii_case(reserved))
-        {
-            return Err(format!(
-                "Compatibility environment variable {key} is managed by Legio"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Checked when compatibility settings are saved, so invalid values never reach a launch.
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_saved_compatibility(
-    environment: &std::collections::BTreeMap<String, String>,
-    dll_overrides: &std::collections::BTreeMap<String, String>,
-    debug_logging: bool,
-) -> Result<(), String> {
-    validate_launch_environment(environment)?;
-    validate_dll_overrides(dll_overrides)?;
-    crate::compatibility_options::validate_environment_keys(environment, debug_logging)
-}
-
-#[cfg(target_os = "linux")]
-fn validate_dll_overrides(
-    overrides: &std::collections::BTreeMap<String, String>,
-) -> Result<(), String> {
-    for (name, value) in overrides {
-        if name.is_empty()
-            || !name.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'*')
-            })
-            || value.is_empty()
-            || !value
-                .split(',')
-                .all(|part| matches!(part, "native" | "builtin" | "n" | "b"))
-        {
-            return Err("Compatibility DLL override is invalid".to_owned());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn apply_dll_overrides(command: &mut Command, config: &EffectiveCompatibilityConfig) {
-    let merged = config
-        .online_fix
-        .then(|| baseline_dll_overrides(&config.dll_overrides));
-    let overrides = merged.as_ref().unwrap_or(&config.dll_overrides);
-    if !overrides.is_empty() {
-        command.env("WINEDLLOVERRIDES", format_dll_overrides(overrides));
-    }
-}
-
-#[cfg(target_os = "linux")]
-const BASELINE_DLL_OVERRIDES: &[(&str, &str)] = &[
-    ("OnlineFix64", "n"),
-    ("SteamOverlay64", "n"),
-    ("winmm", "n,b"),
-    ("dnet", "n"),
-    ("steam_api64", "n"),
-    ("winhttp", "n,b"),
-];
-
-#[cfg(target_os = "linux")]
-fn baseline_dll_overrides(
-    configured: &std::collections::BTreeMap<String, String>,
-) -> std::collections::BTreeMap<String, String> {
-    let mut merged: std::collections::BTreeMap<String, String> = BASELINE_DLL_OVERRIDES
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    merged.extend(
-        configured
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone())),
-    );
-    merged
-}
-
-#[cfg(target_os = "linux")]
-fn format_dll_overrides(overrides: &std::collections::BTreeMap<String, String>) -> String {
-    overrides
-        .iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<Vec<_>>()
-        .join(";")
-}
-
-struct SteamLaunchLog {
-    path: PathBuf,
-    offset: u64,
-    pending: Vec<u8>,
-    cursor: usize,
-    read_error_logged: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum SteamLaunchEvent {
-    Failed(String),
-    Completed,
-    ProcessAdded,
-    ProcessUpdated,
-    ProcessRemoved,
-}
-
-#[derive(Default)]
-struct SteamLaunchProgress {
-    completed: bool,
-    active_processes: usize,
-}
-
-impl SteamLaunchProgress {
-    fn observe(&mut self, event: SteamLaunchEvent) -> Option<String> {
-        match event {
-            SteamLaunchEvent::Failed(error) => Some(error),
-            SteamLaunchEvent::Completed => {
-                self.completed = true;
-                None
-            }
-            SteamLaunchEvent::ProcessAdded => {
-                self.active_processes = self.active_processes.saturating_add(1);
-                None
-            }
-            SteamLaunchEvent::ProcessUpdated => {
-                self.active_processes = self.active_processes.max(1);
-                None
-            }
-            SteamLaunchEvent::ProcessRemoved => {
-                self.active_processes = self.active_processes.saturating_sub(1);
-                None
-            }
-        }
-    }
-}
-
-impl SteamLaunchLog {
-    fn new(path: PathBuf) -> Self {
-        let offset = fs::metadata(&path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        Self {
-            path,
-            offset,
-            pending: Vec::new(),
-            cursor: 0,
-            read_error_logged: false,
-        }
-    }
-
-    fn launch_event(&mut self, app_id: u32) -> Option<SteamLaunchEvent> {
-        match self.read_launch_event(app_id) {
-            Ok(event) => event,
-            // Steam creates the log on its first write.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                if !self.read_error_logged {
-                    self.read_error_logged = true;
-                    crate::application_log::failure("read_steam_launch_log", error);
-                }
-                None
-            }
-        }
-    }
-
-    fn read_launch_event(&mut self, app_id: u32) -> std::io::Result<Option<SteamLaunchEvent>> {
-        let mut file = File::open(&self.path)?;
-        let len = file.metadata()?.len();
-        if len < self.offset {
-            self.offset = 0;
-            self.pending.clear();
-            self.cursor = 0;
-        }
-        if let Some(event) = self.pending_event(app_id) {
-            return Ok(Some(event));
-        }
-        if self.cursor > 0 {
-            self.pending.drain(..self.cursor);
-            self.cursor = 0;
-        }
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut chunk = Vec::new();
-        file.take(LOG_READ_LIMIT).read_to_end(&mut chunk)?;
-        self.offset += chunk.len() as u64;
-        self.pending.extend_from_slice(&chunk);
-
-        Ok(self.pending_event(app_id))
-    }
-
-    fn pending_event(&mut self, app_id: u32) -> Option<SteamLaunchEvent> {
-        while let Some(end) = self.pending[self.cursor..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let end = self.cursor + end + 1;
-            let event = std::str::from_utf8(&self.pending[self.cursor..end])
-                .ok()
-                .and_then(|line| parse_launch_event(line, app_id));
-            self.cursor = end;
-            if event.is_some() {
-                return event;
-            }
-        }
-        if self.pending.len() - self.cursor > LOG_LINE_LIMIT {
-            self.pending.clear();
-            self.cursor = 0;
-        }
-        None
-    }
-}
-
-fn parse_launch_event(line: &str, app_id: u32) -> Option<SteamLaunchEvent> {
-    for (marker, event) in [
-        (
-            "Game process added : AppID ",
-            SteamLaunchEvent::ProcessAdded,
-        ),
-        (
-            "Game process updated : AppID ",
-            SteamLaunchEvent::ProcessUpdated,
-        ),
-        (
-            "Game process removed: AppID ",
-            SteamLaunchEvent::ProcessRemoved,
-        ),
-    ] {
-        if line
-            .split_once(marker)
-            .and_then(|(_, detail)| detail.split_once(' '))
-            .is_some_and(|(id, _)| id.parse::<u32>() == Ok(app_id))
-        {
-            return Some(event);
-        }
-    }
-    let action = line.split_once("GameAction [AppID ")?.1;
-    let (id, action) = action.split_once(", ActionID ")?;
-    if id.parse::<u32>() != Ok(app_id) {
-        return None;
-    }
-    let action = action.split_once("] : LaunchApp ")?.1;
-    if let Some(detail) = action.strip_prefix("failed with ") {
-        let code = detail.split_whitespace().next()?;
-        if code.starts_with("AppError_")
-            && code.len() <= 32
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Some(SteamLaunchEvent::Failed(format!(
-                "Steam refused to launch this game ({code})"
-            )));
-        }
-        return Some(SteamLaunchEvent::Failed(
-            "Steam refused to launch this game".to_owned(),
-        ));
-    }
-    if action.starts_with("changed task to Failed") {
-        return Some(SteamLaunchEvent::Failed(
-            "Steam reported that this game launch failed".to_owned(),
-        ));
-    }
-    action
-        .starts_with("changed task to Completed")
-        .then_some(SteamLaunchEvent::Completed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
-    use crate::runner_discovery;
-    use std::io::Write;
+    use crate::runner_discovery::{self, RunnerKind};
+    #[cfg(target_os = "linux")]
+    use prefix::{game_compatdata_path, game_wine_prefix};
     #[cfg(target_os = "linux")]
     use std::process::Child;
     use std::time::{Duration, Instant};
@@ -1846,75 +1470,6 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|launch| launch.status == GameStatus::Idle)
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn compatibility_launch_config_validates_arguments_environment_and_dll_overrides() {
-        assert!(validate_launch_arguments(&["-safe".to_owned()]).is_ok());
-        assert!(validate_launch_arguments(&["bad\0arg".to_owned()]).is_err());
-
-        let mut environment = std::collections::BTreeMap::new();
-        environment.insert("WINEDEBUG".to_owned(), "-all".to_owned());
-        assert!(validate_launch_environment(&environment).is_ok());
-        environment.insert("WINEPREFIX".to_owned(), "/tmp/override".to_owned());
-        assert!(validate_launch_environment(&environment).is_err());
-
-        let mut overrides = std::collections::BTreeMap::new();
-        overrides.insert("d3d11".to_owned(), "native,builtin".to_owned());
-        overrides.insert("dxgi".to_owned(), "n".to_owned());
-        assert!(validate_dll_overrides(&overrides).is_ok());
-        assert_eq!(
-            format_dll_overrides(&overrides),
-            "d3d11=native,builtin;dxgi=n"
-        );
-        overrides.insert(
-            "dxgi".to_owned(),
-            "anything;STEAM_COMPAT_DATA_PATH=/tmp".to_owned(),
-        );
-        assert!(validate_dll_overrides(&overrides).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn online_fix_toggle_controls_whether_baseline_overrides_are_exported() {
-        fn exported(online_fix: bool, configured: &[(&str, &str)]) -> Option<String> {
-            let dll_overrides = configured
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect();
-            let mut command = Command::new("true");
-            apply_dll_overrides(
-                &mut command,
-                &EffectiveCompatibilityConfig {
-                    online_fix,
-                    dll_overrides,
-                    ..EffectiveCompatibilityConfig::default()
-                },
-            );
-            command
-                .get_envs()
-                .find(|(key, _)| *key == "WINEDLLOVERRIDES")
-                .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
-        }
-
-        assert_eq!(
-            exported(true, &[]).as_deref(),
-            Some("OnlineFix64=n;SteamOverlay64=n;dnet=n;steam_api64=n;winhttp=n,b;winmm=n,b")
-        );
-        assert_eq!(exported(false, &[]), None);
-        assert_eq!(
-            exported(false, &[("d3d11", "n,b")]).as_deref(),
-            Some("d3d11=n,b")
-        );
-        let baseline = baseline_dll_overrides(&std::collections::BTreeMap::new());
-        assert!(validate_dll_overrides(&baseline).is_ok());
-        assert_eq!(
-            exported(true, &[("winmm", "b"), ("d3d11", "n,b")]).as_deref(),
-            Some(
-                "OnlineFix64=n;SteamOverlay64=n;d3d11=n,b;dnet=n;steam_api64=n;winhttp=n,b;winmm=b"
-            )
         );
     }
 
@@ -2777,163 +2332,5 @@ mod tests {
             Some("Launch stage failed: Executable was not found")
         );
         fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn reads_only_new_failures_for_the_requested_app() {
-        let path = std::env::temp_dir().join(format!(
-            "legio-steam-launch-log-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
-        fs::write(
-            &path,
-            b"[time] GameAction [AppID 42, ActionID 1] : LaunchApp failed with AppError_5 with \"\"\n",
-        )
-        .unwrap();
-        let mut watch = SteamLaunchLog::new(path.clone());
-        assert_eq!(watch.launch_event(42), None);
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(
-            b"[time] GameAction [AppID 43, ActionID 2] : LaunchApp failed with AppError_5 with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(watch.launch_event(42), None);
-        file.write_all(
-            b"[time] GameAction [AppID 42, ActionID 3] : LaunchApp failed with AppError_5 with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            watch.launch_event(42),
-            Some(SteamLaunchEvent::Failed(
-                "Steam refused to launch this game (AppError_5)".to_owned()
-            ))
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn parse_failure_never_echoes_untrusted_steam_log_content() {
-        assert_eq!(
-            parse_launch_event(
-                "GameAction [AppID 42, ActionID 1] : LaunchApp failed with secret=value with \"\"",
-                42,
-            ),
-            Some(SteamLaunchEvent::Failed(
-                "Steam refused to launch this game".to_owned()
-            ))
-        );
-        assert_eq!(
-            parse_launch_event(
-                "GameAction [AppID 42, ActionID 1] : LaunchApp changed task to Failed with \"\"",
-                42,
-            ),
-            Some(SteamLaunchEvent::Failed(
-                "Steam reported that this game launch failed".to_owned()
-            ))
-        );
-        assert_eq!(
-            parse_launch_event(
-                "GameAction [AppID 42, ActionID 1] : LaunchApp changed task to Completed with \"\"",
-                42,
-            ),
-            Some(SteamLaunchEvent::Completed)
-        );
-    }
-
-    #[test]
-    fn reads_failure_after_steam_log_is_truncated() {
-        let path = std::env::temp_dir().join(format!(
-            "legio-steam-truncated-log-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
-        fs::write(&path, vec![b'x'; 1024]).unwrap();
-        let mut watch = SteamLaunchLog::new(path.clone());
-        fs::write(
-            &path,
-            b"GameAction [AppID 42, ActionID 1] : LaunchApp failed with AppError_5 with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            watch.launch_event(42),
-            Some(SteamLaunchEvent::Failed(
-                "Steam refused to launch this game (AppError_5)".to_owned()
-            ))
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn reads_completed_launch_only_for_requested_app() {
-        let path = std::env::temp_dir().join(format!(
-            "legio-steam-completed-log-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
-        fs::write(&path, b"").unwrap();
-        let mut watch = SteamLaunchLog::new(path.clone());
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(
-            b"GameAction [AppID 43, ActionID 1] : LaunchApp changed task to Completed with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(watch.launch_event(42), None);
-        file.write_all(
-            b"GameAction [AppID 42, ActionID 2] : LaunchApp changed task to Completed with \"\"\n",
-        )
-        .unwrap();
-        assert_eq!(watch.launch_event(42), Some(SteamLaunchEvent::Completed));
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn steam_process_log_preserves_event_order_around_completion() {
-        let path = std::env::temp_dir().join(format!(
-            "legio-steam-process-log-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
-        fs::write(&path, b"").unwrap();
-        let mut watch = SteamLaunchLog::new(path.clone());
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(concat!(
-            "Game process added : AppID 42 \"steam-launch-wrapper\", ProcID 10\n",
-            "GameAction [AppID 42, ActionID 1] : LaunchApp changed task to Completed with \"\"\n",
-            "Game process updated : AppID 42 \"steam-launch-wrapper\", ProcID 11\n",
-            "Game process removed: AppID 42 \"steam-launch-wrapper\", ProcID 11\n",
-        ).as_bytes())
-        .unwrap();
-        assert_eq!(watch.launch_event(42), Some(SteamLaunchEvent::ProcessAdded));
-        assert_eq!(watch.launch_event(42), Some(SteamLaunchEvent::Completed));
-        assert_eq!(
-            watch.launch_event(42),
-            Some(SteamLaunchEvent::ProcessUpdated)
-        );
-        assert_eq!(
-            watch.launch_event(42),
-            Some(SteamLaunchEvent::ProcessRemoved)
-        );
-        assert_eq!(watch.launch_event(42), None);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn steam_progress_tracks_completion_and_saturating_process_counts() {
-        let mut progress = SteamLaunchProgress::default();
-        for (event, count, completed) in [
-            (SteamLaunchEvent::ProcessAdded, 1, false),
-            (SteamLaunchEvent::ProcessAdded, 2, false),
-            (SteamLaunchEvent::Completed, 2, true),
-            (SteamLaunchEvent::ProcessUpdated, 2, true),
-            (SteamLaunchEvent::ProcessRemoved, 1, true),
-            (SteamLaunchEvent::ProcessRemoved, 0, true),
-            (SteamLaunchEvent::ProcessRemoved, 0, true),
-            (SteamLaunchEvent::ProcessUpdated, 1, true),
-        ] {
-            assert_eq!(progress.observe(event), None);
-            assert_eq!(progress.active_processes, count);
-            assert_eq!(progress.completed, completed);
-        }
     }
 }
