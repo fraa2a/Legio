@@ -188,12 +188,7 @@ impl DownloadQueueState {
             tokio::pin!(settings_changed);
             settings_changed.as_mut().enable();
             changes.borrow_and_update();
-            if !self.defer_extraction.load(Ordering::Acquire)
-                || !manager
-                    .list()?
-                    .iter()
-                    .any(|state| state.status != crate::game_lifecycle::GameStatus::Idle)
-            {
+            if !self.defer_extraction.load(Ordering::Acquire) || !manager.any_active()? {
                 return Ok(());
             }
             tokio::select! {

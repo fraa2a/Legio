@@ -130,10 +130,7 @@ fn is_busy(app: &AppHandle) -> Result<bool, String> {
     }
     Ok(
         match app.try_state::<crate::game_lifecycle::GameLaunchManager>() {
-            Some(manager) => manager
-                .list()?
-                .iter()
-                .any(|state| state.status != crate::game_lifecycle::GameStatus::Idle),
+            Some(manager) => manager.any_active()?,
             None => false,
         },
     )

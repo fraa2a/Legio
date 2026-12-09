@@ -8,7 +8,6 @@ mod strategy;
 mod validation;
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,6 +221,14 @@ impl GameLaunchManager {
             return Err("Stop the game before changing its installation".to_owned());
         }
         Ok(())
+    }
+
+    /// Returns whether any game is launching, running or stopping.
+    pub(crate) fn any_active(&self) -> Result<bool, String> {
+        Ok(self
+            .lock()?
+            .values()
+            .any(|entry| entry.status != GameStatus::Idle))
     }
 
     pub(crate) fn list(&self) -> Result<Vec<GameLaunchState>, String> {
@@ -659,46 +666,7 @@ pub(crate) fn remove_game(app: &AppHandle, id: &str) -> Result<(), String> {
     manager.require_idle(id)?;
     crate::modding::launch::restore_before_removal(app, id);
     app.state::<DatabaseState>().database()?.remove_game(id)?;
-    cleanup_removed_game(app, id)
-}
-
-pub(crate) fn cleanup_removed_game(app: &AppHandle, id: &str) -> Result<(), String> {
-    let mut errors = Vec::new();
-    if let Err(error) = app
-        .state::<crate::game_artwork::GameArtworkStore>()
-        .remove_for_game(id)
-    {
-        errors.push(format!("custom artwork: {error}"));
-    }
-    if let Err(error) = crate::desktop_shortcuts::remove(id) {
-        errors.push(format!("desktop shortcuts: {error}"));
-    }
-    match app.path().app_data_dir() {
-        Ok(data_dir) => {
-            if let Err(error) = remove_modding_directory(&data_dir, id) {
-                errors.push(format!("mod profiles: {error}"));
-            }
-        }
-        Err(error) => errors.push(format!("mod profiles: {error}")),
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Game was removed, but cleanup failed: {}",
-            errors.join("; ")
-        ))
-    }
-}
-
-fn remove_modding_directory(data_dir: &Path, game_id: &str) -> Result<(), String> {
-    let directory = crate::modding::paths::ModdingPaths::new(data_dir).game_dir(game_id)?;
-    match fs::remove_dir_all(&directory) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("Could not remove {}: {error}", directory.display()))
-        }
-        _ => Ok(()),
-    }
+    crate::game_uninstall::cleanup_removed_game(app, id)
 }
 
 #[cfg(test)]
@@ -708,27 +676,11 @@ mod tests {
     use crate::runner_discovery::{self, RunnerKind};
     #[cfg(target_os = "linux")]
     use prefix::{game_compatdata_path, game_wine_prefix};
+    use std::fs;
     #[cfg(target_os = "linux")]
     use std::process::Child;
     use std::time::{Duration, Instant};
     use tauri::Manager;
-
-    #[test]
-    fn removes_only_the_game_modding_directory() {
-        let data_dir =
-            std::env::temp_dir().join(format!("legio-modding-cleanup-{}", uuid::Uuid::new_v4()));
-        let removed = "00000000-0000-4000-8000-000000000001";
-        let kept = "00000000-0000-4000-8000-000000000002";
-        let games = data_dir.join("modding").join("games");
-        fs::create_dir_all(games.join(removed).join("profiles")).unwrap();
-        fs::create_dir_all(games.join(kept)).unwrap();
-        remove_modding_directory(&data_dir, removed).unwrap();
-        assert!(!games.join(removed).exists());
-        assert!(games.join(kept).exists());
-        remove_modding_directory(&data_dir, removed).unwrap();
-        assert!(remove_modding_directory(&data_dir, "../x").is_err());
-        fs::remove_dir_all(data_dir).unwrap();
-    }
 
     #[cfg(target_os = "linux")]
     #[test]
