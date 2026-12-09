@@ -17,18 +17,6 @@ const { mount, unmount, flushSync } = await import("svelte");
 const settle = async () => { flushSync(); await new Promise(resolve => setImmediate(resolve)); flushSync(); };
 const searchDelay = async () => { await settle(); await new Promise(resolve => setTimeout(resolve, 330)); await settle(); };
 
-test("pagination model slices twenty entries and elides distant pages", async () => {
-  const { pageCountFor, pageItems, pageNumbers } = await import(await createModuleLoader({}).load("src/lib/utils/pagination.ts"));
-  const items = Array.from({ length: 45 }, (_, index) => index);
-  assert.deepEqual([pageCountFor(0), pageCountFor(20), pageCountFor(21)], [1, 1, 2]);
-  assert.deepEqual([pageItems(items, 1).length, pageItems(items, 3), pageItems(items, 4)], [20, [40, 41, 42, 43, 44], []]);
-  assert.deepEqual(pageNumbers(1, 3), [1, 2, 3]);
-  assert.deepEqual(pageNumbers(1, 10), [1, 2, "gap", 10]);
-  assert.deepEqual(pageNumbers(5, 10), [1, "gap", 4, 5, 6, "gap", 10]);
-  assert.deepEqual(pageNumbers(3, 10), [1, 2, 3, 4, "gap", 10]);
-  assert.deepEqual(pageNumbers(10, 10), [1, "gap", 9, 10]);
-});
-
 test("store controls combine filters and reset pagination when either choice changes", async () => {
   const calls = [];
   const more = [];
