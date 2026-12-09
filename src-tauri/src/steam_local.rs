@@ -6,6 +6,8 @@ use std::{env, fmt, fs, io};
 
 use serde::Serialize;
 
+use crate::steam_vdf::{LexError, Lexer, TokenKind};
+
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_OBJECT_DEPTH: usize = 32;
 const MAX_APPINFO_BYTES: usize = 256 * 1024 * 1024;
@@ -64,10 +66,7 @@ pub fn parse_app_manifest(bytes: &[u8]) -> Result<SteamAppManifest, ManifestDiag
         return Err(ManifestDiagnostic::InputTooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| ManifestDiagnostic::InvalidUtf8)?;
-    let mut parser = Parser {
-        text,
-        offset: usize::from(text.starts_with('\u{feff}')) * 3,
-    };
+    let mut parser = Parser::new(text);
     if !matches!(parser.next()?, Some(Token::Text(root)) if root.eq_ignore_ascii_case("AppState"))
         || !matches!(parser.next()?, Some(Token::Open))
     {
@@ -125,84 +124,33 @@ enum Token<'a> {
 }
 
 struct Parser<'a> {
-    text: &'a str,
-    offset: usize,
+    lexer: Lexer<'a>,
 }
 
 impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
+        let offset = usize::from(text.starts_with('\u{feff}')) * 3;
+        Self {
+            lexer: Lexer::new(text.as_bytes(), offset, true),
+        }
+    }
+
     fn malformed(&self) -> ManifestDiagnostic {
         ManifestDiagnostic::Malformed {
-            offset: self.offset,
+            offset: self.lexer.offset,
         }
     }
 
     fn next(&mut self) -> Result<Option<Token<'a>>, ManifestDiagnostic> {
-        let bytes = self.text.as_bytes();
-        loop {
-            while bytes.get(self.offset).is_some_and(u8::is_ascii_whitespace) {
-                self.offset += 1;
-            }
-            if bytes.get(self.offset..self.offset + 2) != Some(b"//") {
-                break;
-            }
-            while bytes.get(self.offset).is_some_and(|byte| *byte != b'\n') {
-                self.offset += 1;
-            }
-        }
-        let Some(byte) = bytes.get(self.offset) else {
-            return Ok(None);
-        };
-        self.offset += 1;
-        match byte {
-            b'{' => Ok(Some(Token::Open)),
-            b'}' => Ok(Some(Token::Close)),
-            b'"' => self.quoted().map(|text| Some(Token::Text(text))),
-            _ => Err(self.malformed()),
-        }
-    }
-
-    fn quoted(&mut self) -> Result<Cow<'a, str>, ManifestDiagnostic> {
-        let bytes = self.text.as_bytes();
-        let mut start = self.offset;
-        let mut decoded: Option<String> = None;
-        while let Some(&byte) = bytes.get(self.offset) {
-            match byte {
-                b'"' => {
-                    let end = self.offset;
-                    self.offset += 1;
-                    return Ok(match decoded {
-                        Some(mut text) => {
-                            text.push_str(&self.text[start..end]);
-                            Cow::Owned(text)
-                        }
-                        None => Cow::Borrowed(&self.text[start..end]),
-                    });
-                }
-                b'\\' => {
-                    let escaped = match bytes.get(self.offset + 1) {
-                        Some(b'"') => Some('"'),
-                        Some(b'\\') => Some('\\'),
-                        Some(b'n') => Some('\n'),
-                        Some(b'r') => Some('\r'),
-                        Some(b't') => Some('\t'),
-                        None => return Err(self.malformed()),
-                        _ => None,
-                    };
-                    if let Some(escaped) = escaped {
-                        let text = decoded.get_or_insert_with(String::new);
-                        text.push_str(&self.text[start..self.offset]);
-                        text.push(escaped);
-                        self.offset += 2;
-                        start = self.offset;
-                        continue;
-                    }
-                }
-                0..=31 => return Err(self.malformed()),
-                _ => {}
-            }
-            self.offset += 1;
-        }
-        Err(self.malformed())
+        let token = self.lexer.next().map_err(|error| match error {
+            LexError::InvalidUtf8 => ManifestDiagnostic::InvalidUtf8,
+            LexError::Malformed { offset } => ManifestDiagnostic::Malformed { offset },
+        })?;
+        Ok(token.map(|token| match token.kind {
+            TokenKind::Text => Token::Text(token.value),
+            TokenKind::Open => Token::Open,
+            TokenKind::Close => Token::Close,
+        }))
     }
 
     fn object(&mut self, depth: usize, fields: &mut Fields<'a>) -> Result<(), ManifestDiagnostic> {
@@ -320,10 +268,7 @@ pub(crate) fn parse_library_folders(bytes: &[u8]) -> Result<Vec<PathBuf>, Manife
         return Err(ManifestDiagnostic::InputTooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| ManifestDiagnostic::InvalidUtf8)?;
-    let mut parser = Parser {
-        text,
-        offset: usize::from(text.starts_with('\u{feff}')) * 3,
-    };
+    let mut parser = Parser::new(text);
     if !matches!(parser.next()?, Some(Token::Text(root)) if root.eq_ignore_ascii_case("libraryfolders"))
         || !matches!(parser.next()?, Some(Token::Open))
     {

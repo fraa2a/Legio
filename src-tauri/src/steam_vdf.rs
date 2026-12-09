@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -67,24 +68,155 @@ impl fmt::Display for VdfError {
 impl std::error::Error for VdfError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    value: String,
-    start: usize,
-    end: usize,
-    kind: TokenKind,
+pub(crate) struct Token<'a> {
+    pub(crate) value: Cow<'a, str>,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) kind: TokenKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokenKind {
+pub(crate) enum TokenKind {
     Text,
     Open,
     Close,
 }
 
-struct Parser<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LexError {
+    InvalidUtf8,
+    Malformed { offset: usize },
+}
+
+/// Text KeyValues tokenizer shared by every Steam text VDF consumer.
+/// With `reject_text_whitespace`, tab, CR and LF inside quoted strings are malformed.
+pub(crate) struct Lexer<'a> {
     bytes: &'a [u8],
-    offset: usize,
+    pub(crate) offset: usize,
+    reject_text_whitespace: bool,
+}
+
+impl<'a> Lexer<'a> {
+    pub(crate) fn new(bytes: &'a [u8], offset: usize, reject_text_whitespace: bool) -> Self {
+        Self {
+            bytes,
+            offset,
+            reject_text_whitespace,
+        }
+    }
+
+    fn malformed(&self) -> LexError {
+        LexError::Malformed {
+            offset: self.offset,
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Option<Token<'a>>, LexError> {
+        loop {
+            while self
+                .bytes
+                .get(self.offset)
+                .is_some_and(u8::is_ascii_whitespace)
+            {
+                self.offset += 1;
+            }
+            if self.bytes.get(self.offset..self.offset + 2) != Some(b"//") {
+                break;
+            }
+            while self
+                .bytes
+                .get(self.offset)
+                .is_some_and(|byte| *byte != b'\n')
+            {
+                self.offset += 1;
+            }
+        }
+        let start = self.offset;
+        let Some(byte) = self.bytes.get(self.offset).copied() else {
+            return Ok(None);
+        };
+        self.offset += 1;
+        let kind = match byte {
+            b'{' => TokenKind::Open,
+            b'}' => TokenKind::Close,
+            b'"' => return self.quoted(start).map(Some),
+            _ => return Err(self.malformed()),
+        };
+        Ok(Some(Token {
+            value: Cow::Borrowed(""),
+            start,
+            end: self.offset,
+            kind,
+        }))
+    }
+
+    fn slice(&self, start: usize, end: usize) -> Result<&'a str, LexError> {
+        std::str::from_utf8(&self.bytes[start..end]).map_err(|_| LexError::InvalidUtf8)
+    }
+
+    fn quoted(&mut self, start: usize) -> Result<Token<'a>, LexError> {
+        let mut decoded: Option<String> = None;
+        let mut segment = self.offset;
+        while let Some(&byte) = self.bytes.get(self.offset) {
+            match byte {
+                b'"' => {
+                    let raw = self.slice(segment, self.offset)?;
+                    self.offset += 1;
+                    let value = match decoded {
+                        Some(mut text) => {
+                            text.push_str(raw);
+                            Cow::Owned(text)
+                        }
+                        None => Cow::Borrowed(raw),
+                    };
+                    return Ok(Token {
+                        value,
+                        start,
+                        end: self.offset,
+                        kind: TokenKind::Text,
+                    });
+                }
+                b'\\' => {
+                    let escaped = match self.bytes.get(self.offset + 1) {
+                        Some(b'"') => '"',
+                        Some(b'\\') => '\\',
+                        Some(b'n') => '\n',
+                        Some(b'r') => '\r',
+                        Some(b't') => '\t',
+                        None => return Err(self.malformed()),
+                        Some(_) => {
+                            self.offset += 1;
+                            continue;
+                        }
+                    };
+                    let text = decoded.get_or_insert_with(String::new);
+                    text.push_str(self.slice(segment, self.offset)?);
+                    text.push(escaped);
+                    self.offset += 2;
+                    segment = self.offset;
+                }
+                0..=31 if self.reject_text_whitespace || !matches!(byte, b'\t' | b'\r' | b'\n') => {
+                    return Err(self.malformed());
+                }
+                _ => self.offset += 1,
+            }
+        }
+        Err(self.malformed())
+    }
+}
+
+struct Parser<'a> {
+    lexer: Lexer<'a>,
     entries: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(bytes: &'a [u8], offset: usize) -> Self {
+        Self {
+            lexer: Lexer::new(bytes, offset, false),
+            entries: 0,
+        }
+    }
 }
 
 pub(crate) fn parse_loginusers(bytes: &[u8]) -> Result<Vec<LoginUser>, VdfError> {
@@ -92,11 +224,7 @@ pub(crate) fn parse_loginusers(bytes: &[u8]) -> Result<Vec<LoginUser>, VdfError>
         return Err(VdfError::InputTooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| VdfError::InvalidUtf8)?;
-    let mut parser = Parser {
-        bytes,
-        offset: usize::from(text.starts_with('\u{feff}')) * 3,
-        entries: 0,
-    };
+    let mut parser = Parser::new(bytes, usize::from(text.starts_with('\u{feff}')) * 3);
     if !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Text && token.value.eq_ignore_ascii_case("users"))
         || !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Open)
     {
@@ -114,13 +242,13 @@ pub(crate) fn parse_loginusers(bytes: &[u8]) -> Result<Vec<LoginUser>, VdfError>
         if token.kind != TokenKind::Text || !valid_steam_id(&token.value) {
             return Err(VdfError::InvalidSteamId);
         }
-        if !ids.insert(token.value.clone()) {
+        if !ids.insert(token.value.to_string()) {
             return Err(VdfError::DuplicateField("Steam ID"));
         }
         if !matches!(parser.next()?, Some(open) if open.kind == TokenKind::Open) {
             return Err(parser.malformed());
         }
-        let user = parser.user(token.value)?;
+        let user = parser.user(token.value.into_owned())?;
         users.push(user);
         if users.len() > MAX_ACCOUNTS {
             return Err(VdfError::TooManyAccounts);
@@ -219,14 +347,10 @@ pub(crate) fn patch_keyvalues_scalar(
 #[cfg(target_os = "linux")]
 pub(crate) fn keyvalues_scalar(bytes: &[u8], path: &[&str]) -> Result<String, VdfError> {
     let (start, _) = keyvalues_scalar_span(bytes, path)?;
-    let mut parser = Parser {
-        bytes,
-        offset: start,
-        entries: 0,
-    };
+    let mut parser = Parser::new(bytes, start);
     parser
         .next()?
-        .map(|token| token.value)
+        .map(|token| token.value.into_owned())
         .ok_or_else(|| parser.malformed())
 }
 
@@ -238,11 +362,7 @@ fn keyvalues_scalar_span(bytes: &[u8], path: &[&str]) -> Result<(usize, usize), 
         return Err(VdfError::Malformed { offset: 0 });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| VdfError::InvalidUtf8)?;
-    let mut parser = Parser {
-        bytes,
-        offset: usize::from(text.starts_with('\u{feff}')) * 3,
-        entries: 0,
-    };
+    let mut parser = Parser::new(bytes, usize::from(text.starts_with('\u{feff}')) * 3);
     if !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Text)
         || !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Open)
     {
@@ -276,11 +396,7 @@ pub(crate) fn upsert_keyvalues_scalar(
     }
 
     let text = std::str::from_utf8(bytes).map_err(|_| VdfError::InvalidUtf8)?;
-    let mut parser = Parser {
-        bytes,
-        offset: usize::from(text.starts_with('\u{feff}')) * 3,
-        entries: 0,
-    };
+    let mut parser = Parser::new(bytes, usize::from(text.starts_with('\u{feff}')) * 3);
     if !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Text)
         || !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Open)
     {
@@ -338,100 +454,18 @@ fn is_one(value: Option<&str>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn malformed(&self) -> VdfError {
         VdfError::Malformed {
-            offset: self.offset,
+            offset: self.lexer.offset,
         }
     }
 
-    fn next(&mut self) -> Result<Option<Token>, VdfError> {
-        loop {
-            while self
-                .bytes
-                .get(self.offset)
-                .is_some_and(u8::is_ascii_whitespace)
-            {
-                self.offset += 1;
-            }
-            if self.bytes.get(self.offset..self.offset + 2) != Some(b"//") {
-                break;
-            }
-            while self
-                .bytes
-                .get(self.offset)
-                .is_some_and(|byte| *byte != b'\n')
-            {
-                self.offset += 1;
-            }
-        }
-        let start = self.offset;
-        let Some(byte) = self.bytes.get(self.offset).copied() else {
-            return Ok(None);
-        };
-        self.offset += 1;
-        let kind = match byte {
-            b'{' => TokenKind::Open,
-            b'}' => TokenKind::Close,
-            b'"' => return self.quoted(start).map(Some),
-            _ => return Err(self.malformed()),
-        };
-        Ok(Some(Token {
-            value: String::new(),
-            start,
-            end: self.offset,
-            kind,
-        }))
-    }
-
-    fn quoted(&mut self, start: usize) -> Result<Token, VdfError> {
-        let content_start = self.offset;
-        let mut decoded = String::new();
-        let mut segment = content_start;
-        while let Some(&byte) = self.bytes.get(self.offset) {
-            match byte {
-                b'"' => {
-                    let content_end = self.offset;
-                    let raw = std::str::from_utf8(&self.bytes[segment..content_end])
-                        .map_err(|_| VdfError::InvalidUtf8)?;
-                    decoded.push_str(raw);
-                    self.offset += 1;
-                    return Ok(Token {
-                        value: decoded,
-                        start,
-                        end: self.offset,
-                        kind: TokenKind::Text,
-                    });
-                }
-                b'\\' => {
-                    let next = self.bytes.get(self.offset + 1).copied();
-                    if matches!(next, Some(b'"' | b'\\' | b'n' | b'r' | b't')) {
-                        let raw = std::str::from_utf8(&self.bytes[segment..self.offset])
-                            .map_err(|_| VdfError::InvalidUtf8)?;
-                        decoded.push_str(raw);
-                        let escaped = match next.unwrap_or_default() {
-                            b'"' => '"',
-                            b'\\' => '\\',
-                            b'n' => '\n',
-                            b'r' => '\r',
-                            _ => '\t',
-                        };
-                        decoded.push(escaped);
-                        self.offset += 2;
-                        segment = self.offset;
-                    } else if next.is_none() {
-                        return Err(self.malformed());
-                    } else {
-                        self.offset += 1;
-                    }
-                }
-                0..=31 if !matches!(byte, b'\t' | b'\r' | b'\n') => {
-                    return Err(self.malformed());
-                }
-                _ => self.offset += 1,
-            }
-        }
-        Err(self.malformed())
+    fn next(&mut self) -> Result<Option<Token<'a>>, VdfError> {
+        self.lexer.next().map_err(|error| match error {
+            LexError::InvalidUtf8 => VdfError::InvalidUtf8,
+            LexError::Malformed { offset } => VdfError::Malformed { offset },
+        })
     }
 
     fn user(&mut self, steam_id: String) -> Result<LoginUser, VdfError> {
@@ -458,7 +492,7 @@ impl Parser<'_> {
             self.count_entry()?;
             match value.kind {
                 TokenKind::Text => {
-                    let field = key.value.as_str();
+                    let field = &*key.value;
                     let slot = if field.eq_ignore_ascii_case("AccountName") {
                         Some((&mut user.account_name, "AccountName"))
                     } else if field.eq_ignore_ascii_case("PersonaName") {
@@ -476,9 +510,9 @@ impl Parser<'_> {
                         if slot.is_some() {
                             return Err(VdfError::DuplicateField(label));
                         }
-                        *slot = Some(value.value.clone());
+                        *slot = Some(value.value.to_string());
                         user.fields.push(FieldSpan {
-                            name: key.value,
+                            name: key.value.into_owned(),
                             value_start: value.start,
                             value_end: value.end,
                         });
