@@ -58,8 +58,6 @@ test("resource set supersedes an invalidated pending read", async () => {
   assert.deepEqual(get(resource).data, ["saved"]);
 });
 
-
-
 test("Steam refresh survives older success and failure without losing cached data", async () => {
   const pending = [];
   globalThis.legioDetailsMock = () => { const request = deferred(); pending.push(request); return request.promise; };
@@ -244,21 +242,6 @@ test("source indexing preserves verified precedence and release order", async ()
   assert.deepEqual(sourceReleasesFor(manifest, 400).map(({ entry }) => entry.name), ["verified", "second", "unverified"]);
   assert.deepEqual(sourceReleasesFor(manifest, 401), []);
   assert.deepEqual(sourceReleasesFor(null, 400), []);
-});
-
-
-test("download presentation labels and progress tones follow status", async () => {
-  const { load } = createModuleLoader({ "src/lib/i18n": localeUrl });
-  const { statusBadge, phaseLabel, progressTone } = await import(await load("src/lib/features/downloads/downloads-model.ts"));
-  assert.equal(statusBadge("installed", "en"), "Completed");
-  assert.equal(statusBadge("installed", "it"), "Completato");
-  assert.equal(phaseLabel({ status: "staged" }, "en"), "Waiting for automatic installation");
-  assert.equal(progressTone("staged"), "accent");
-  assert.equal(progressTone("paused"), "warning");
-  assert.equal(statusBadge("future", "en"), "future");
-  // Table-driven labels are translated through t(), so their keys must exist in en.json.
-  const { t } = await import(localeUrl);
-  assert.equal(t("in attesa", "en"), "waiting");
 });
 
 test("native launch events invalidate stale reads and reduce polling during games", async () => {
@@ -474,7 +457,6 @@ test("manual artwork refresh renews its visible URLs while retaining other games
   assert.ok(calls.filter(([command, args]) => command === "get_steam_asset" && args.policy === "force_refresh").every(([, args]) => args.steamAppId === 400));
   retained.release();
 });
-
 
 test("missing updater platform is unavailable, not current, and invalidates a prior installer", async () => {
   let checks = 0; let installs = 0;

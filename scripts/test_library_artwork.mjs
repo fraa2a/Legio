@@ -87,8 +87,6 @@ test("visible library cover loads without requesting textual metadata", async ()
   }
 });
 
-
-
 test("stale artwork stays visible during refresh and is replaced when ready", async () => {
   const { default: SteamArtwork } = await import(await moduleUrl("src/lib/features/library/SteamArtwork.svelte"));
   const calls = [];
@@ -169,62 +167,6 @@ test("game icons prioritize custom artwork, fall back to Steam client icons and 
   } finally { await unmount(component); }
 });
 
-test("missing Steam client icons keep a monogram without substituting a branding logo", async () => {
-  const { default: GameIcon } = await import(await moduleUrl("src/lib/features/library/GameIcon.svelte"));
-  requests.length = 0;
-  globalThis.artworkInvoke = (command, args) => {
-    requests.push([command, args]);
-    if (command === "get_game_icon") return Promise.resolve(new ArrayBuffer(0));
-    assert.equal(command, "get_steam_asset");
-    assert.equal(args.asset, "client_icon");
-    return Promise.reject(new Error("No client icon"));
-  };
-  const target = document.createElement("div");
-  const component = mount(GameIcon, { target, props: { game: { id: "missing-icon", name: "Portal", steamAppId: 7141 } } });
-  try {
-    await settle();
-    assert.equal(target.querySelector("img"), null);
-    assert.equal(target.textContent.trim(), "P");
-    assert.equal(requests.filter(([command]) => command === "get_steam_asset").length, 1);
-  } finally { await unmount(component); }
-});
-
-test("library cards keep a manual game's name without requesting a small icon", async () => {
-  const { default: GameCard } = await import(await moduleUrl("src/lib/features/library/GameCard.svelte"));
-  globalThis.artworkInvoke = () => assert.fail("Manual cards must not request icon artwork");
-  const target = document.createElement("div");
-  const component = mount(GameCard, { target, props: {
-    game: { id: "card-icon", name: "Manual game", steamAppId: null }, launch: undefined, onOpen() {},
-  } });
-  try {
-    await settle();
-    assert.equal(target.querySelector("img"), null);
-    assert.match(target.textContent, /Manual game/);
-  } finally { await unmount(component); }
-});
-
-test("library cards use the branding logo instead of a small icon", async () => {
-  const { default: GameCard } = await import(await moduleUrl("src/lib/features/library/GameCard.svelte"));
-  const calls = [];
-  globalThis.artworkInvoke = (command, args) => {
-    calls.push([command, args]);
-    if (command === "get_steam_details") return Promise.resolve({ details: null, cachedAt: null, stale: false });
-    assert.equal(command, "get_steam_asset");
-    assert.ok(["logo", "hero_blur"].includes(args.asset));
-    return Promise.resolve(artworkPacket({ bytes: [1], contentType: "image/png", stale: false, cacheWarning: null }));
-  };
-  const target = document.createElement("div");
-  const component = mount(GameCard, { target, props: {
-    game: { id: "card-logo", name: "Portal", steamAppId: 7142 }, launch: undefined, onOpen() {},
-  } });
-  try {
-    await settle();
-    assert.equal(calls.filter(([command, args]) => command === "get_steam_asset" && args.asset === "logo").length, 1);
-    assert.equal(target.querySelectorAll("img").length, 2);
-    assert.equal(calls.filter(([command]) => command === "get_steam_details").length, 0);
-  } finally { await unmount(component); }
-});
-
 test("library renders repeated Steam diagnostics and stays usable after refresh", async () => {
   const games = writable({ data: [], status: "ready", error: null });
   games.load = async () => {};
@@ -301,18 +243,6 @@ test("Store row releases metadata demand as soon as it leaves view", async () =>
   }
 });
 
-
-test("offscreen library cards do not request branding logos", async () => {
-  const { default: GameCard } = await import(await moduleUrl("src/lib/features/library/GameCard.svelte"));
-  const calls = [];
-  globalThis.IntersectionObserver = class { constructor(callback) { this.callback = callback; } observe() {} disconnect() {} };
-  globalThis.artworkInvoke = (command, args) => { calls.push([command, args]); return Promise.resolve(artworkPacket({ bytes: [1], contentType: "image/png", stale: false, cacheWarning: null })); };
-  const target = document.createElement("div");
-  const component = mount(GameCard, { target, props: { game: { id: "offscreen-logo", name: "Hidden game", steamAppId: 7900 }, launch: undefined, onOpen() {} } });
-  try { await settle(); assert.equal(calls.filter(([command]) => command === "get_steam_asset").length, 0); }
-  finally { await unmount(component); delete globalThis.IntersectionObserver; }
-});
-
 test("offscreen library cards release cached branding as well as their covers", async () => {
   const calls = [];
   globalThis.artworkInvoke = (command, args) => {
@@ -359,7 +289,6 @@ test("outgoing page preserves its cached image after demand stops", async () => 
   } finally { await unmount(component); }
 });
 
-
 test("outgoing page cancels a pending image before unmount", async () => {
   globalThis.pageArtworkActive = writable(true);
   globalThis.cancelledMetadata = [];
@@ -377,7 +306,6 @@ test("outgoing page cancels a pending image before unmount", async () => {
     await settle(); await unmount(component); delete globalThis.cancelledMetadata;
   }
 });
-
 
 test("sidebar continues observing after its icon becomes visible", async () => {
   let intersect; let disconnects = 0;

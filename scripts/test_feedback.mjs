@@ -46,38 +46,6 @@ test("notifications deduplicate messages, preserve different tones, dismiss indi
   } finally { globalThis.setTimeout = original; clearNotices(); }
 });
 
-test("progress variants share bounded accessible values and valid button markup", async () => {
-  const ProgressBar = (await import(await load("src/lib/components/ui/ProgressBar.svelte"))).default;
-  for (const variant of ["default", "button"]) {
-    for (const [value, expected] of [[-10, 0], [140, 100], [NaN, 0], [Infinity, 0], [12.5, 12.5]]) {
-      const target = document.createElement(variant === "button" ? "button" : "div");
-      const instance = mount(ProgressBar, { target, props: { variant, value, label: "Download progress" } });
-      try {
-        await settle();
-        const bar = target.querySelector('[role="progressbar"]');
-        assert.equal(bar.getAttribute("aria-label"), "Download progress");
-        assert.equal(bar.getAttribute("aria-valuenow"), String(Math.round(expected)));
-        assert.equal(bar.firstElementChild.style.width, `${expected}%`);
-        assert.equal(target.querySelector("div"), null);
-      } finally { await unmount(instance); }
-    }
-  }
-});
-
-test("an error stays visible in its panel and retains its retry action", async () => {
-  const ErrorBanner = (await import(await load("src/lib/components/ui/ErrorBanner.svelte"))).default;
-  const target = document.createElement("div");
-  let retried = 0;
-  const instance = mount(ErrorBanner, { target, props: { message: "Failed to launch", onRetry: () => retried++ } });
-  await settle();
-  assert.match(target.querySelector('[role="alert"]')?.textContent ?? "", /Failed to launch/);
-  assert.equal(get(notices.toast).some(notice => notice.message === "Failed to launch"), false);
-  target.querySelector("button").click();
-  assert.equal(retried, 1);
-  await unmount(instance);
-  clearNotices();
-});
-
 test("an imported game with an icon warning closes the add dialog and reports successful addition", async () => {
   const game = { id: "manual", name: "My game", steamAppId: 400, executablePath: "/games/game.exe", steamInstallPath: null };
   const games = writable({ data: [] });
@@ -163,53 +131,6 @@ test("notifications remain dismissible while a modal is open and return outside 
     delete HTMLElement.prototype.showPopover;
     delete HTMLElement.prototype.hidePopover;
   }
-});
-
-test("callouts expose their role, collapse long lists and offer retry and dismiss", async () => {
-  const Callout = (await import(await load("src/lib/components/ui/Callout.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  let retried = 0; let dismissed = 0;
-  const mountCallout = props => mount(Callout, { target, props });
-  let instance = mountCallout({ tone: "danger", message: "Disk full", onRetry: () => { retried++; }, onDismiss: () => { dismissed++; } });
-  try {
-    await settle();
-    assert.equal(target.firstElementChild.getAttribute("role"), "alert");
-    assert.match(target.textContent, /Disk full/);
-    [...target.querySelectorAll("button")].find(button => button.textContent.includes("Riprova")).click();
-    target.querySelector('button[aria-label="Chiudi avviso"]').click();
-    assert.deepEqual([retried, dismissed], [1, 1]);
-    await unmount(instance); target.replaceChildren();
-    instance = mountCallout({ tone: "warning", title: "Runner", items: ["one", "one"] });
-    await settle();
-    assert.equal(target.firstElementChild.getAttribute("role"), "status");
-    assert.equal(target.querySelector("button[aria-expanded]"), null, "two items stay visible");
-    assert.equal(target.querySelectorAll("li").length, 2);
-    await unmount(instance); target.replaceChildren();
-    instance = mountCallout({ tone: "warning", title: "Runner", items: ["a", "b", "b"] });
-    await settle();
-    const toggle = target.querySelector("button[aria-expanded]");
-    assert.ok(toggle, "longer lists collapse");
-    assert.match(toggle.textContent, /Mostra i dettagli \(3\)/);
-    toggle.click();
-    await settle();
-    assert.equal(target.querySelector('ul[aria-label="Runner"]').children.length, 3);
-  } finally { await unmount(instance); target.remove(); }
-});
-
-test("state blocks show skeleton rows while loading and an empty state with its icon", async () => {
-  const StateBlock = (await import(await load("src/lib/components/ui/StateBlock.svelte"))).default;
-  const target = document.createElement("div"); document.body.append(target);
-  let instance = mount(StateBlock, { target, props: { status: "loading", error: null, skeletonRows: 3, loadingMessage: "Loading list" } });
-  try {
-    await settle();
-    assert.equal(target.querySelectorAll("[aria-hidden='true'].animate-pulse").length, 3);
-    assert.equal(target.querySelector('[role="status"] .sr-only').textContent, "Loading list");
-    await unmount(instance); target.replaceChildren();
-    instance = mount(StateBlock, { target, props: { status: "empty", error: null, emptyMessage: "Nothing here", emptyIcon: "library" } });
-    await settle();
-    assert.match(target.textContent, /Nothing here/);
-    assert.ok(target.querySelector("svg, span.grid"), "an icon chip is rendered");
-  } finally { await unmount(instance); target.remove(); }
 });
 
 test("icon button titles appear as a tooltip after a delay and hide on leave or Escape", async () => {

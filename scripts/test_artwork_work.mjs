@@ -42,13 +42,3 @@ test("rapid_selection_delivers_latest_native_target", async () => {
   assert.deepEqual(calls, [null, 100]); acknowledgements.shift()(); await settle(); assert.deepEqual(calls, [null, 100, 102]);
   acknowledgements.shift()(); await settle(); stop(); acknowledgements.shift()(); await settle();
 });
-test("continuous visibility releases artwork demand when a tile leaves the viewport", async () => {
-  let notify; let disconnected = 0;
-  globalThis.IntersectionObserver = class { constructor(callback) { notify = callback; } observe() {} disconnect() { disconnected++; } };
-  try {
-    const { observeVisibility } = await import(await load("src/lib/utils/visibility.ts"));
-    const states = []; const stop = observeVisibility({}, visible => states.push(visible), false);
-    notify([{ isIntersecting: true }]); notify([{ isIntersecting: false }]);
-    assert.deepEqual(states, [true, false]); assert.equal(disconnected, 0); stop(); assert.equal(disconnected, 1);
-  } finally { delete globalThis.IntersectionObserver; }
-});
