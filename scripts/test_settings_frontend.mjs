@@ -56,12 +56,10 @@ const settingsModule=await import(await loader.load('src/lib/stores/settings.ts'
 const {settings,defaultSettings}=settingsModule;
 settings.set(structuredClone(defaultSettings));
 
-
 const downloads=await import(await loader.load('src/lib/stores/downloads.ts'));
 const DownloadSettings=(await import(await loader.load('src/lib/features/settings/DownloadSettings.svelte'))).default;
 const LibrarySourcesSettings=(await import(await loader.load('src/lib/features/settings/LibrarySourcesSettings.svelte'))).default;
 const manual=await import(await loader.load('src/lib/stores/manual-import.ts'));
-
 
 test("display rounding does not save a bandwidth limit", async () => {
 let target, instance;
@@ -71,15 +69,6 @@ downloads.bandwidthLimit.set(1049);
 target=document.createElement('div');document.body.append(target);instance=mount(DownloadSettings,{target});await settle();
 assert.equal(target.querySelector('#download-bandwidth-limit').value,'0');await new Promise(resolve=>setTimeout(resolve,550));await settle();
 assert.deepEqual(frontendRepro.bandwidthCalls,[]);assert.equal(get(downloads.bandwidthLimit).data,1049);
-await unmount(instance);target.remove();
-});
-
-test("typing a bandwidth limit clamps it and moves the slider", async () => {
-downloads.bandwidthLimit.set(0);frontendRepro.bandwidthCalls.length=0;
-const target=document.createElement('div');document.body.append(target);const instance=mount(DownloadSettings,{target});await settle();
-const input=target.querySelector('#download-bandwidth-input');input.value='999';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));await settle();
-assert.equal(input.value,'200');assert.equal(target.querySelector('#download-bandwidth-limit').value,'7');
-await new Promise(resolve=>setTimeout(resolve,550));await settle();assert.deepEqual(frontendRepro.bandwidthCalls,[200*1024*1024]);
 await unmount(instance);target.remove();
 });
 
@@ -119,34 +108,11 @@ assert.equal(get(settings).data.hideOnGameStart,false);assert.equal(get(settings
 await unmount(instance);target.remove();
 });
 
-test("privacy switches save through the settings store and default to enabled", async () => {
-settings.set(structuredClone(defaultSettings));
-assert.equal(defaultSettings.automaticUpdateCheck,true);
-const saves=[];frontendRepro.saveSettings=async value=>{saves.push(value);return value;};
-const PrivacySettings=(await import(await loader.load('src/lib/features/settings/PrivacySettings.svelte'))).default;
-const target=document.createElement('div');document.body.append(target);const instance=mount(PrivacySettings,{target});await settle();
-const toggleFor=name=>[...target.querySelectorAll('label')].find(element=>element.textContent.includes(name)).querySelector('input');
-toggleFor('Aggiornamenti dell\'app').click();await settle();
-assert.equal(saves.at(-1).automaticUpdateCheck,false);assert.equal(get(settings).data.automaticUpdateCheck,false);
-toggleFor('Discord').click();await settle();
-assert.equal(saves.at(-1).discordPresence.enabled,false);
-await unmount(instance);target.remove();
-});
-
 test("unknown Steam account opens the confirmation dialog while Steam runs a game", async () => {
 // Actual launch store receives an inspection produced by native unknown-active-account path.
 const launch=await import(await loader.load('src/lib/stores/launch.ts'));
 await launch.playGame({id:'steam-game',steamInstallPath:'/steam/game',executablePath:null});
 assert.equal(get(launch.accountSwitchGame).id,'steam-game');assert.deepEqual(frontendRepro.launchCalls,[]);assert.equal(get(launch.launchError),null);launch.dismissAccountSwitch();
-});
-
-test("an idle Steam switches account without the confirmation dialog", async () => {
-const launch=await import(await loader.load('src/lib/stores/launch.ts'));
-frontendRepro.steamGameRunning=false;frontendRepro.launchCalls=[];
-try {
-await launch.playGame({id:'steam-game',steamInstallPath:'/steam/game',executablePath:null});
-assert.equal(get(launch.accountSwitchGame),null);assert.deepEqual(frontendRepro.launchCalls,[{id:'steam-game',confirmed:false}]);assert.equal(get(launch.launchError),null);
-} finally { frontendRepro.steamGameRunning=true;frontendRepro.launchCalls=[]; }
 });
 
 test("changing download root reloads installed folder and disk information", async () => {

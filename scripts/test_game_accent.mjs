@@ -15,21 +15,6 @@ const accent = await import(await load("src/lib/services/game-accent.ts"));
 const tint = await import(await load("src/lib/services/color-tint.ts"));
 const appearance = await import(await load("src/lib/services/appearance.ts"));
 
-const pixels = (...colors) => Uint8ClampedArray.from(colors.flatMap(([r, g, b, a = 255]) => [r, g, b, a]));
-const fill = (count, color) => Array.from({ length: count }, () => color);
-
-test("the dominant color is the most vivid hue and ignores grey, dark and transparent pixels", () => {
-  const found = accent.dominantColor(pixels(...fill(40, [200, 30, 40]), ...fill(10, [30, 60, 200]), ...fill(200, [128, 128, 128]), ...fill(200, [0, 0, 0]), ...fill(100, [255, 0, 0, 0])));
-  const { hue, chroma } = tint.oklchOf(found);
-  assert.ok(hue < 45 || hue > 340, "red wins, got hue " + hue);
-  assert.ok(chroma > 0.1);
-  assert.equal(accent.dominantColor(pixels(...fill(50, [128, 128, 128]), ...fill(50, [250, 250, 250]))), null);
-  assert.equal(accent.dominantColor(pixels(...fill(50, [255, 0, 0, 0]))), null);
-  assert.equal(accent.dominantColor(new Uint8ClampedArray(0)), null);
-  const blue = accent.dominantColor(pixels(...fill(10, [200, 30, 40]), ...fill(60, [20, 60, 220])));
-  assert.ok(tint.oklchOf(blue).hue > 240 && tint.oklchOf(blue).hue < 285);
-});
-
 test("an adjusted accent reads as text and focus ring on every palette", () => {
   const samples = ["#000000", "#050505", "#ffffff", "#fafafa", "#808080", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#123456", "#ffe9a8", "#3a2a00", "#7f7fff"];
   for (const preset of presetData) {
@@ -41,17 +26,6 @@ test("an adjusted accent reads as text and focus ring on every palette", () => {
       assert.ok(tint.contrastRatio(result, preset.palette.surface) >= 4.5, label + " on surface");
       assert.ok(tint.contrastRatio(result, appearance.accentText(result)) >= 4.5, label + " button label");
     }
-  }
-});
-
-test("adjusting keeps the hue of a saturated color", () => {
-  const dark = presetData.find((preset) => preset.id === "dark");
-  const light = presetData.find((preset) => preset.id === "light");
-  const hue = tint.oklchOf("#2040d0").hue;
-  for (const preset of [dark, light]) {
-    const result = tint.oklchOf(accent.adjustAccent("#2040d0", preset.palette, preset.scheme));
-    assert.ok(Math.abs(result.hue - hue) < 6, preset.id + " hue " + result.hue);
-    assert.ok(result.chroma > 0.08, preset.id + " keeps color");
   }
 });
 

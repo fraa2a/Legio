@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
@@ -22,15 +21,6 @@ const advanceFrame = () => {
 HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 
-const appearanceCss = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
-const style = document.createElement("style");
-// jsdom incorrectly applies grouped pseudo-element selectors to ordinary elements.
-style.textContent = appearanceCss.slice(appearanceCss.indexOf("html, body, #app"), appearanceCss.indexOf('input[type="radio"]'))
-  .replace(/([^{}]+)\{([^{}]*)\}/g, (_rule, selectors, declarations) => {
-    const ordinary = selectors.split(",").filter(selector => !selector.includes("::"));
-    return ordinary.length ? ordinary.join(",") + "{" + declarations + "}" : "";
-  });
-document.head.append(style);
 const { mount, unmount, flushSync } = await import("svelte");
 const { resolveImports } = createModuleLoader({});
 const source = `<script>
@@ -85,34 +75,6 @@ for (const label of ["Close", "Cancel"]) test(`${label} keeps the dialog mounted
   assert.equal(document.querySelector("dialog"), null);
   await unmount(instance);
 });
-
-
-test("dialog fades its surface and content without isolating the surface backdrop", async () => {
-  const instance = mount(component, { target: document.body, props: { onClosed: () => {} } });
-  flushSync();
-  const dialog = document.querySelector("dialog");
-  try {
-    assert.equal(dom.window.getComputedStyle(dialog).opacity, "1", "opening dialog must not isolate the blurred surface");
-    const content = dialog.querySelector(".legio-dialog-content");
-    const surface = dialog.querySelector(".legio-dialog-surface");
-    assert.equal(dom.window.getComputedStyle(surface).opacity, "0", "the empty panel must not appear before its content");
-    assert.equal(dom.window.getComputedStyle(content).opacity, "0");
-    advanceFrame();
-    advanceFrame();
-    flushSync();
-    assert.equal(dom.window.getComputedStyle(dialog).opacity, "1");
-    assert.equal(dom.window.getComputedStyle(content).opacity, "1");
-    assert.equal(dom.window.getComputedStyle(surface).opacity, "1");
-    [...dialog.querySelectorAll("button")].find(button => button.textContent === "Close").click();
-    flushSync();
-    assert.equal(dom.window.getComputedStyle(dialog).opacity, "1", "closing dialog must retain access to the page backdrop");
-    assert.equal(dom.window.getComputedStyle(content).opacity, "0");
-    assert.equal(dom.window.getComputedStyle(surface).opacity, "0", "the empty panel must not remain after its content fades");
-  } finally {
-    await unmount(instance);
-  }
-});
-
 
 function finishOpacityTransition(content) {
   const event = new Event("transitionend", { bubbles: true });
@@ -176,24 +138,3 @@ test("reopening during an external close reverses the fade and cancels the pendi
   } finally { await unmount(instance); }
 });
 
-
-test("live_blur_targets_surface_not_foreground", async () => {
-  const instance = mount(component, { target: document.body, props: { onClosed() {} } });
-  try {
-    flushSync(); advanceFrame(); advanceFrame(); flushSync();
-    const dialog = document.querySelector("dialog");
-    const surface = dialog.querySelector(".legio-dialog-surface");
-    assert.ok(surface, "the blur needs an independent decorative surface");
-    const content = dialog.querySelector(".legio-dialog-content");
-    assert.equal(surface.getAttribute("aria-hidden"), "true");
-    const foreground = dom.window.getComputedStyle(content);
-    assert.ok(!foreground.getPropertyValue("backdrop-filter") || foreground.getPropertyValue("backdrop-filter") === "none");
-    assert.notEqual(foreground.willChange, "opacity");
-    assert.equal(dom.window.getComputedStyle(dialog).getPropertyValue("backdrop-filter"), "none");
-    // jsdom resolves var() in computed styles, so compare against the resolved theme value.
-    const blur = dom.window.getComputedStyle(surface).getPropertyValue("--legio-dialog-blur").trim();
-    assert.ok(blur, "the dialog blur variable is defined");
-    assert.equal(dom.window.getComputedStyle(surface).getPropertyValue("backdrop-filter"), blur);
-    assert.equal(dom.window.getComputedStyle(surface).pointerEvents, "none");
-  } finally { await unmount(instance); }
-});

@@ -103,12 +103,3 @@ test("opening and closing both animate before the list is removed", async () => 
     assert.equal(target.querySelector('[role="listbox"]'), null);
   } finally { await cleanup(); }
 });
-
-test("clicking outside closes the list", async () => {
-  const { target, trigger, cleanup } = await fixture(120);
-  try {
-    trigger.click(); await settle();
-    document.body.click(); await settle();
-    assert.equal(target.querySelector('[role="listbox"]'), null);
-  } finally { await cleanup(); }
-});

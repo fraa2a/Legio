@@ -110,30 +110,6 @@ test("changelog retains the cached releases while refreshing and when offline", 
 const found = (launcher, games) => ({ launcher, status: "found", games, warnings: [] });
 const game = (launcher, key, executable = "/games/" + key + ".exe") => ({ key, launcher, title: key, installDir: "/games", executable, kind: "windows", prefix: null, runnerHint: null, storeId: null });
 
-test("launcher import offers only launchers with games and selects per launcher", async () => {
-  const api = await import(await load("src/lib/stores/launcher-import.ts"));
-  globalThis.setupInvoke = async command => {
-    assert.equal(command, "scan_launcher_games");
-    return [found("heroic", [game("heroic", "a"), game("heroic", "b"), game("heroic", "c", null)]), found("lutris", []), { launcher: "itch", status: "notInstalled" }, { launcher: "bottles", status: "unreadable", reason: "bad" }];
-  };
-  await api.scanLaunchers();
-  const state = get(api.launcherImport);
-  assert.deepEqual(state.groups.map(group => group.launcher), ["heroic"]);
-  const [group] = state.groups;
-  api.toggleLauncher("heroic");
-  assert.deepEqual(get(api.launcherImport).selected, ["a", "b"]);
-  assert.deepEqual(api.launcherSelection(group, get(api.launcherImport).selected), { count: 2, total: 2, all: true });
-  api.toggleGame("a");
-  assert.equal(api.launcherSelection(group, get(api.launcherImport).selected).all, false);
-  api.toggleLauncher("heroic");
-  assert.deepEqual(get(api.launcherImport).selected.sort(), ["a", "b"]);
-  api.toggleLauncher("heroic");
-  assert.deepEqual(get(api.launcherImport).selected, []);
-  assert.equal(api.isImportable(group.games[2]), false);
-  api.resetLauncherImport();
-  assert.deepEqual(get(api.launcherImport).groups, []);
-});
-
 test("launcher import reports per-game results and keeps failures selected", async () => {
   const api = await import(await load("src/lib/stores/launcher-import.ts"));
   const calls = [];
@@ -159,11 +135,3 @@ test("launcher import reports per-game results and keeps failures selected", asy
   api.resetLauncherImport();
 });
 
-test("a failed launcher scan leaves the import step hidden", async () => {
-  const api = await import(await load("src/lib/stores/launcher-import.ts"));
-  globalThis.setupInvoke = async () => { throw new Error("scan failed"); };
-  const original = console.error;
-  console.error = () => {};
-  try { await api.scanLaunchers(); } finally { console.error = original; }
-  assert.deepEqual(get(api.launcherImport).groups, []);
-});

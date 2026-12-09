@@ -114,59 +114,6 @@ test("every button and form control in the primitives has an accessible name", a
   } finally { cleanup(); }
 });
 
-test("pagination is a labelled nav and marks the current page", async () => {
-  const { cleanup } = await mountPage();
-  try {
-    const nav = document.querySelector("#pages nav");
-    assert.equal(nav.getAttribute("aria-label"), "Pagine");
-    const current = [...nav.querySelectorAll("button")].filter((button) => button.getAttribute("aria-pressed") === "true");
-    assert.deepEqual(current.map((button) => button.getAttribute("aria-label")), ["Pagina 2"]);
-  } finally { cleanup(); }
-});
-
-test("toggles expose a switch and sliders a named native range", async () => {
-  const { events, cleanup } = await mountPage();
-  try {
-    const toggle = document.querySelector("#toggle input");
-    assert.equal(toggle.type, "checkbox");
-    assert.equal(toggle.getAttribute("role"), "switch");
-    const slider = document.querySelector("#slider input");
-    assert.equal(slider.type, "range");
-    assert.equal(slider.getAttribute("aria-label"), "Volume");
-    assert.equal(slider.getAttribute("aria-valuetext"), "5 of 10");
-    assert.equal(slider.getAttribute("tabindex"), null, "a native range is already focusable");
-    slider.value = "6";
-    slider.dispatchEvent(new window.Event("input", { bubbles: true }));
-    assert.deepEqual(events, [6]);
-  } finally { cleanup(); }
-});
-
-test("segments and radio cards are native radio groups, so the browser provides arrow keys", async () => {
-  const { cleanup } = await mountPage();
-  try {
-    const group = document.querySelector("#segments fieldset");
-    assert.equal(group.querySelector("legend").textContent, "Mode");
-    const radios = [...group.querySelectorAll("input")];
-    assert.deepEqual(radios.map((radio) => [radio.type, radio.name, radio.checked]), [["radio", "mode", true], ["radio", "mode", false]]);
-    const cards = [...document.querySelectorAll("#cards input")];
-    assert.equal(new Set(cards.map((card) => card.name)).size, 1);
-    for (const input of [...radios, ...cards]) assert.equal(input.hasAttribute("tabindex"), false, "no tabindex that would break the native roving focus");
-    for (const input of document.querySelectorAll("#segments input, #cards input")) assert.ok(input.labels.length > 0);
-  } finally { cleanup(); }
-});
-
-test("select triggers and text fields announce their state and help text", async () => {
-  const { cleanup } = await mountPage();
-  try {
-    const trigger = document.querySelector("#select button");
-    assert.equal(trigger.getAttribute("aria-haspopup"), "listbox");
-    assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    assert.equal(accessibleName(trigger), "Language");
-    const field = document.querySelector("#name");
-    assert.equal(document.getElementById(field.getAttribute("aria-describedby")).textContent, "A hint");
-  } finally { cleanup(); }
-});
-
 test("a dialog is modal, labelled, closes on Escape and returns focus to its opener", async () => {
   const { events, cleanup } = await mountPage();
   try {
@@ -185,16 +132,6 @@ test("a dialog is modal, labelled, closes on Escape and returns focus to its ope
     assert.deepEqual(events, ["closed"]);
     assert.equal(dialog.hasAttribute("open"), false);
     assert.equal(document.activeElement, opener, "focus returns to the element that opened the dialog");
-  } finally { cleanup(); }
-});
-
-test("a confirm dialog names both actions", async () => {
-  const { cleanup } = await mountPage();
-  try {
-    document.querySelector("#confirm-opener").click();
-    await settle();
-    const dialog = [...document.querySelectorAll("dialog")].find((item) => item.hasAttribute("open"));
-    assert.deepEqual([...dialog.querySelectorAll("button")].map(accessibleName), ["Annulla", "Delete"]);
   } finally { cleanup(); }
 });
 

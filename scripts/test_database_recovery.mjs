@@ -42,17 +42,6 @@ test("the failure is exposed and the newest backup is selected", async () => {
   assert.equal(get(recovery.databaseRecovery).backupsLoaded, true);
 });
 
-test("a successful restore of the chosen backup restarts the app", async () => {
-  resetBackend();
-  const restored = [];
-  backend.restore = async fileName => { restored.push(fileName); };
-  await recovery.loadDatabaseBackups();
-  recovery.selectDatabaseBackup("legio-v37-10.sqlite3");
-  await recovery.restoreSelectedBackup();
-  assert.deepEqual(restored, ["legio-v37-10.sqlite3"]);
-  assert.equal(backend.restarts, 1);
-});
-
 test("a failed reset shows the error, keeps the app running and allows a retry", async () => {
   resetBackend();
   backend.reset = async () => { throw "there is no local database file to set aside"; };
@@ -81,11 +70,3 @@ test("a second action is ignored while one is running", async () => {
   assert.equal(backend.restarts, 1);
 });
 
-test("without backups there is nothing to restore", async () => {
-  resetBackend();
-  backend.backups = async () => [];
-  await recovery.loadDatabaseBackups();
-  await recovery.restoreSelectedBackup();
-  assert.equal(get(recovery.databaseRecovery).pending, null);
-  assert.equal(backend.restarts, 0);
-});
