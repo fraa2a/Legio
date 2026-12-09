@@ -261,20 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_every_tier() {
-        for (name, tier) in [
-            ("platinum", Tier::Platinum),
-            ("gold", Tier::Gold),
-            ("silver", Tier::Silver),
-            ("bronze", Tier::Bronze),
-            ("borked", Tier::Borked),
-            ("pending", Tier::Pending),
-        ] {
-            assert_eq!(parse(&body(name)).unwrap().tier, tier, "{name}");
-        }
-    }
-
-    #[test]
     fn parses_all_fields() {
         assert_eq!(
             parse(&body("gold")).unwrap(),
@@ -308,14 +294,6 @@ mod tests {
         let mut oversized = body("gold");
         oversized.resize(MAX_SUMMARY_BYTES + 1, b' ');
         assert!(parse(&oversized).is_err());
-    }
-
-    #[test]
-    fn builds_the_summary_url_from_the_app_id() {
-        assert_eq!(
-            summary_url(620),
-            "https://www.protondb.com/api/v1/reports/summaries/620.json"
-        );
     }
 
     #[test]

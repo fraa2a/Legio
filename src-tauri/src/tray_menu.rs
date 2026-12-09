@@ -326,17 +326,12 @@ mod tests {
         let label = truncate_name(&"x".repeat(60));
         assert_eq!(label.chars().count(), LABEL_LIMIT);
         assert!(label.ends_with("..."));
+        assert_eq!(truncate_name(&"é".repeat(40)).chars().count(), LABEL_LIMIT);
         assert_eq!(truncate_name("Short"), "Short");
         assert_eq!(
             truncate_name(&"x".repeat(LABEL_LIMIT)).chars().count(),
             LABEL_LIMIT
         );
-    }
-
-    #[test]
-    fn truncation_counts_characters_not_bytes() {
-        let label = truncate_name(&"é".repeat(40));
-        assert_eq!(label.chars().count(), LABEL_LIMIT);
     }
 
     #[test]

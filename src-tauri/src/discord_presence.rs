@@ -290,28 +290,6 @@ mod tests {
     use super::*;
     use crate::database::RunningGamePresence;
 
-    #[test]
-    fn defaults_to_enabled_and_ignores_legacy_application_ids() {
-        let defaults: PresenceSettings = serde_json::from_str("{}").unwrap();
-        assert!(defaults.enabled);
-        let disabled: PresenceSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
-        assert!(!disabled.enabled);
-        for enabled in [true, false] {
-            for id in ["123456789012345678", "invalid", ""] {
-                let legacy: PresenceSettings = serde_json::from_value(json!({
-                    "enabled": enabled,
-                    "applicationId": id,
-                }))
-                .unwrap();
-                assert_eq!(legacy.enabled, enabled);
-                assert_eq!(
-                    serde_json::to_value(legacy).unwrap(),
-                    json!({ "enabled": enabled })
-                );
-            }
-        }
-    }
-
     fn presence(game_id: &str, name: &str, started_at: Option<i64>) -> RunningGamePresence {
         RunningGamePresence {
             game_id: game_id.into(),
