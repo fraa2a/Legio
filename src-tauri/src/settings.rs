@@ -1,6 +1,5 @@
 use crate::database::{DatabaseState, Settings};
-use crate::download_queue::DownloadQueueState;
-use std::fs;
+use crate::download_queue::{DownloadQueueState, prepare_download_directory};
 use std::path::Path;
 use tauri::{AppHandle, Manager};
 
@@ -10,6 +9,7 @@ pub(crate) fn save(app: &AppHandle, settings: Settings) -> Result<Settings, Stri
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
+    // Prepared before anything is persisted, so a failure leaves the settings unchanged.
     if let Some(path) = &settings.download_path {
         prepare_download_directory(Path::new(path))?;
     }
@@ -60,18 +60,6 @@ pub(crate) fn save(app: &AppHandle, settings: Settings) -> Result<Settings, Stri
         crate::game_updates::schedule(app.clone());
     }
     Ok(saved)
-}
-
-/// Creates the custom download directory before anything is persisted, so a failure leaves the settings unchanged.
-fn prepare_download_directory(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path)
-        .map_err(|error| format!("Could not create download directory: {error}"))?;
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("Could not inspect download directory: {error}"))?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err("Download path is not a directory".to_owned());
-    }
-    Ok(())
 }
 
 /// Restores the previous settings and the storage root derived from them after a failed save step.

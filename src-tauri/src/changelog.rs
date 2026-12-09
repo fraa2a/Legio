@@ -1,8 +1,4 @@
-use std::{
-    future::Future,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{future::Future, sync::Arc};
 
 use chrono::DateTime;
 use rusqlite::OptionalExtension;
@@ -133,13 +129,6 @@ pub async fn cached(app: AppHandle) -> Result<Snapshot, String> {
     .map_err(|error| error.to_string())?
 }
 
-fn now_secs() -> Result<i64, String> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .map_err(|error| error.to_string())
-}
-
 fn is_fresh(snapshot: &Snapshot, now: i64) -> bool {
     snapshot
         .cached_at
@@ -171,7 +160,7 @@ where
         let enabled = checked.settings()?.automatic_update_check;
         let cache = read_cache(&checked);
         let fresh = match &cache {
-            Ok(cache) => !force && is_fresh(cache, now_secs()?),
+            Ok(cache) => !force && is_fresh(cache, crate::database::now_seconds()?),
             Err(_) => false,
         };
         if !enabled || fresh {
@@ -192,7 +181,7 @@ where
         let fresh = fetched.and_then(|bytes| parse(&bytes)).and_then(|releases| {
             let snapshot = Snapshot {
                 releases,
-                cached_at: Some(now_secs()?),
+                cached_at: Some(crate::database::now_seconds()?),
                 warning: None,
             };
             let raw = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
