@@ -413,6 +413,15 @@ fn validate_steam_library_poll_minutes(minutes: u32) -> Result<(), String> {
     }
 }
 
+impl Settings {
+    /// The directory that holds downloads and installs: the custom download path or the app data directory.
+    pub(crate) fn storage_root(&self, data_dir: &Path) -> std::path::PathBuf {
+        self.download_path
+            .as_ref()
+            .map_or_else(|| data_dir.to_path_buf(), std::path::PathBuf::from)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -555,10 +564,7 @@ impl Database {
     }
 
     pub(crate) fn storage_root(&self, data_dir: &Path) -> Result<std::path::PathBuf, String> {
-        Ok(self
-            .settings()?
-            .download_path
-            .map_or_else(|| data_dir.to_path_buf(), std::path::PathBuf::from))
+        Ok(self.settings()?.storage_root(data_dir))
     }
 
     pub fn steam_launch_config(&self, game_id: &str) -> Result<SteamLaunchConfig, String> {
@@ -779,13 +785,6 @@ impl Database {
                     "Download path must be an absolute directory without control characters"
                         .to_owned(),
                 );
-            }
-            fs::create_dir_all(path)
-                .map_err(|error| format!("Could not create download directory: {error}"))?;
-            let metadata = fs::symlink_metadata(path)
-                .map_err(|error| format!("Could not inspect download directory: {error}"))?;
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                return Err("Download path is not a directory".to_owned());
             }
         }
         let preferences = encode_json(&settings)?;
