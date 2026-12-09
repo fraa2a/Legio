@@ -223,6 +223,18 @@ impl GameLaunchManager {
         Ok(())
     }
 
+    /// Fails with the reason when the game is running, transferring, uninstalling
+    /// or has an interrupted update, so its installation must not change or launch.
+    pub(crate) fn require_modifiable(
+        &self,
+        database: &Database,
+        game_id: &str,
+    ) -> Result<(), String> {
+        self.require_idle(game_id)?;
+        crate::game_transfer::ensure_launchable(database, game_id)?;
+        crate::overlay_update::ensure_launchable(database, game_id)
+    }
+
     /// Returns whether any game is launching, running or stopping.
     pub(crate) fn any_active(&self) -> Result<bool, String> {
         Ok(self

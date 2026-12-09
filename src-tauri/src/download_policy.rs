@@ -247,9 +247,7 @@ pub(crate) fn protect_launch<R: Runtime>(app: &AppHandle<R>, game_id: &str) -> R
     let database = app.state::<DatabaseState>();
     let database = database.database()?;
     let manager = app.state::<GameLaunchManager>();
-    manager.require_idle(game_id)?;
-    crate::game_transfer::ensure_launchable(database, game_id)?;
-    crate::overlay_update::ensure_launchable(database, game_id)?;
+    manager.require_modifiable(database, game_id)?;
     let game = database.game(game_id)?;
     if let Some(root) = game.installation_root.as_deref().map(std::path::Path::new) {
         let root = dunce::canonicalize(root).map_err(|error| error.to_string())?;
@@ -258,9 +256,7 @@ pub(crate) fn protect_launch<R: Runtime>(app: &AppHandle<R>, game_id: &str) -> R
                 && let Ok(other_root) = dunce::canonicalize(other_root)
                 && (root.starts_with(&other_root) || other_root.starts_with(&root))
             {
-                manager.require_idle(&other.id)?;
-                crate::game_transfer::ensure_launchable(database, &other.id)?;
-                crate::overlay_update::ensure_launchable(database, &other.id)?;
+                manager.require_modifiable(database, &other.id)?;
             }
         }
     }
