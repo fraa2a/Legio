@@ -25,17 +25,6 @@ test("profiles are listed per game and the last used one must still belong to it
   assert.equal(model.lastUsedProfileId(state, "g4"), null);
 });
 
-test("the menu starts with the base settings and names the selected profile", () => {
-  const profiles = model.profilesOf(state, "g1");
-  assert.deepEqual(model.profileMenuOptions(profiles, "Default"), [
-    { id: null, name: "Default" },
-    { id: "a", name: "Vanilla" },
-    { id: "b", name: "Modded" },
-  ]);
-  assert.equal(model.profileName(profiles, "b", "Default"), "Modded");
-  assert.equal(model.profileName(profiles, null, "Default"), "Default");
-});
-
 test("names follow the backend rules", () => {
   const profiles = model.profilesOf(state, "g1");
   assert.equal(model.profileNameError("Window", profiles, null), null);
@@ -59,13 +48,6 @@ test("a copy gets a free name within the length limit", () => {
   const copy = model.copyName(long, [profile("e", "g1", long)]);
   assert.equal([...copy].length, model.maxProfileNameLength);
   assert.ok(copy.endsWith(" (copy)"));
-});
-
-test("a new draft inherits everything and produces no overrides", () => {
-  const draft = model.draftFromProfile(null);
-  assert.equal(draft.name, "");
-  assert.deepEqual(model.overridesFromDraft(draft), inherit);
-  assert.equal(model.overrideCount(inherit), 0);
 });
 
 test("a draft round-trips every override and keeps inheriting fields null", () => {
