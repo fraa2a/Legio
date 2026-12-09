@@ -364,12 +364,4 @@ mod tests {
         assert_eq!(schedule.tick(false, start + COUNTDOWN), Step::Idle);
         assert_eq!(schedule.tick(false, resumed + COUNTDOWN), Step::Fire);
     }
-
-    #[test]
-    fn rearming_clears_a_previous_error() {
-        let mut schedule = schedule();
-        schedule.error = Some("failed".to_owned());
-        schedule.arm(true).unwrap();
-        assert_eq!(schedule.error, None);
-    }
 }

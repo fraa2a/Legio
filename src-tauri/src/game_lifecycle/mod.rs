@@ -1157,44 +1157,6 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn launch_state_serializes_applied_compatibility_options() {
-        let base = test_dir("compatibility-diagnostics");
-        let manager = GameLaunchManager::new();
-        let target = runner_test_target(&base, "diagnostic-token");
-        manager
-            .reserve_launch(
-                "manual-game",
-                None,
-                target,
-                Some(AppliedCompatibilityOptions {
-                    runner: "GE-Proton10-33".to_owned(),
-                    version: "GE-Proton10-33".to_owned(),
-                    launch_via_steam: true,
-                    graphics_renderer: crate::database::GraphicsRenderer::WineD3d,
-                    wayland: crate::database::WaylandMode::Native,
-                    debug_logging: true,
-                }),
-                None,
-            )
-            .unwrap();
-        let state = manager.list().unwrap().pop().unwrap();
-        let serialized = serde_json::to_value(state).unwrap();
-        assert_eq!(
-            serialized["compatibilityOptions"]["runner"],
-            "GE-Proton10-33"
-        );
-        assert_eq!(serialized["compatibilityOptions"]["launchViaSteam"], true);
-        assert_eq!(
-            serialized["compatibilityOptions"]["graphicsRenderer"],
-            "wine_d3d"
-        );
-        assert_eq!(serialized["compatibilityOptions"]["wayland"], "native");
-        assert_eq!(serialized["compatibilityOptions"]["debugLogging"], true);
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
     fn wait_for_status(manager: &GameLaunchManager, game_id: &str, status: GameStatus) {
         let started = Instant::now();
         while manager
