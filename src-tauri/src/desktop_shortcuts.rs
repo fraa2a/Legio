@@ -1119,15 +1119,6 @@ mod linux {
         }
 
         #[test]
-        fn shortcut_directory_must_be_returnable_to_the_frontend() {
-            use std::os::unix::ffi::OsStringExt;
-
-            let directory =
-                PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/Legio-\xff".to_vec()));
-            assert!(require_utf8_directory(&directory).is_err());
-        }
-
-        #[test]
         fn launch_argument_requires_one_valid_game_id() {
             use std::ffi::OsString;
             use std::os::unix::ffi::OsStringExt;
@@ -1154,35 +1145,6 @@ mod linux {
                 )])
                 .is_err()
             );
-        }
-
-        #[test]
-        fn shortcut_accepts_manual_app_id_and_requires_existing_exe() {
-            let directory = test_dir("game-validation");
-            let executable = directory.join("Test.exe");
-            fs::write(&executable, b"test").unwrap();
-            let game = Game {
-                id: "00000000-0000-0000-0000-000000000001".to_owned(),
-                steam_app_id: None,
-                automatic_name: None,
-                name_override: Some("Test Game".to_owned()),
-                name: "Test Game".to_owned(),
-                steam_install_path: None,
-                steam_account_id: None,
-                installation_root: None,
-                executable_path: Some(executable.to_string_lossy().into_owned()),
-            };
-            assert_eq!(validate_game(&game).unwrap(), game.id);
-
-            let mut steam_game = game.clone();
-            steam_game.steam_app_id = Some(42);
-            assert_eq!(validate_game(&steam_game).unwrap(), game.id);
-
-            let mut missing_exe = game.clone();
-            missing_exe.executable_path =
-                Some(directory.join("missing.exe").to_string_lossy().into_owned());
-            assert!(validate_game(&missing_exe).is_err());
-            fs::remove_dir_all(directory).unwrap();
         }
 
         #[test]

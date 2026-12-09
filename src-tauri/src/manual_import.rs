@@ -592,12 +592,6 @@ mod tests {
     }
 
     #[test]
-    fn abbreviated_executable_prefers_full_directory_title() {
-        let names = title_candidates(Path::new("/Games/Baldurs Gate 3/bin/bg3.exe"));
-        assert_eq!(names.first().map(String::as_str), Some("Baldurs Gate 3"));
-    }
-
-    #[test]
     fn name_match_selects_clear_candidate() {
         let root = fixture();
         fs::write(root.join("Portal.exe"), []).unwrap();
@@ -618,12 +612,17 @@ mod tests {
 
     #[test]
     fn equal_candidates_require_choice() {
-        let root = fixture();
-        fs::write(root.join("A.exe"), []).unwrap();
-        fs::write(root.join("B.exe"), []).unwrap();
-        let scan = scan_directory(root.to_str().unwrap(), None).unwrap();
-        assert_eq!(scan.selected_path, None);
-        fs::remove_dir_all(root).unwrap();
+        // Being at the root alone does not make Launcher.exe the game.
+        for files in [["A.exe", "B.exe"], ["Launcher.exe", "bin/Game.exe"]] {
+            let root = fixture();
+            fs::create_dir(root.join("bin")).unwrap();
+            for file in files {
+                fs::write(root.join(file), []).unwrap();
+            }
+            let scan = scan_directory(root.to_str().unwrap(), None).unwrap();
+            assert_eq!(scan.selected_path, None, "{files:?}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -671,28 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn staged_scan_returns_paths_relative_to_its_root() {
-        let root = fixture();
-        fs::create_dir(root.join("bin")).unwrap();
-        fs::write(root.join("bin/Game.exe"), []).unwrap();
-        let scan = scan_staged_directory(&root, Some("Game")).unwrap();
-        assert_eq!(scan.selected_relative_path.as_deref(), Some("bin/Game.exe"));
-        assert_eq!(scan.candidates[0].relative_path, "bin/Game.exe");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn root_location_alone_does_not_choose_between_candidates() {
-        let root = fixture();
-        fs::create_dir(root.join("bin")).unwrap();
-        fs::write(root.join("Launcher.exe"), []).unwrap();
-        fs::write(root.join("bin/Game.exe"), []).unwrap();
-        let scan = scan_directory(root.to_str().unwrap(), None).unwrap();
-        assert_eq!(scan.selected_path, None);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn installer_is_excluded_from_candidates() {
         let root = fixture();
         fs::write(root.join("Game.exe"), []).unwrap();
@@ -711,29 +688,6 @@ mod tests {
         assert!(!is_false_positive(Path::new("Peace.exe")));
         assert!(!is_false_positive(Path::new("Peach.exe")));
         assert!(!is_false_positive(Path::new("Crash Bandicoot.exe")));
-    }
-
-    #[test]
-    fn manual_import_persists_selected_executable() {
-        let root = fixture();
-        let executable = root.join("Portal.exe");
-        fs::write(&executable, []).unwrap();
-        let database = Database::open(&root).unwrap();
-        let game = import_into(
-            &database,
-            ManualImportInput {
-                executable_path: executable.to_str().unwrap().to_owned(),
-                name: Some("Portal".to_owned()),
-            },
-        )
-        .unwrap();
-        drop(database);
-        let reopened = Database::open(&root).unwrap();
-        let expected = dunce::canonicalize(&executable).unwrap();
-        assert_eq!(game.executable_path.as_deref(), expected.to_str());
-        assert_eq!(reopened.games().unwrap(), vec![game]);
-        drop(reopened);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]

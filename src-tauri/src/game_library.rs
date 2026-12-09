@@ -1728,53 +1728,51 @@ mod tests {
     }
 
     #[test]
-    fn game_folder_is_found_inside_a_wrapper_with_extras() {
-        let stage = staged_tree(&[
-            "Game-Site.com/Read_Me.txt",
-            "Game-Site.com/Site.url",
-            "Game-Site.com/_CommonRedist/vc.exe",
-            "Game-Site.com/Game/Game.exe",
-            "Game-Site.com/Game/Game_Data/level0",
-        ]);
-        let root = staged_game_root(&stage, Path::new("Game-Site.com/Game/Game.exe")).unwrap();
-        assert_eq!(root, stage.join("Game-Site.com/Game"));
-        fs::remove_dir_all(stage).unwrap();
-    }
-
-    #[test]
-    fn whole_game_folder_is_kept_when_the_executable_is_deeper() {
-        let stage = staged_tree(&[
-            "Site/_CommonRedist/vc.exe",
-            "Site/Game/bin/x64/Game.exe",
-            "Site/Game/data/a.pak",
-        ]);
-        let root = staged_game_root(&stage, Path::new("Site/Game/bin/x64/Game.exe")).unwrap();
-        assert_eq!(root, stage.join("Site/Game"));
-        fs::remove_dir_all(stage).unwrap();
-    }
-
-    #[test]
-    fn flat_archive_keeps_the_stage_root() {
-        let stage = staged_tree(&["Game.exe", "data/a.pak", "_CommonRedist/vc.exe"]);
-        let root = staged_game_root(&stage, Path::new("Game.exe")).unwrap();
-        assert_eq!(root, stage);
-        fs::remove_dir_all(stage).unwrap();
-    }
-
-    #[test]
-    fn unknown_sibling_folders_keep_the_executable_parent() {
-        let stage = staged_tree(&["Game/bin/Game.exe", "Other/a.dat"]);
-        let root = staged_game_root(&stage, Path::new("Game/bin/Game.exe")).unwrap();
-        assert_eq!(root, stage.join("Game/bin"));
-        fs::remove_dir_all(stage).unwrap();
-    }
-
-    #[test]
-    fn online_fix_folder_next_to_the_game_is_ignored() {
-        let stage = staged_tree(&["Game/Game.exe", "OnlineFix/OnlineFix64.dll"]);
-        let root = staged_game_root(&stage, Path::new("Game/Game.exe")).unwrap();
-        assert_eq!(root, stage.join("Game"));
-        fs::remove_dir_all(stage).unwrap();
+    fn staged_game_root_skips_wrappers_and_extras() {
+        // (staged files, selected executable, expected root relative to the stage)
+        let cases: [(&[&str], &str, &str); 5] = [
+            (
+                &[
+                    "Game-Site.com/Read_Me.txt",
+                    "Game-Site.com/Site.url",
+                    "Game-Site.com/_CommonRedist/vc.exe",
+                    "Game-Site.com/Game/Game.exe",
+                    "Game-Site.com/Game/Game_Data/level0",
+                ],
+                "Game-Site.com/Game/Game.exe",
+                "Game-Site.com/Game",
+            ),
+            (
+                &[
+                    "Site/_CommonRedist/vc.exe",
+                    "Site/Game/bin/x64/Game.exe",
+                    "Site/Game/data/a.pak",
+                ],
+                "Site/Game/bin/x64/Game.exe",
+                "Site/Game",
+            ),
+            (
+                &["Game.exe", "data/a.pak", "_CommonRedist/vc.exe"],
+                "Game.exe",
+                "",
+            ),
+            (
+                &["Game/bin/Game.exe", "Other/a.dat"],
+                "Game/bin/Game.exe",
+                "Game/bin",
+            ),
+            (
+                &["Game/Game.exe", "OnlineFix/OnlineFix64.dll"],
+                "Game/Game.exe",
+                "Game",
+            ),
+        ];
+        for (files, executable, expected) in cases {
+            let stage = staged_tree(files);
+            let root = staged_game_root(&stage, Path::new(executable)).unwrap();
+            assert_eq!(root, stage.join(expected), "{executable}");
+            fs::remove_dir_all(stage).unwrap();
+        }
     }
 
     #[test]

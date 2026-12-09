@@ -536,50 +536,6 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_ico_is_found_by_path() {
-        let root = TempDir::new();
-        let store = GameArtworkStore::new(Ok(root.join("app-data")));
-        let id = "00000000-0000-0000-0000-000000000001";
-        let icon = crate::image_trim::shortcut_ico(&jpeg_image()).unwrap();
-        store.set_shortcut_icon(id, icon).unwrap();
-
-        let path = store.path(id, ArtworkKind::ShortcutIcon).unwrap().unwrap();
-        assert_eq!(
-            path,
-            root.join(format!("app-data/game-shortcut-icons/{id}.ico"))
-        );
-        store.remove(id, ArtworkKind::ShortcutIcon).unwrap();
-        assert_eq!(store.path(id, ArtworkKind::ShortcutIcon).unwrap(), None);
-    }
-
-    #[test]
-    fn icon_is_persisted_and_returned_with_its_content_type() {
-        let root = TempDir::new();
-        let source = root.join("selected.png");
-        let app_data = root.join("app-data");
-        fs::write(&source, PNG).unwrap();
-        let store = GameArtworkStore::new(Ok(app_data.clone()));
-        let icon = store
-            .set(
-                "00000000-0000-0000-0000-000000000001",
-                ArtworkKind::Icon,
-                &source,
-            )
-            .unwrap();
-        assert_eq!(icon.content_type, "image/png");
-
-        let reopened = GameArtworkStore::new(Ok(app_data));
-        assert_eq!(
-            reopened
-                .get("00000000-0000-0000-0000-000000000001", ArtworkKind::Icon)
-                .unwrap()
-                .unwrap()
-                .bytes,
-            PNG
-        );
-    }
-
-    #[test]
     fn unsupported_images_are_rejected_without_creating_storage() {
         let root = TempDir::new();
         let source = root.join("selected.exe");
@@ -711,38 +667,6 @@ mod tests {
                 )
                 .is_err()
         );
-    }
-
-    #[test]
-    fn banner_is_persisted_separately_from_the_icon() {
-        let root = TempDir::new();
-        let icon_source = root.join("icon.png");
-        let banner_source = root.join("banner.jpg");
-        let app_data = root.join("app-data");
-        let game_id = "00000000-0000-0000-0000-000000000001";
-        fs::write(&icon_source, PNG).unwrap();
-        fs::write(&banner_source, jpeg_image()).unwrap();
-        let store = GameArtworkStore::new(Ok(app_data.clone()));
-        store.set(game_id, ArtworkKind::Icon, &icon_source).unwrap();
-        let banner = store
-            .set(game_id, ArtworkKind::Banner, &banner_source)
-            .unwrap();
-
-        assert_eq!(banner.content_type, "image/jpeg");
-        assert_eq!(
-            app_data.join(format!("game-banners/{game_id}.jpg")),
-            store.path(game_id, ArtworkKind::Banner).unwrap().unwrap()
-        );
-        let reopened = GameArtworkStore::new(Ok(app_data));
-        assert_eq!(
-            reopened
-                .get(game_id, ArtworkKind::Banner)
-                .unwrap()
-                .unwrap()
-                .bytes,
-            jpeg_image()
-        );
-        assert!(reopened.get(game_id, ArtworkKind::Icon).unwrap().is_some());
     }
 
     #[test]

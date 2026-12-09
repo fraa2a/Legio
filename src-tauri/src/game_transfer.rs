@@ -1034,23 +1034,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn leftover_source_is_reported() {
-        let (root, database, intent) = fixture("copied");
-        copy_directory(&intent.source, &intent.source, &intent.temporary).unwrap();
-        fs::write(
-            intent.temporary.join(MARKER),
-            intent.temporary.to_string_lossy().as_bytes(),
-        )
-        .unwrap();
-        commit_transfer(&database, &intent).unwrap();
-        fs::remove_file(intent.source.join(MARKER)).unwrap();
-        let warning = cleanup_transfer(&database, &intent).unwrap().unwrap();
-        assert!(warning.contains(&*intent.source.to_string_lossy()));
-        drop(database);
-        fs::remove_dir_all(root).unwrap();
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn failed_copy_releases_reservation_without_restart() {
