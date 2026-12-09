@@ -1,7 +1,11 @@
 use std::{
     fs,
+    future::Future,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -10,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::{
     database::{Database, DatabaseState},
+    download_selection::MirrorPlan,
     finalize_install,
 };
 
@@ -38,7 +43,10 @@ use commands::{CANCELLABLE, PAUSABLE, REORDERABLE, RESUMABLE, is_removable};
 use files::{PartFiles, clean_cancelled, remove_part_files, remove_partial};
 use staging::{recover_staging, spawn_staging};
 use store::{claim, finish, has_status, recover, status};
-use transfer::{Transfer, TransferError, is_online, transfer};
+use transfer::{
+    Bandwidth, HttpLinks, LinkResolver, Progress, Transfer, TransferContext, TransferError,
+    TransferRecorder, is_online,
+};
 
 /// Position of a multipart download: the part being written and how many there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -129,9 +137,6 @@ pub struct DownloadQueueState {
     defer_extraction: AtomicBool,
     staging_changed: tokio::sync::Notify,
     processing: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    /// Folder links that tests resolve to (name, URL) files on a local server.
-    #[cfg(test)]
-    folders: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String)>>>,
 }
 
 impl DownloadQueueState {
@@ -163,8 +168,6 @@ impl DownloadQueueState {
             defer_extraction: AtomicBool::new(false),
             staging_changed: tokio::sync::Notify::new(),
             processing: std::sync::Arc::default(),
-            #[cfg(test)]
-            folders: std::sync::Mutex::default(),
         })
     }
 
@@ -368,10 +371,12 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             continue;
         };
         let network = app.try_state::<crate::network::NetworkState>();
-        let outcome = transfer(
-            &app.state::<DownloadQueueState>(),
+        let queue = app.state::<DownloadQueueState>();
+        let outcome = transfer_job(
+            &queue,
             app.state::<DatabaseState>().shared_database()?,
             &job,
+            &HttpLinks(&queue.client),
             || is_online(network.as_deref()),
         )
         .await;
@@ -418,6 +423,121 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .map_err(|error| format!("Download completion task failed: {error}"))??;
     }
     Ok(())
+}
+
+/// Runs the transfer engine for a claimed job and records its work on the job's row.
+async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
+    queue: &DownloadQueueState,
+    database: Arc<Database>,
+    job: &Transfer,
+    links: &L,
+    online: impl Fn() -> F,
+) -> Result<(), TransferError> {
+    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    *queue
+        .active
+        .lock()
+        .map_err(|_| "Download control lock was poisoned".to_owned())? =
+        Some((job.id.clone(), stop));
+    let reader = database.clone();
+    let id = job.id.clone();
+    let (current, stored_plan, published_size) = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>((
+            status(&reader, &id)?,
+            store::mirror_plan(&reader, &id)?,
+            store::published_size(&reader, &id)?,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if current != DownloadStatus::Downloading {
+        return Err(TransferError::Stopped);
+    }
+    let plan = stored_plan.as_deref().map(MirrorPlan::load).transpose()?;
+    let published_size = published_size
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| "Invalid published download size")?;
+    let recorder = StoreRecorder {
+        database,
+        id: job.id.clone(),
+    };
+    let context = TransferContext {
+        client: &queue.client,
+        links,
+        recorder: &recorder,
+        files: queue.job_files(&job.id)?,
+        bandwidth: Bandwidth {
+            limit: &queue.bandwidth_limit,
+            changed: &queue.limit_changed,
+        },
+        published_size,
+    };
+    transfer::run(&context, job, plan, &mut stopped, online).await
+}
+
+/// Keeps a transfer's links, size and progress on its download row.
+struct StoreRecorder {
+    database: Arc<Database>,
+    id: String,
+}
+
+impl TransferRecorder for StoreRecorder {
+    async fn save_links(
+        &self,
+        job: &Transfer,
+        plan: &MirrorPlan,
+        reset: bool,
+    ) -> Result<(), TransferError> {
+        let database = self.database.clone();
+        let job = job.clone();
+        let plan = plan.save()?;
+        let changed = tauri::async_runtime::spawn_blocking(move || {
+            store::save_mirror_state(&database, &job, &plan, reset)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        if changed {
+            Ok(())
+        } else {
+            Err(TransferError::Stopped)
+        }
+    }
+
+    async fn save_size(&self, size: u64) -> Result<(), TransferError> {
+        let size = i64::try_from(size).map_err(|_| "Download exceeds local storage limits")?;
+        let database = self.database.clone();
+        let id = self.id.clone();
+        tauri::async_runtime::spawn_blocking(move || store::set_size(&database, &id, size))
+            .await
+            .map_err(|error| error.to_string())??;
+        Ok(())
+    }
+
+    async fn save_progress(&self, progress: Progress<'_>) -> Result<(), TransferError> {
+        let Progress {
+            bytes,
+            speed,
+            remaining_seconds,
+            etag,
+        } = progress;
+        let database = self.database.clone();
+        let id = self.id.clone();
+        let etag = etag.map(str::to_owned);
+        tauri::async_runtime::spawn_blocking(move || {
+            store::update_progress(
+                &database,
+                &id,
+                bytes,
+                speed,
+                remaining_seconds,
+                etag.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| format!("Progress task failed: {error}"))??;
+        Ok(())
+    }
 }
 
 fn recover_on_start(app: &AppHandle) -> Result<(), String> {
