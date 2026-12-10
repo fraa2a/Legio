@@ -36,6 +36,7 @@ static SCRIPT_PATTERN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
 struct Session {
     token: Option<String>,
     secret: Option<(String, Instant)>,
+    generation: u64,
 }
 #[derive(Serialize, Deserialize)]
 struct GuestCache {
@@ -650,15 +651,19 @@ async fn first_file(
         .unwrap_or("GoFile folder has no accessible file links")
         .into())
 }
-async fn official(
+async fn session_credentials(
     client: &Client,
-    id: &str,
-    password: Option<&str>,
-) -> Result<Vec<ResolvedFile>, GofileError> {
+    failed_generation: Option<u64>,
+) -> Result<(String, String, u64), GofileError> {
     let mut state = STATE
         .get_or_init(|| AsyncMutex::new(Session::default()))
         .lock()
         .await;
+    if failed_generation == Some(state.generation) {
+        state.token = None;
+        state.secret = None;
+        state.generation = state.generation.wrapping_add(1);
+    }
     if state
         .secret
         .as_ref()
@@ -686,17 +691,22 @@ async fn official(
     }
     let token = state
         .token
-        .as_deref()
+        .clone()
         .ok_or("GoFile guest token is unavailable")?;
-    let files = match first_file(client, id, token, &current_secret, password).await {
+    Ok((token, current_secret, state.generation))
+}
+
+async fn official(
+    client: &Client,
+    id: &str,
+    password: Option<&str>,
+) -> Result<Vec<ResolvedFile>, GofileError> {
+    let (token, current_secret, generation) = session_credentials(client, None).await?;
+    let files = match first_file(client, id, &token, &current_secret, password).await {
         Err(GofileError::Unauthorized) => {
-            state.token = None;
-            state.secret = None;
-            let fresh_secret = secret(client).await?;
-            let token = create_token(client, &fresh_secret).await?;
-            state.secret = Some((fresh_secret.clone(), Instant::now()));
-            state.token = Some(token.clone());
-            first_file(client, id, &token, &fresh_secret, password).await
+            let (fresh_token, fresh_secret, _) =
+                session_credentials(client, Some(generation)).await?;
+            first_file(client, id, &fresh_token, &fresh_secret, password).await
         }
         result => result,
     }?;
