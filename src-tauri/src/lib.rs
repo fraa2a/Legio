@@ -106,6 +106,7 @@ use modding::{
 };
 
 struct TrayAvailable(bool);
+pub(crate) struct CloseToTray(pub(crate) std::sync::atomic::AtomicBool);
 struct LaunchEvents(tauri::async_runtime::JoinHandle<()>);
 struct TrayMenuUpdates(tauri::async_runtime::JoinHandle<()>);
 struct DownloadEvents(tauri::async_runtime::JoinHandle<()>);
@@ -441,6 +442,9 @@ fn run_application(
                 application_log::failure("create_tray", error);
             }
             app.manage(TrayAvailable(tray_result.is_ok()));
+            app.manage(CloseToTray(std::sync::atomic::AtomicBool::new(
+                initial_settings.close_to_tray,
+            )));
             if tray_result.is_ok() {
                 app.manage(TrayMenuUpdates(
                     tray_menu::start(app.handle(), tray_model).map_err(std::io::Error::other)?,
@@ -479,10 +483,9 @@ fn run_application(
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let close_to_tray = window
                     .app_handle()
-                    .state::<database::DatabaseState>()
-                    .database()
-                    .and_then(database::Database::settings)
-                    .is_ok_and(|settings| settings.close_to_tray);
+                    .state::<CloseToTray>()
+                    .0
+                    .load(std::sync::atomic::Ordering::Relaxed);
                 if close_to_tray && window.app_handle().state::<TrayAvailable>().0 {
                     api.prevent_close();
                     if let Err(error) = window
