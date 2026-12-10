@@ -492,7 +492,7 @@ fn save_cleanup_error(database: &Database, id: &str, error: &str) -> Result<(), 
     store::set_error_in(database, id, DownloadStatus::Installed, error)
 }
 
-fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), String> {
+pub(crate) fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), String> {
     let download_root = stage.parent().ok_or("Staged path has no parent")?;
     let data_dir = download_root
         .parent()
@@ -699,9 +699,10 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
 pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
     app: &AppHandle<R>,
     database: &Database,
-    id: &str,
+    game_id: &str,
+    job_id: &str,
 ) -> Result<(), String> {
-    let game = database.game(id)?;
+    let game = database.game(game_id)?;
     let shortcut_warning = crate::desktop_shortcuts::create_application_menu(app, &game)
         .unwrap_or_else(|error| {
             Some(format!(
@@ -709,7 +710,7 @@ pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
             ))
         });
     if let Some(warning) = shortcut_warning {
-        store::set_error(database, id, &warning)?;
+        store::set_error(database, job_id, &warning)?;
     }
     Ok(())
 }
