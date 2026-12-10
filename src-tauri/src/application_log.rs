@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, TryLockError,
@@ -13,10 +12,18 @@ use regex::Regex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::rotating_log::RotatingLog;
+
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 const MAX_MESSAGE_BYTES: usize = 1024;
 const MAX_STACK_BYTES: usize = 4096;
 const REPORTS_PER_MINUTE: u32 = 50;
+const APP_LOG: RotatingLog = RotatingLog {
+    current: "app.txt",
+    previous: "app.previous.txt",
+    max_bytes: MAX_LOG_BYTES,
+    label: "Application log",
+};
 static APPLICATION_LOG: OnceLock<ApplicationLog> = OnceLock::new();
 
 #[derive(Clone, Serialize)]
@@ -40,12 +47,14 @@ pub(crate) struct ApplicationLog {
     state: Arc<Mutex<State>>,
     session: Arc<str>,
     enabled: Arc<AtomicBool>,
-    artwork_queue: Arc<OnceLock<std::sync::mpsc::SyncSender<QueuedArtwork>>>,
+    background_queue: Arc<OnceLock<std::sync::mpsc::SyncSender<QueuedRecord>>>,
     queue_dropped: Arc<AtomicU64>,
 }
-struct QueuedArtwork {
+struct QueuedRecord {
+    level: &'static str,
     event: &'static str,
     message: String,
+    durable: bool,
 }
 
 struct Record<'a> {
@@ -136,7 +145,7 @@ impl ApplicationLog {
                 critical_reports: 0,
             })),
             enabled: Arc::new(AtomicBool::new(false)),
-            artwork_queue: Arc::new(OnceLock::new()),
+            background_queue: Arc::new(OnceLock::new()),
             queue_dropped: Arc::new(AtomicU64::new(0)),
             session: uuid::Uuid::new_v4().to_string().into(),
         };
@@ -157,12 +166,12 @@ impl ApplicationLog {
         status
     }
 
-    fn queue_artwork(&self, event: &'static str, message: String) {
+    fn enqueue(&self, level: &'static str, event: &'static str, message: String, durable: bool) {
         if !self.enabled.load(Ordering::Acquire) {
             return;
         }
-        let sender = self.artwork_queue.get_or_init(|| {
-            let (sender, receiver) = std::sync::mpsc::sync_channel::<QueuedArtwork>(64);
+        let sender = self.background_queue.get_or_init(|| {
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<QueuedRecord>(256);
             let state = Arc::downgrade(&self.state);
             let session = self.session.clone();
             std::thread::spawn(move || {
@@ -174,17 +183,25 @@ impl ApplicationLog {
                     Self::write(
                         &session,
                         &mut state,
-                        "info",
+                        report.level,
                         report.event,
                         Some(&report.message),
                         None,
-                        false,
+                        report.durable,
                     );
                 }
             });
             sender
         });
-        if sender.try_send(QueuedArtwork { event, message }).is_err() {
+        if sender
+            .try_send(QueuedRecord {
+                level,
+                event,
+                message,
+                durable,
+            })
+            .is_err()
+        {
             self.queue_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -199,7 +216,7 @@ impl ApplicationLog {
             state.reports = 0;
             state.critical_reports = 0;
             if let Some(directory) = &state.status.directory {
-                let result = prepare(directory);
+                let result = APP_LOG.prepare(directory);
                 update_status(&mut state.status, result);
             }
         }
@@ -355,55 +372,9 @@ fn update_status(status: &mut LogStatus, result: io::Result<()>) {
     }
 }
 
-fn prepare(directory: &Path) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    for name in ["app.txt", "app.previous.txt"] {
-        let path = directory.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(io::Error::other("Application log is not a regular file"));
-            }
-            Ok(metadata) if metadata.len() > MAX_LOG_BYTES => fs::remove_file(path)?,
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn open_log(path: &Path) -> io::Result<fs::File> {
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(path)
-}
-
 fn append(directory: &Path, record: &Record<'_>, durable: bool) -> io::Result<()> {
-    prepare(directory)?;
-    let path = directory.join("app.txt");
     let entry = format_record(record)?;
-    let mut file = open_log(&path)?;
-    if file.metadata()?.len().saturating_add(entry.len() as u64) > MAX_LOG_BYTES {
-        drop(file);
-        let previous = directory.join("app.previous.txt");
-        match fs::remove_file(&previous) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        fs::rename(&path, previous)?;
-        file = open_log(&path)?;
-    }
-    file.write_all(&entry)?;
-    if durable {
-        file.sync_data()?;
-    }
-    Ok(())
+    APP_LOG.append(directory, &entry, durable)
 }
 
 fn format_record(record: &Record<'_>) -> io::Result<Vec<u8>> {
@@ -566,19 +537,13 @@ fn initialize_at(data_directory: Option<&Path>, log_directory: Option<PathBuf>) 
 
 pub(crate) fn failure(context: &'static str, error: impl std::fmt::Display) {
     if let Some(log) = APPLICATION_LOG.get() {
-        log.record(
-            "error",
-            "rust_failure",
-            Some(&format!("{context}: {error}")),
-            None,
-            false,
-        );
+        log.enqueue("error", "rust_failure", format!("{context}: {error}"), false);
     }
 }
 
 pub(crate) fn state_change(context: &'static str, message: &str) {
     if let Some(log) = APPLICATION_LOG.get() {
-        log.record("info", context, Some(message), None, true);
+        log.enqueue("info", context, message.to_owned(), true);
     }
 }
 
@@ -591,7 +556,7 @@ pub(crate) fn artwork_checkpoint(event: &'static str, message: impl std::fmt::Di
         .get()
         .filter(|log| log.enabled.load(Ordering::Acquire))
     {
-        log.queue_artwork(event, message.to_string());
+        log.enqueue("info", event, message.to_string(), false);
     }
 }
 

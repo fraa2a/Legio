@@ -116,6 +116,7 @@ pub(crate) struct StartupLaunch {
     pub error: std::sync::Mutex<Option<String>>,
 }
 mod protondb;
+mod rotating_log;
 mod secret_store;
 mod steam_assets;
 mod steam_details;
