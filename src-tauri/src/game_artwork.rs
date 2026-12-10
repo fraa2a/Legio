@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -153,7 +153,7 @@ impl GameArtworkStore {
         let directory = self.ensure_directory(kind)?;
         let existing = existing_paths(&directory, &game_id, kind)?;
         let destination = artwork_path(&directory, &game_id, format);
-        write_artwork(&directory, &destination, &game_id, kind, &bytes)?;
+        write_artwork(&destination, kind, &bytes)?;
         for path in existing {
             if path != destination {
                 fs::remove_file(path).map_err(|error| {
@@ -415,45 +415,9 @@ fn read_bounded(file: File, label: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn write_artwork(
-    directory: &Path,
-    destination: &Path,
-    game_id: &str,
-    kind: ArtworkKind,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let temporary = directory.join(format!(".{game_id}.{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| format!("Could not create a temporary {}: {error}", kind.label()))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("Could not write the {}: {error}", kind.label()))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not flush the {}: {error}", kind.label()))?;
-        fs::rename(&temporary, destination)
-            .map_err(|error| format!("Could not install the {}: {error}", kind.label()))?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        if let Err(cleanup_error) = fs::remove_file(&temporary)
-            && cleanup_error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(format!(
-                "{error}; could not remove temporary {}: {cleanup_error}",
-                kind.label()
-            ));
-        }
-        return Err(error);
-    }
-    Ok(())
+fn write_artwork(destination: &Path, kind: ArtworkKind, bytes: &[u8]) -> Result<(), String> {
+    crate::atomic_file::write_atomic_with_mode(destination, bytes, Some(0o600))
+        .map_err(|error| format!("Could not install the {}: {error}", kind.label()))
 }
 
 #[cfg(test)]
