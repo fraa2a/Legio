@@ -473,10 +473,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
         .lock()
         .map_err(|_| TransferError::Local("Download control lock was poisoned".to_owned()))? =
         Some((job.id.clone(), stop));
-    let _active_guard = ActiveJobGuard {
-        queue,
-        id: &job.id,
-    };
+    let _active_guard = ActiveJobGuard { queue, id: &job.id };
     let reader = database.clone();
     let id = job.id.clone();
     let (current, stored_plan, published_size) = tauri::async_runtime::spawn_blocking(move || {
@@ -549,8 +546,9 @@ impl TransferRecorder for StoreRecorder {
     }
 
     async fn save_size(&self, size: u64) -> Result<(), TransferError> {
-        let size = i64::try_from(size)
-            .map_err(|_| TransferError::Local("Download exceeds local storage limits".to_owned()))?;
+        let size = i64::try_from(size).map_err(|_| {
+            TransferError::Local("Download exceeds local storage limits".to_owned())
+        })?;
         let database = self.database.clone();
         let id = self.id.clone();
         tauri::async_runtime::spawn_blocking(move || store::set_size(&database, &id, size))

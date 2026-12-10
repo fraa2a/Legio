@@ -775,20 +775,25 @@ pub async fn update_profile_mods(
         let wanted: Option<HashSet<String>> = names_for_plan
             .as_deref()
             .map(|names| names.iter().map(|name| name.to_lowercase()).collect());
-        find_updates(database, &app.state::<PackageCache>(), &community, &profile.id)?
-            .into_iter()
-            .filter(|update| {
-                wanted
-                    .as_ref()
-                    .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
+        find_updates(
+            database,
+            &app.state::<PackageCache>(),
+            &community,
+            &profile.id,
+        )?
+        .into_iter()
+        .filter(|update| {
+            wanted
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
+        })
+        .map(|update| {
+            Ok(InstallRequest {
+                package: update.full_name.parse()?,
+                version: Some(update.latest_version.parse()?),
             })
-            .map(|update| {
-                Ok(InstallRequest {
-                    package: update.full_name.parse()?,
-                    version: Some(update.latest_version.parse()?),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()
+        })
+        .collect::<Result<Vec<_>, String>>()
     })
     .await?;
     if !requests.is_empty() {

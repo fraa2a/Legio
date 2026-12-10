@@ -537,7 +537,12 @@ fn initialize_at(data_directory: Option<&Path>, log_directory: Option<PathBuf>) 
 
 pub(crate) fn failure(context: &'static str, error: impl std::fmt::Display) {
     if let Some(log) = APPLICATION_LOG.get() {
-        log.enqueue("error", "rust_failure", format!("{context}: {error}"), false);
+        log.enqueue(
+            "error",
+            "rust_failure",
+            format!("{context}: {error}"),
+            false,
+        );
     }
 }
 
