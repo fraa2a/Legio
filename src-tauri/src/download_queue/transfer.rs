@@ -212,19 +212,6 @@ impl From<ResolveError> for TransferError {
     }
 }
 
-// Database and validation helpers report errors as text and fail the current link.
-impl From<String> for TransferError {
-    fn from(error: String) -> Self {
-        Self::Link(error)
-    }
-}
-
-impl From<&str> for TransferError {
-    fn from(error: &str) -> Self {
-        error.to_owned().into()
-    }
-}
-
 /// Without a network monitor, links fail over as if the network were online.
 pub(super) async fn is_online(network: Option<&crate::network::NetworkState>) -> bool {
     match network {
@@ -281,7 +268,9 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
                     context.recorder.save_links(&current, &plan, true).await?;
                     transfer_once(context, &current, stopped, Some(&mut plan)).await
                 }
-                Ok(_) => Err("Download does not match the size published by the source".into()),
+                Ok(_) => Err(TransferError::Link(
+                    "Download does not match the size published by the source".to_owned(),
+                )),
                 Err(error) => Err(error.into()),
             }
         } else {
@@ -365,7 +354,7 @@ async fn transfer_once<L: LinkResolver, R: TransferRecorder>(
         _ = stopped.changed() => return Err(TransferError::Stopped),
         result = context.links.resolve(&job.url, job.plain_http) => result?,
     };
-    match crate::download_selection::layout(resolved.files)? {
+    match crate::download_selection::layout(resolved.files).map_err(TransferError::Link)? {
         Layout::Single(file) => {
             if let Some(plan) = plan.as_deref_mut()
                 && plan.parts.take().is_some()
@@ -382,7 +371,9 @@ async fn transfer_once<L: LinkResolver, R: TransferRecorder>(
             download_file(context, job, &file, &target, stopped).await
         }
         Layout::Parts(scheme, files) => {
-            let plan = plan.ok_or("Multipart downloads need saved download links")?;
+            let plan = plan.ok_or_else(|| {
+                TransferError::Local("Multipart downloads need saved download links".to_owned())
+            })?;
             download_parts(context, job, stopped, plan, scheme, files).await
         }
     }
@@ -399,7 +390,9 @@ async fn accept_archive_size<L, R: TransferRecorder>(
     if !crate::download_selection::size_matches(published, actual)
         || (published.is_none() && actual != job.size)
     {
-        return Err("Download does not match the size published by the source".into());
+        return Err(TransferError::Link(
+            "Download does not match the size published by the source".to_owned(),
+        ));
     }
     if actual != job.size {
         context.recorder.save_size(actual).await?;
@@ -507,13 +500,13 @@ async fn download_file<L, R: TransferRecorder>(
         headers.insert(
             RANGE,
             reqwest::header::HeaderValue::from_str(&format!("bytes={offset}-"))
-                .map_err(|_| "Invalid resume offset")?,
+                .map_err(|_| TransferError::Local("Invalid resume offset".to_owned()))?,
         );
         if let Some(etag) = job.etag.as_deref() {
             headers.insert(
                 IF_RANGE,
                 reqwest::header::HeaderValue::from_str(etag)
-                    .map_err(|_| "Invalid saved validator")?,
+                    .map_err(|_| TransferError::Local("Invalid saved validator".to_owned()))?,
             );
         }
     }
@@ -545,16 +538,24 @@ async fn download_file<L, R: TransferRecorder>(
         });
     }
     if crate::download_resolver::is_web_page(&response) {
-        return Err("The download link returned a web page".into());
+        return Err(TransferError::Link(
+            "The download link returned a web page".to_owned(),
+        ));
     }
     if offset == 0 {
         let actual = response
             .content_length()
             .filter(|size| *size > 0)
-            .ok_or("The download host did not provide an exact archive size")?;
+            .ok_or_else(|| {
+                TransferError::Link(
+                    "The download host did not provide an exact archive size".to_owned(),
+                )
+            })?;
         match target.part_size {
             Some(part) if actual != part => {
-                return Err("An archive part changed size on the host".into());
+                return Err(TransferError::Link(
+                    "An archive part changed size on the host".to_owned(),
+                ));
             }
             Some(_) => {}
             None => {
@@ -595,9 +596,11 @@ async fn download_file<L, R: TransferRecorder>(
         }
         let next = offset
             .checked_add(chunk.len() as u64)
-            .ok_or_else(|| "Download size overflow".to_owned())?;
+            .ok_or_else(|| TransferError::Link("Download size overflow".to_owned()))?;
         if next > size {
-            return Err("Download exceeds the expected size".into());
+            return Err(TransferError::Link(
+                "Download exceeds the expected size".to_owned(),
+            ));
         }
         file.write_all(&chunk).await.map_err(|error| {
             TransferError::Local(format!("Could not write partial download: {error}"))

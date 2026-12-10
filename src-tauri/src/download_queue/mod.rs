@@ -450,15 +450,20 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
         ))
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| TransferError::Local(error.to_string()))?
+    .map_err(TransferError::Local)?;
     if current != DownloadStatus::Downloading {
         return Err(TransferError::Stopped);
     }
-    let plan = stored_plan.as_deref().map(MirrorPlan::load).transpose()?;
+    let plan = stored_plan
+        .as_deref()
+        .map(MirrorPlan::load)
+        .transpose()
+        .map_err(TransferError::Local)?;
     let published_size = published_size
         .map(u64::try_from)
         .transpose()
-        .map_err(|_| "Invalid published download size")?;
+        .map_err(|_| TransferError::Local("Invalid published download size".to_owned()))?;
     let recorder = StoreRecorder {
         database,
         id: job.id.clone(),
@@ -467,7 +472,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
         client: &queue.client,
         links,
         recorder: &recorder,
-        files: queue.job_files(&job.id)?,
+        files: queue.job_files(&job.id).map_err(TransferError::Local)?,
         bandwidth: Bandwidth {
             limit: &queue.bandwidth_limit,
             changed: &queue.limit_changed,
@@ -492,12 +497,13 @@ impl TransferRecorder for StoreRecorder {
     ) -> Result<(), TransferError> {
         let database = self.database.clone();
         let job = job.clone();
-        let plan = plan.save()?;
+        let plan = plan.save().map_err(TransferError::Local)?;
         let changed = tauri::async_runtime::spawn_blocking(move || {
             store::save_mirror_state(&database, &job, &plan, reset)
         })
         .await
-        .map_err(|error| error.to_string())??;
+        .map_err(|error| TransferError::Local(error.to_string()))?
+        .map_err(TransferError::Local)?;
         if changed {
             Ok(())
         } else {
@@ -506,12 +512,14 @@ impl TransferRecorder for StoreRecorder {
     }
 
     async fn save_size(&self, size: u64) -> Result<(), TransferError> {
-        let size = i64::try_from(size).map_err(|_| "Download exceeds local storage limits")?;
+        let size = i64::try_from(size)
+            .map_err(|_| TransferError::Local("Download exceeds local storage limits".to_owned()))?;
         let database = self.database.clone();
         let id = self.id.clone();
         tauri::async_runtime::spawn_blocking(move || store::set_size(&database, &id, size))
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| TransferError::Local(error.to_string()))?
+            .map_err(TransferError::Local)?;
         Ok(())
     }
 
@@ -536,7 +544,8 @@ impl TransferRecorder for StoreRecorder {
             )
         })
         .await
-        .map_err(|error| format!("Progress task failed: {error}"))??;
+        .map_err(|error| TransferError::Local(format!("Progress task failed: {error}")))?
+        .map_err(TransferError::Local)?;
         Ok(())
     }
 }
