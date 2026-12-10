@@ -196,6 +196,45 @@ pub(crate) fn matching_pids(target: &ProcessTarget) -> Result<Vec<u32>, String> 
     }
 }
 
+/// Returns PIDs of external processes running from `root` (excluding this process).
+pub(crate) fn pids_in_directory(root: &Path) -> Result<Vec<u32>, String> {
+    let self_pid = std::process::id();
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+        let mut pids = Vec::new();
+        for entry in std::fs::read_dir("/proc").map_err(|error| error.to_string())? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if ["exe", "cwd"].iter().any(|name| {
+                std::fs::read_link(entry.path().join(name))
+                    .is_ok_and(|path| path.starts_with(&root))
+            }) {
+                pids.push(pid);
+            }
+        }
+        Ok(pids)
+    }
+    #[cfg(windows)]
+    {
+        let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+        let mut pids = windows_matching_pids(&root)?;
+        pids.retain(|pid| *pid != self_pid);
+        Ok(pids)
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn release_native_history(target: &ProcessTarget) {
     if let ProcessTarget::Native { known_pids, .. } = target {

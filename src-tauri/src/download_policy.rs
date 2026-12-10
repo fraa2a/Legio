@@ -47,42 +47,7 @@ pub(crate) fn busy(
 }
 
 pub(crate) fn external_busy(root: &std::path::Path) -> Result<bool, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-        for entry in std::fs::read_dir("/proc").map_err(|error| error.to_string())? {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            if pid == std::process::id() {
-                continue;
-            }
-            if ["exe", "cwd"].iter().any(|name| {
-                std::fs::read_link(entry.path().join(name))
-                    .is_ok_and(|path| path.starts_with(&root))
-            }) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    #[cfg(windows)]
-    {
-        let target = crate::game_process::ProcessTarget::Native {
-            game_directory: root.to_path_buf(),
-            started_after_ms: 0,
-            launcher_pid: None,
-            known_pids: std::sync::Arc::default(),
-        };
-        Ok(!crate::game_process::matching_pids(&target)?.is_empty())
-    }
+    Ok(!crate::game_process::pids_in_directory(root)?.is_empty())
 }
 
 /// What the policy knows besides the jobs themselves.
