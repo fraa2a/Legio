@@ -243,8 +243,15 @@ fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<Transfer
     crate::startup_recovery::require_ready(app)?;
     let manager = app.state::<GameLaunchManager>();
     let operation = manager.operation()?;
-    manager.require_idle(game_id)?;
-    ensure_launchable(app.state::<DatabaseState>().database()?, game_id)?;
+    let database_state = app.state::<DatabaseState>();
+    let database = database_state.database()?;
+    manager.require_modifiable(database, game_id)?;
+    let blocked = database.with_connection(|connection| {
+        crate::download_queue::store::blocks_game_change(connection, game_id)
+    })?;
+    if blocked {
+        return Err("Finish or cancel this game's download or update before transferring".into());
+    }
     let _reservation = manager.reserve_transfer(game_id)?;
     drop(operation);
     let database = app.state::<DatabaseState>();

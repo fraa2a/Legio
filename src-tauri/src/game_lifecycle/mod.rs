@@ -127,11 +127,16 @@ impl LaunchProfileChoice {
     }
 }
 
+#[derive(Default)]
+struct LaunchState {
+    entries: HashMap<String, Entry>,
+    transfers: HashSet<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct GameLaunchManager {
-    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    state: Arc<Mutex<LaunchState>>,
     operations: Arc<Mutex<()>>,
-    transfers: Arc<Mutex<HashSet<String>>>,
     changes: tokio::sync::watch::Sender<()>,
     journal: Option<crate::launch_journal::LaunchJournal>,
     #[cfg(target_os = "linux")]
@@ -139,16 +144,17 @@ pub(crate) struct GameLaunchManager {
 }
 
 pub(crate) struct TransferReservation {
-    transfers: Arc<Mutex<HashSet<String>>>,
+    state: Arc<Mutex<LaunchState>>,
     game_id: String,
 }
 
 impl Drop for TransferReservation {
     fn drop(&mut self) {
-        self.transfers
+        self.state
             .lock()
             // Removing this entry is safe even after a panic poisoned the lock; keeping it would block the item forever.
             .unwrap_or_else(|error| error.into_inner())
+            .transfers
             .remove(&self.game_id);
     }
 }
@@ -156,9 +162,8 @@ impl Drop for TransferReservation {
 impl Default for GameLaunchManager {
     fn default() -> Self {
         Self {
-            entries: Arc::default(),
+            state: Arc::default(),
             operations: Arc::default(),
-            transfers: Arc::default(),
             changes: tokio::sync::watch::channel(()).0,
             journal: None,
             #[cfg(target_os = "linux")]
@@ -193,28 +198,31 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn reserve_transfer(&self, game_id: &str) -> Result<TransferReservation, String> {
-        self.require_idle(game_id)?;
-        self.transfers
-            .lock()
-            .map_err(|_| "Transfer reservation lock was poisoned".to_owned())?
-            .insert(game_id.to_owned());
+        let mut state = self.lock()?;
+        if state.transfers.contains(game_id) {
+            return Err("Wait for the game transfer to finish".to_owned());
+        }
+        if state
+            .entries
+            .get(game_id)
+            .is_some_and(|entry| entry.status != GameStatus::Idle)
+        {
+            return Err("Stop the game before changing its installation".to_owned());
+        }
+        state.transfers.insert(game_id.to_owned());
         Ok(TransferReservation {
-            transfers: self.transfers.clone(),
+            state: self.state.clone(),
             game_id: game_id.to_owned(),
         })
     }
 
     pub(crate) fn require_idle(&self, game_id: &str) -> Result<(), String> {
-        if self
-            .transfers
-            .lock()
-            .map_err(|_| "Transfer reservation lock was poisoned".to_owned())?
-            .contains(game_id)
-        {
+        let state = self.lock()?;
+        if state.transfers.contains(game_id) {
             return Err("Wait for the game transfer to finish".to_owned());
         }
-        if self
-            .lock()?
+        if state
+            .entries
             .get(game_id)
             .is_some_and(|entry| entry.status != GameStatus::Idle)
         {
@@ -239,13 +247,15 @@ impl GameLaunchManager {
     pub(crate) fn any_active(&self) -> Result<bool, String> {
         Ok(self
             .lock()?
+            .entries
             .values()
             .any(|entry| entry.status != GameStatus::Idle))
     }
 
     pub(crate) fn list(&self) -> Result<Vec<GameLaunchState>, String> {
-        let entries = self.lock()?;
-        Ok(entries
+        let state = self.lock()?;
+        Ok(state
+            .entries
             .iter()
             .map(|(game_id, entry)| {
                 #[cfg(target_os = "linux")]
@@ -421,8 +431,9 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn cancel(&self, game_id: &str) -> Result<(), String> {
-        let entries = self.lock()?;
-        let entry = entries
+        let state = self.lock()?;
+        let entry = state
+            .entries
             .get(game_id)
             .ok_or_else(|| "This game is not launching".to_owned())?;
         if entry.status != GameStatus::Launching {
@@ -434,8 +445,9 @@ impl GameLaunchManager {
 
     pub(crate) fn stop(&self, game_id: &str) -> Result<(), String> {
         let process_target = {
-            let entries = self.lock()?;
-            let entry = entries
+            let state = self.lock()?;
+            let entry = state
+                .entries
                 .get(game_id)
                 .filter(|entry| entry.status == GameStatus::Running)
                 .ok_or_else(|| "This game is not running".to_owned())?;
@@ -452,16 +464,12 @@ impl GameLaunchManager {
         compatibility_options: Option<AppliedCompatibilityOptions>,
         prefix: Option<&Path>,
     ) -> Result<Arc<AtomicBool>, String> {
-        if self
-            .transfers
-            .lock()
-            .map_err(|_| "Transfer reservation lock was poisoned".to_owned())?
-            .contains(game_id)
-        {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut state = self.lock()?;
+        if state.transfers.contains(game_id) {
             return Err("Wait for the game transfer to finish".to_owned());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut entries = self.lock()?;
+        let entries = &mut state.entries;
         if entries.get(game_id).is_some_and(|entry| {
             matches!(entry.status, GameStatus::Launching | GameStatus::Running)
         }) {
@@ -512,8 +520,9 @@ impl GameLaunchManager {
         game_id: &str,
         process_target: game_process::ProcessTarget,
     ) -> Result<(), String> {
-        let mut entries = self.lock()?;
-        let entry = entries
+        let mut state = self.lock()?;
+        let entry = state
+            .entries
             .get_mut(game_id)
             .ok_or_else(|| "Game launch state disappeared".to_owned())?;
         entry.process_target = process_target;
@@ -526,8 +535,9 @@ impl GameLaunchManager {
         game_id: &str,
         log: Option<CompatibilityLogState>,
     ) -> Result<(), String> {
-        let mut entries = self.lock()?;
-        let entry = entries
+        let mut state = self.lock()?;
+        let entry = state
+            .entries
             .get_mut(game_id)
             .ok_or_else(|| "Game launch state disappeared".to_owned())?;
         entry.compatibility_log = log;
@@ -536,7 +546,7 @@ impl GameLaunchManager {
 
     #[cfg(target_os = "linux")]
     fn set_compatibility_log_error(&self, game_id: &str, error: String) -> Result<(), String> {
-        if let Some(entry) = self.lock()?.get_mut(game_id) {
+        if let Some(entry) = self.lock()?.entries.get_mut(game_id) {
             entry.compatibility_log_error = Some(error);
         }
         Ok(())
@@ -554,14 +564,14 @@ impl GameLaunchManager {
                 None,
             );
         }
-        let mut entries = match self.lock() {
-            Ok(entries) => entries,
+        let mut state = match self.lock() {
+            Ok(state) => state,
             Err(error) => {
                 crate::application_log::failure("record_steam_wait", error);
                 return;
             }
         };
-        if let Some(entry) = entries.get_mut(game_id)
+        if let Some(entry) = state.entries.get_mut(game_id)
             && entry.status == GameStatus::Launching
         {
             entry.steam_wait = Some(wait);
@@ -573,14 +583,14 @@ impl GameLaunchManager {
         if let Some(journal) = &self.journal {
             journal.record(game_id, "runner_exit", code != 0, Some(code));
         }
-        let mut entries = match self.lock() {
-            Ok(entries) => entries,
+        let mut state = match self.lock() {
+            Ok(state) => state,
             Err(error) => {
                 crate::application_log::failure("record_runner_exit", error);
                 return;
             }
         };
-        if let Some(entry) = entries.get_mut(game_id)
+        if let Some(entry) = state.entries.get_mut(game_id)
             && entry.compatibility_options.is_some()
         {
             entry.runner_exit_code = Some(code);
@@ -588,8 +598,8 @@ impl GameLaunchManager {
     }
 
     fn set_running(&self, game_id: &str, error: Option<String>) -> bool {
-        let mut entries = match self.lock() {
-            Ok(entries) => entries,
+        let mut state = match self.lock() {
+            Ok(state) => state,
             Err(lock_error) => {
                 // The launch state cannot be read, so it cannot show a cancellation either.
                 // Keep the game running instead of stopping it.
@@ -597,7 +607,7 @@ impl GameLaunchManager {
                 return true;
             }
         };
-        let Some(entry) = entries.get_mut(game_id) else {
+        let Some(entry) = state.entries.get_mut(game_id) else {
             return false;
         };
         if entry.cancel.load(Ordering::Acquire) {
@@ -626,14 +636,14 @@ impl GameLaunchManager {
         if let Some(journal) = &self.journal {
             journal.record(game_id, status.as_str(), error.is_some(), None);
         }
-        let mut entries = match self.lock() {
-            Ok(entries) => entries,
+        let mut state = match self.lock() {
+            Ok(state) => state,
             Err(lock_error) => {
                 crate::application_log::failure("update_game_launch_state", lock_error);
                 return;
             }
         };
-        if let Some(entry) = entries.get_mut(game_id) {
+        if let Some(entry) = state.entries.get_mut(game_id) {
             #[cfg(target_os = "linux")]
             if let Some(log) = &entry.compatibility_log {
                 log.record_event(status.as_str(), error.as_deref());
@@ -649,8 +659,8 @@ impl GameLaunchManager {
         }
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, Entry>>, String> {
-        self.entries
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, LaunchState>, String> {
+        self.state
             .lock()
             .map_err(|_| "Game launch state is unavailable after an earlier task failed".to_owned())
     }

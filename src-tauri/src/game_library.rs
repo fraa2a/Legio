@@ -568,11 +568,24 @@ pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Resu
     if root == canonical_or_raw(default_root) {
         return Err("The default library cannot be removed".into());
     }
-    if !library_games(database, &root)?.is_empty() {
-        return Err("Move or uninstall the games in this library first".into());
-    }
     database.with_connection(|c| {
         let tx = c.unchecked_transaction().map_err(database_error)?;
+        let has_games = {
+            let mut query = tx
+                .prepare("SELECT installation_root FROM games WHERE steam_install_path IS NULL AND installation_root IS NOT NULL")
+                .map_err(database_error)?;
+            let roots: Vec<String> = query
+                .query_map([], |row| row.get(0))
+                .map_err(database_error)?
+                .collect::<Result<_, _>>()
+                .map_err(database_error)?;
+            roots
+                .iter()
+                .any(|folder| library_child(Path::new(folder), &root))
+        };
+        if has_games {
+            return Err("Move or uninstall the games in this library first".into());
+        }
         if store::blocks_library_removal(&tx, id)? {
             return Err("Finish or cancel the downloads for this library first".into());
         }
