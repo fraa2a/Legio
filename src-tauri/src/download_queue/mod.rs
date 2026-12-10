@@ -303,38 +303,58 @@ pub(crate) fn kick<R: Runtime>(app: AppHandle<R>) {
     }
     queue.wake.notify_one();
     queue.policy_changes.send_replace(());
-    if !queue.running.load(Ordering::Acquire)
-        && !app
-            .state::<DatabaseState>()
-            .database()
-            .and_then(|database| {
-                Ok(has_status(database, DownloadStatus::Queued)?
-                    || has_status(database, DownloadStatus::Waiting)?)
-            })
-            .unwrap_or_else(|error| {
-                crate::application_log::failure("check_download_queue", error);
-                false
-            })
-    {
-        return;
-    }
     if queue.running.swap(true, Ordering::AcqRel) {
         return;
     }
-    notify(&app);
     tauri::async_runtime::spawn(async move {
+        struct RunningGuard<R: Runtime>(AppHandle<R>);
+        impl<R: Runtime> Drop for RunningGuard<R> {
+            fn drop(&mut self) {
+                self.0
+                    .state::<DownloadQueueState>()
+                    .running
+                    .store(false, Ordering::Release);
+            }
+        }
+        let guard = RunningGuard(app.clone());
+        let has_work = match app.state::<DatabaseState>().shared_database() {
+            Ok(database) => tauri::async_runtime::spawn_blocking(move || {
+                Ok::<_, String>(
+                    has_status(&database, DownloadStatus::Queued)?
+                        || has_status(&database, DownloadStatus::Waiting)?,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+            .unwrap_or_else(|error| {
+                crate::application_log::failure("check_download_queue", error);
+                false
+            }),
+            Err(error) => {
+                crate::application_log::failure("check_download_queue", error);
+                false
+            }
+        };
+        if !has_work {
+            return;
+        }
+        notify(&app);
         if let Err(error) = run_queue(&app).await {
             crate::application_log::failure("download_queue_stopped", error);
         }
-        app.state::<DownloadQueueState>()
-            .running
-            .store(false, Ordering::Release);
+        drop(guard);
         // A command may enqueue after the last claim and before the flag is cleared.
-        match app
-            .state::<DatabaseState>()
-            .database()
-            .and_then(|database| has_status(database, DownloadStatus::Queued))
-        {
+        let queued = match app.state::<DatabaseState>().shared_database() {
+            Ok(database) => tauri::async_runtime::spawn_blocking(move || {
+                has_status(&database, DownloadStatus::Queued)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result),
+            Err(error) => Err(error),
+        };
+        match queued {
             Ok(true) => kick(app),
             Ok(false) => {}
             Err(error) => crate::application_log::failure("restart_download_queue", error),
@@ -434,12 +454,29 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
     links: &L,
     online: impl Fn() -> F,
 ) -> Result<(), TransferError> {
+    struct ActiveJobGuard<'a> {
+        queue: &'a DownloadQueueState,
+        id: &'a str,
+    }
+    impl Drop for ActiveJobGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut active) = self.queue.active.lock()
+                && active.as_ref().is_some_and(|(id, _)| id == self.id)
+            {
+                *active = None;
+            }
+        }
+    }
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     *queue
         .active
         .lock()
-        .map_err(|_| "Download control lock was poisoned".to_owned())? =
+        .map_err(|_| TransferError::Local("Download control lock was poisoned".to_owned()))? =
         Some((job.id.clone(), stop));
+    let _active_guard = ActiveJobGuard {
+        queue,
+        id: &job.id,
+    };
     let reader = database.clone();
     let id = job.id.clone();
     let (current, stored_plan, published_size) = tauri::async_runtime::spawn_blocking(move || {

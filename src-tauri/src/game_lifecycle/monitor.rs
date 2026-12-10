@@ -49,6 +49,7 @@ impl GameLaunchManager {
             child: None,
             processes: game_process::ProcessMonitor::new(),
             session: None,
+            finished: false,
             #[cfg(target_os = "linux")]
             compatibility_log,
         };
@@ -143,6 +144,7 @@ struct LaunchMonitor<'a> {
     child: Option<Child>,
     processes: game_process::ProcessMonitor,
     session: Option<SessionTracking>,
+    finished: bool,
     #[cfg(target_os = "linux")]
     compatibility_log: Option<CompatibilityLog>,
 }
@@ -432,6 +434,7 @@ impl LaunchMonitor<'_> {
 
     /// The single way out of a launch: stops what is left, ends the session and returns to idle.
     fn finish(mut self, end: LaunchEnd) {
+        self.finished = true;
         let stop_error = if end.stop_process {
             game_process::stop(&self.process_target).err()
         } else {
@@ -444,6 +447,21 @@ impl LaunchMonitor<'_> {
         );
         self.manager
             .set_state(&self.game_id, GameStatus::Idle, error);
+    }
+}
+
+impl Drop for LaunchMonitor<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let _ = terminate_child(&mut self.child);
+        let _ = finish_session(&mut self.session);
+        self.manager.set_state(
+            &self.game_id,
+            GameStatus::Idle,
+            Some("Game launch monitor ended unexpectedly".to_owned()),
+        );
     }
 }
 
