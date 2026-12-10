@@ -369,7 +369,7 @@ fn keyvalues_scalar_span(bytes: &[u8], path: &[&str]) -> Result<(usize, usize), 
         return Err(parser.malformed());
     }
     let mut matches = Vec::new();
-    parser.find_path(1, path, &mut matches)?;
+    parser.find_path(1, path, &mut matches, None)?;
     if parser.next()?.is_some() {
         return Err(parser.malformed());
     }
@@ -383,18 +383,15 @@ fn keyvalues_scalar_span(bytes: &[u8], path: &[&str]) -> Result<(usize, usize), 
     Ok((*start, *end))
 }
 
-/// Updates a scalar or inserts it into an existing, unique parent object.
+/// Updates a scalar or inserts it into an existing, unique parent object in a single pass.
 pub(crate) fn upsert_keyvalues_scalar(
     bytes: &[u8],
     path: &[&str],
     value: &str,
 ) -> Result<Vec<u8>, VdfError> {
-    match patch_keyvalues_scalar(bytes, path, value) {
-        Ok(updated) => return Ok(updated),
-        Err(VdfError::ScalarNotFound) if path.len() >= 2 => {}
-        Err(error) => return Err(error),
+    if path.is_empty() {
+        return Err(VdfError::ScalarNotFound);
     }
-
     let text = std::str::from_utf8(bytes).map_err(|_| VdfError::InvalidUtf8)?;
     let mut parser = Parser::new(bytes, usize::from(text.starts_with('\u{feff}')) * 3);
     if !matches!(parser.next()?, Some(token) if token.kind == TokenKind::Text)
@@ -402,13 +399,30 @@ pub(crate) fn upsert_keyvalues_scalar(
     {
         return Err(parser.malformed());
     }
-    let mut closes = Vec::new();
-    parser.find_object_close(1, &path[..path.len() - 1], &mut closes)?;
+    let mut matches = Vec::new();
+    let mut parent_closes = Vec::new();
+    parser.find_path(
+        1,
+        path,
+        &mut matches,
+        (path.len() >= 2).then_some(&mut parent_closes),
+    )?;
     if parser.next()?.is_some() {
         return Err(parser.malformed());
     }
-    let [close] = closes.as_slice() else {
-        return Err(if closes.is_empty() {
+    if !matches.is_empty() {
+        let [(start, end)] = matches.as_slice() else {
+            return Err(VdfError::AmbiguousSelection);
+        };
+        let mut output = bytes.to_vec();
+        output.splice(
+            *start..*end,
+            format!("\"{}\"", escape_scalar(value)).bytes(),
+        );
+        return Ok(output);
+    }
+    let [close] = parent_closes.as_slice() else {
+        return Err(if parent_closes.is_empty() {
             VdfError::ScalarNotFound
         } else {
             VdfError::AmbiguousSelection
@@ -552,47 +566,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn find_object_close(
-        &mut self,
-        depth: usize,
-        path: &[&str],
-        closes: &mut Vec<usize>,
-    ) -> Result<(), VdfError> {
-        if depth > MAX_DEPTH {
-            return Err(VdfError::NestingTooDeep);
-        }
-        loop {
-            let Some(key) = self.next()? else {
-                return Err(self.malformed());
-            };
-            if key.kind == TokenKind::Close {
-                return Ok(());
-            }
-            if key.kind != TokenKind::Text {
-                return Err(self.malformed());
-            }
-            let value = self.next()?.ok_or_else(|| self.malformed())?;
-            self.count_entry()?;
-            match value.kind {
-                TokenKind::Open if key.value.eq_ignore_ascii_case(path[0]) => {
-                    if path.len() == 1 {
-                        closes.push(self.object_close(depth + 1)?);
-                    } else {
-                        self.find_object_close(depth + 1, &path[1..], closes)?;
-                    }
-                }
-                TokenKind::Open => self.skip_object(depth + 1)?,
-                TokenKind::Text => {}
-                TokenKind::Close => return Err(self.malformed()),
-            }
-        }
-    }
-
     fn find_path(
         &mut self,
         depth: usize,
         path: &[&str],
         matches: &mut Vec<(usize, usize)>,
+        mut parent_closes: Option<&mut Vec<usize>>,
     ) -> Result<(), VdfError> {
         if depth > MAX_DEPTH {
             return Err(VdfError::NestingTooDeep);
@@ -602,6 +581,11 @@ impl<'a> Parser<'a> {
                 return Err(self.malformed());
             };
             if key.kind == TokenKind::Close {
+                if path.len() == 1
+                    && let Some(closes) = parent_closes.as_deref_mut()
+                {
+                    closes.push(key.start);
+                }
                 return Ok(());
             }
             if key.kind != TokenKind::Text {
@@ -615,7 +599,7 @@ impl<'a> Parser<'a> {
                     matches.push((value.start, value.end));
                 }
                 TokenKind::Open if matching_key && path.len() > 1 => {
-                    self.find_path(depth + 1, &path[1..], matches)?;
+                    self.find_path(depth + 1, &path[1..], matches, parent_closes.as_deref_mut())?;
                 }
                 TokenKind::Text => {}
                 TokenKind::Open => self.skip_object(depth + 1)?,

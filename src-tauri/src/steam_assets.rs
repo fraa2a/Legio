@@ -372,6 +372,55 @@ impl AssetCacheState {
         }))
     }
 
+    fn write_staged_entry(
+        directory: &Path,
+        extension: &str,
+        url: &str,
+        bytes: &[u8],
+        content_type: &'static str,
+        sync: bool,
+    ) -> Result<PathBuf, String> {
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("Could not create the image cache: {error}"))?;
+        let header = serde_json::to_vec(&CacheHeader {
+            url: url.to_owned(),
+            transform_version: if content_type == "image/webp" { 2 } else { 1 },
+            content_type: content_type.to_owned(),
+        })
+        .map_err(|error| format!("Could not encode the image cache header: {error}"))?;
+        if header.len() > MAX_HEADER_BYTES || bytes.len() > MAX_ASSET_BYTES {
+            return Err("Image cache entry exceeds the size limit.".to_owned());
+        }
+        let staged = directory.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
+            .map_err(|error| format!("Could not write a cached image: {error}"))?;
+        let result = file
+            .write_all(&header)
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.write_all(bytes))
+            .and_then(|()| if sync { file.sync_data() } else { Ok(()) });
+        drop(file);
+        if let Err(error) = result {
+            let _ = fs::remove_file(&staged);
+            return Err(format!("Could not write a cached image: {error}"));
+        }
+        Ok(staged)
+    }
+
+    fn maybe_prune_locked(&self, guard: &mut Maintenance) -> Result<(), String> {
+        if guard.entries.is_none_or(|entries| entries > CACHE_FILES)
+            || guard
+                .last_prune
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+        {
+            self.maintain_locked(guard)?;
+        }
+        Ok(())
+    }
+
     fn publish(
         &self,
         key: &str,
@@ -389,33 +438,7 @@ impl AssetCacheState {
             .lock()
             .map_err(|_| "Image cache lock was poisoned")?;
         let directory = self.directory()?;
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Could not create artwork staging: {error}"))?;
-        let header = serde_json::to_vec(&CacheHeader {
-            url: url.to_owned(),
-            content_type: content_type.to_owned(),
-            transform_version: 2,
-        })
-        .map_err(|error| error.to_string())?;
-        if header.len() > MAX_HEADER_BYTES || bytes.len() > MAX_ASSET_BYTES {
-            return Err("Image cache entry exceeds the size limit".into());
-        }
-        let stage = directory.join(format!("{}.stage", uuid::Uuid::new_v4()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&stage)
-            .map_err(|error| format!("Could not stage artwork: {error}"))?;
-        let result = file
-            .write_all(&header)
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.write_all(bytes))
-            .and_then(|()| file.sync_data());
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&stage);
-            return Err(format!("Could not stage artwork: {error}"));
-        }
+        let stage = Self::write_staged_entry(directory, "stage", url, bytes, content_type, true)?;
         match self
             .publication
             .register(stage.clone(), directory.join(format!("{key}.asset")))
@@ -441,13 +464,7 @@ impl AssetCacheState {
         let result = self.publication.finish(token, outcome)?;
         if outcome != PublicationOutcome::Rejected {
             guard.entries = guard.entries.map(|entries| entries.saturating_add(1));
-            if guard.entries.is_none_or(|entries| entries > CACHE_FILES)
-                || guard
-                    .last_prune
-                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
-            {
-                self.maintain_locked(&mut guard)?;
-            }
+            self.maybe_prune_locked(&mut guard)?;
         }
         Ok(result)
     }
@@ -464,33 +481,14 @@ impl AssetCacheState {
             .lock()
             .map_err(|_| "Image cache lock was poisoned.".to_owned())?;
         let directory = self.directory()?;
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Could not create the image cache: {error}"))?;
-        let header = serde_json::to_vec(&CacheHeader {
-            url: url.to_owned(),
-            transform_version: if content_type == "image/webp" { 2 } else { 1 },
-            content_type: content_type.to_owned(),
-        })
-        .map_err(|error| format!("Could not encode the image cache header: {error}"))?;
-        if header.len() > MAX_HEADER_BYTES || bytes.len() > MAX_ASSET_BYTES {
-            return Err("Image cache entry exceeds the size limit.".to_owned());
-        }
-        let temporary = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| format!("Could not write a cached image: {error}"))?;
-        file.write_all(&header)
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.write_all(bytes))
-            .map_err(|error| format!("Could not write a cached image: {error}"))?;
-        drop(file);
+        let temporary =
+            Self::write_staged_entry(directory, "tmp", url, bytes, content_type, false)?;
         let destination = directory.join(format!("{key}.asset"));
         let replacing = match fs::symlink_metadata(&destination) {
             Ok(_) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => {
+                let _ = fs::remove_file(&temporary);
                 return Err(format!(
                     "Could not inspect the image cache destination: {error}"
                 ));
@@ -505,18 +503,7 @@ impl AssetCacheState {
         guard.entries = guard
             .entries
             .map(|entries| entries + usize::from(!replacing));
-        if guard.entries.is_none_or(|entries| entries > CACHE_FILES)
-            || guard
-                .last_prune
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
-        {
-            guard.entries = Some(
-                prune_protected(directory, &self.publication.protected_destinations()?)
-                    .map_err(|error| format!("Could not prune the image cache: {error}"))?,
-            );
-            guard.last_prune = Some(Instant::now());
-        }
-        Ok(())
+        self.maybe_prune_locked(&mut guard)
     }
 }
 
