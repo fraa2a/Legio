@@ -170,24 +170,32 @@ impl Database {
     ) -> Result<LaunchProfiles, String> {
         let id = parse_profile_id(id)?;
         let name = validate_name(name)?;
-        let game_id = self.with_connection(|connection| profile_game(connection, &id))?;
-        overrides.validate(self.game(&game_id)?.steam_install_path.is_some())?;
-        let encoded = encode(&overrides)?;
-        self.with_connection(|connection| {
-            let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        self.with_transaction(|transaction| {
+            let game_id = profile_game(transaction, &id)?;
+            let is_steam: bool = transaction
+                .query_row(
+                    "SELECT steam_install_path IS NOT NULL FROM games WHERE id = ?1",
+                    [&game_id],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)?;
+            overrides.validate(is_steam)?;
+            let encoded = encode(&overrides)?;
             ensure_unique_name(
-                &game_profile_names(&transaction, &game_id)?,
+                &game_profile_names(transaction, &game_id)?,
                 &name,
                 Some(&id),
             )?;
-            transaction
+            let changed = transaction
                 .execute(
                     "UPDATE launch_profiles SET name = ?2, overrides = ?3 WHERE id = ?1",
                     params![id, name, encoded],
                 )
                 .map_err(database_error)?;
-            transaction.commit().map_err(database_error)?;
-            load_profiles(connection)
+            if changed == 0 {
+                return Err("launch profile was not found".to_owned());
+            }
+            load_profiles(transaction)
         })
     }
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use super::paths::validate_relative_path;
-use super::profile_commands::run_modding;
+use super::profile_commands::{require_profile_not_running, run_modding};
 use super::profiles::profile_for_game;
 
 const MAX_LISTED_FILES: usize = 5000;
@@ -589,8 +589,10 @@ pub async fn save_mod_config_text(
     relative_path: String,
     text: String,
 ) -> Result<(), String> {
-    run_modding(app, move |_, database, paths, _| {
-        let (_, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+    run_modding(app, move |app, database, paths, locks| {
+        require_profile_not_running(app, database, paths, &profile_id)?;
+        let (profile, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+        let _guard = locks.lock(&profile.id)?;
         write_config_text(&directory, &relative_path, &text)
     })
     .await
@@ -604,8 +606,10 @@ pub async fn save_mod_config_entries(
     relative_path: String,
     edits: Vec<ConfigEdit>,
 ) -> Result<(), String> {
-    run_modding(app, move |_, database, paths, _| {
-        let (_, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+    run_modding(app, move |app, database, paths, locks| {
+        require_profile_not_running(app, database, paths, &profile_id)?;
+        let (profile, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+        let _guard = locks.lock(&profile.id)?;
         save_config_entries(&directory, &relative_path, &edits)
     })
     .await
@@ -618,8 +622,10 @@ pub async fn delete_mod_config_file(
     profile_id: String,
     relative_path: String,
 ) -> Result<(), String> {
-    run_modding(app, move |_, database, paths, _| {
-        let (_, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+    run_modding(app, move |app, database, paths, locks| {
+        require_profile_not_running(app, database, paths, &profile_id)?;
+        let (profile, directory) = profile_for_game(database, paths, &game_id, &profile_id)?;
+        let _guard = locks.lock(&profile.id)?;
         delete_config_file(&directory, &relative_path)?;
         crate::application_log::state_change("mod_config_deleted", &relative_path);
         Ok(())

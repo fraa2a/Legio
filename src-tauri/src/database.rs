@@ -528,7 +528,7 @@ pub(crate) fn close_test_database(state: &DatabaseState) {
 pub struct Database {
     connection: Mutex<Connection>,
     // Lock order: connection, then settings_cache. Never the reverse.
-    settings_cache: Mutex<Option<Settings>>,
+    settings_cache: Arc<Mutex<Option<Settings>>>,
     pub(crate) source_cache: Mutex<Option<crate::legio_source_cache::CachedSource>>,
     downloads_changed: tokio::sync::watch::Sender<()>,
     library_changed: tokio::sync::watch::Sender<()>,
@@ -583,6 +583,8 @@ impl Database {
         let downloads_changed = tokio::sync::watch::channel(()).0;
         // Covers every write to the table, whichever code path performs it.
         let notifier = downloads_changed.clone();
+        let settings_cache = Arc::new(Mutex::new(None));
+        let settings_cache_hook = Arc::clone(&settings_cache);
         let library_changed = tokio::sync::watch::channel(()).0;
         let library_notifier = library_changed.clone();
         connection
@@ -591,8 +593,14 @@ impl Database {
                     "downloads" => {
                         notifier.send_replace(());
                     }
+                    "settings" => {
+                        *settings_cache_hook
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = None;
+                        library_notifier.send_replace(());
+                    }
                     // The tray menu lists recent games and is labelled in the saved language.
-                    "games" | "game_sessions" | "hidden_games" | "settings" => {
+                    "games" | "game_sessions" | "hidden_games" => {
                         library_notifier.send_replace(());
                     }
                     _ => {}
@@ -601,7 +609,7 @@ impl Database {
             .map_err(|error| format!("could not watch the local database: {error}"))?;
         let database = Self {
             connection: Mutex::new(connection),
-            settings_cache: Mutex::new(None),
+            settings_cache,
             source_cache: Mutex::new(None),
             downloads_changed,
             library_changed,
@@ -615,13 +623,18 @@ impl Database {
         operation: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
         let connection = self.lock_connection()?;
-        let changes = connection.total_changes();
-        let result = operation(&connection);
-        // Any write may touch the settings table, so drop the cache while still holding the connection.
-        if connection.total_changes() != changes {
-            self.invalidate_settings();
-        }
-        result
+        operation(&connection)
+    }
+
+    pub(crate) fn with_transaction<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let connection = self.lock_connection()?;
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        let result = operation(&transaction)?;
+        transaction.commit().map_err(database_error)?;
+        Ok(result)
     }
 
     fn lock_connection(&self) -> Result<MutexGuard<'_, Connection>, String> {
