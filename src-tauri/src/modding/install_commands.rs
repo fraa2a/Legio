@@ -7,25 +7,33 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use super::{
-    archive_cache::ensure_cached,
+    archive_cache::{
+        PackageOrigin, TempPath, ensure_cached, package_dir, publish_directory, stage_archive,
+    },
     cache_management::CACHE_CLEARING,
     catalog_commands::sync_catalog,
-    dependencies::{InstallRequest, PackageSource, ResolveMode, ResolvedPackage},
+    dependencies::{
+        InstallRequest, PackageSource, ResolveMode, ResolvedPackage, package_key, resolve_plan,
+    },
     ecosystem::EcosystemSchema,
     ecosystem_store::EcosystemStore,
-    installer::{InstallOutcome, InstallProgress, InstallStage, ModdingContext, install_packages},
+    installer::{
+        InstallOutcome, InstallProgress, InstallStage, ModdingContext, install_packages,
+        installed_versions,
+    },
     loader_install::plan_loader_request,
     package_cache::{PackageCache, PackageVersionRecord},
     package_id::{PackageName, PackageVersionId, Version},
+    paths::ModdingPaths,
     profile_commands::{
         progress_emitter, require_profile_not_running, run_modding, with_game_rules,
     },
@@ -39,6 +47,7 @@ const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const SIZE_MARGIN_BYTES: u64 = 1024 * 1024;
 const MAX_REQUESTS: usize = 500;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const PREFETCH_CONCURRENCY: usize = 4;
 
 /// A package to install. Without a version the latest one is installed.
 #[derive(Debug, Deserialize)]
@@ -473,6 +482,145 @@ fn update_from_catalog(
     )
 }
 
+/// Downloads and extracts uncached packages from `requests` asynchronously with
+/// bounded concurrency, without holding `ProfileLocks` or blocking executor threads.
+async fn prefetch_requests(
+    app: &AppHandle,
+    profile_id: &str,
+    operation_id: Option<&str>,
+    requests: &[InstallRequest],
+    mode: ResolveMode,
+) -> Result<(), String> {
+    let profile_id_owned = profile_id.to_owned();
+    let requests_owned = requests.to_vec();
+    let (paths, missing, total) = run_modding(app.clone(), move |app, database, paths, _| {
+        require_profile_not_running(app, database, paths, &profile_id_owned)?;
+        let (profile, _) = profile_with_directory(database, paths, &profile_id_owned)?;
+        let community = database
+            .game_modding(&profile.game_id)?
+            .ok_or_else(|| "The game is not set up for mods".to_owned())?
+            .ecosystem_game_id;
+        let cache = app.state::<PackageCache>().inner().clone();
+        require_synced(&cache, &community)?;
+        let versions = installed_versions(&database.profile_mods(&profile.id)?);
+        let source = CatalogSource {
+            cache: &cache,
+            community: &community,
+        };
+        let plan = resolve_plan(&requests_owned, &source, mode, &versions)
+            .map_err(|error| error.to_string())?;
+        let total = plan.packages.len();
+        let missing: Vec<(usize, ResolvedPackage)> = plan
+            .packages
+            .into_iter()
+            .enumerate()
+            .filter(|(_, package)| {
+                versions.get(&package_key(&package.id.package)) != Some(&package.id.version)
+                    && !package_dir(paths, &package.id, PackageOrigin::Thunderstore).is_dir()
+            })
+            .collect();
+        Ok((paths.clone(), missing, total))
+    })
+    .await?;
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let session = app.state::<InstallCancellations>().begin(profile_id)?;
+    if app.state::<ProfileLocks>().is_exclusive()? {
+        return Err(CACHE_CLEARING.to_owned());
+    }
+    let http = app.state::<ThunderstoreHttp>().inner().clone();
+    let semaphore = Arc::new(Semaphore::new(PREFETCH_CONCURRENCY));
+    let mut tasks = tokio::task::JoinSet::new();
+
+    for (index, package) in missing {
+        let permit = Arc::clone(&semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|_| "Mod prefetch queue closed unexpectedly".to_owned())?;
+        let app = app.clone();
+        let http = http.clone();
+        let paths: ModdingPaths = paths.clone();
+        let profile_id = profile_id.to_owned();
+        let operation_id = operation_id.map(str::to_owned);
+        let cancel = session.cancel.clone();
+        let position = (index + 1, total);
+
+        tasks.spawn(async move {
+            let _permit = permit;
+            let target = package_dir(&paths, &package.id, PackageOrigin::Thunderstore);
+            if target.is_dir() {
+                return Ok(());
+            }
+            let archive = TempPath::new(&paths, ".zip")?;
+            let emit = progress_emitter(&app, operation_id.clone());
+            emit(&InstallProgress::new(
+                &profile_id,
+                Some(&package.id),
+                InstallStage::Downloading,
+                position,
+            ));
+            let mut last_report: Option<Instant> = None;
+            let on_progress = |received: u64, total_bytes: Option<u64>| {
+                let finished = total_bytes == Some(received);
+                if !finished && last_report.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+                    return;
+                }
+                last_report = Some(Instant::now());
+                emit(&InstallProgress {
+                    downloaded_bytes: Some(received),
+                    total_bytes,
+                    ..InstallProgress::new(
+                        &profile_id,
+                        Some(&package.id),
+                        InstallStage::Downloading,
+                        position,
+                    )
+                });
+            };
+            http.download_to_file(
+                &package.download_url,
+                archive.path(),
+                download_limit(package.file_size),
+                on_progress,
+                cancel,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            emit(&InstallProgress::new(
+                &profile_id,
+                Some(&package.id),
+                InstallStage::Extracting,
+                position,
+            ));
+            tauri::async_runtime::spawn_blocking(move || {
+                let stage = stage_archive(&paths, archive.path())?;
+                drop(archive);
+                publish_directory(stage, &target)
+            })
+            .await
+            .map_err(|error| format!("Mod extraction task failed: {error}"))?
+        });
+    }
+
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tasks.abort_all();
+                return Err(error);
+            }
+            Err(error) => {
+                tasks.abort_all();
+                return Err(format!("Mod prefetch task failed: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn install_mods(
     app: AppHandle,
@@ -483,6 +631,14 @@ pub async fn install_mods(
     let requests = parse_requests(&packages)?;
     let schema = app.state::<EcosystemStore>().schema().await?;
     ensure_catalog(&app, &schema, &profile_id).await?;
+    prefetch_requests(
+        &app,
+        &profile_id,
+        operation_id.as_deref(),
+        &requests,
+        ResolveMode::Latest,
+    )
+    .await?;
     run_modding(app, move |app, database, paths, locks| {
         require_profile_not_running(app, database, paths, &profile_id)?;
         with_game_rules(
@@ -517,6 +673,38 @@ pub async fn install_mod_loader(
 ) -> Result<ModInstallResult, String> {
     let schema = app.state::<EcosystemStore>().schema().await?;
     ensure_catalog(&app, &schema, &profile_id).await?;
+    let profile_for_plan = profile_id.clone();
+    let schema_for_plan = schema.clone();
+    let request = run_modding(app.clone(), move |app, database, paths, locks| {
+        require_profile_not_running(app, database, paths, &profile_for_plan)?;
+        with_game_rules(
+            database,
+            paths,
+            locks,
+            &schema_for_plan,
+            &profile_for_plan,
+            |ctx, community| {
+                let cache = app.state::<PackageCache>();
+                plan_loader_request(
+                    ctx,
+                    &CatalogSource {
+                        cache: &cache,
+                        community,
+                    },
+                )
+            },
+        )
+    })
+    .await?;
+    let requests = [request];
+    prefetch_requests(
+        &app,
+        &profile_id,
+        operation_id.as_deref(),
+        &requests,
+        ResolveMode::Latest,
+    )
+    .await?;
     run_modding(app, move |app, database, paths, locks| {
         require_profile_not_running(app, database, paths, &profile_id)?;
         with_game_rules(
@@ -526,21 +714,13 @@ pub async fn install_mod_loader(
             &schema,
             &profile_id,
             |ctx, community| {
-                let cache = app.state::<PackageCache>();
-                let request = plan_loader_request(
-                    ctx,
-                    &CatalogSource {
-                        cache: &cache,
-                        community,
-                    },
-                )?;
                 install_from_catalog(
                     app,
                     ctx,
                     community,
                     &profile_id,
                     operation_id.as_deref(),
-                    &[request],
+                    &requests,
                     ResolveMode::Latest,
                 )
                 .map(ModInstallResult::from)
@@ -582,6 +762,44 @@ pub async fn update_profile_mods(
 ) -> Result<ModInstallResult, String> {
     let schema = app.state::<EcosystemStore>().schema().await?;
     ensure_catalog(&app, &schema, &profile_id).await?;
+    let profile_for_plan = profile_id.clone();
+    let names_for_plan = full_names.clone();
+    let requests = run_modding(app.clone(), move |app, database, paths, _| {
+        require_profile_not_running(app, database, paths, &profile_for_plan)?;
+        let (profile, _) = profile_with_directory(database, paths, &profile_for_plan)?;
+        let community = database
+            .game_modding(&profile.game_id)?
+            .ok_or_else(|| "The game is not set up for mods".to_owned())?
+            .ecosystem_game_id;
+        let wanted: Option<HashSet<String>> = names_for_plan
+            .as_deref()
+            .map(|names| names.iter().map(|name| name.to_lowercase()).collect());
+        find_updates(database, &app.state::<PackageCache>(), &community, &profile.id)?
+            .into_iter()
+            .filter(|update| {
+                wanted
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
+            })
+            .map(|update| {
+                Ok(InstallRequest {
+                    package: update.full_name.parse()?,
+                    version: Some(update.latest_version.parse()?),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await?;
+    if !requests.is_empty() {
+        prefetch_requests(
+            &app,
+            &profile_id,
+            operation_id.as_deref(),
+            &requests,
+            ResolveMode::Latest,
+        )
+        .await?;
+    }
     run_modding(app, move |app, database, paths, locks| {
         require_profile_not_running(app, database, paths, &profile_id)?;
         with_game_rules(

@@ -802,7 +802,7 @@ fn version_id(record: &ProfileMod) -> Result<PackageVersionId, InstallError> {
         })
 }
 
-fn installed_versions(mods: &[ProfileMod]) -> HashMap<String, Version> {
+pub(crate) fn installed_versions(mods: &[ProfileMod]) -> HashMap<String, Version> {
     mods.iter()
         .filter_map(|record| {
             let version = record.version.parse().ok()?;
