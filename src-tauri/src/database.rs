@@ -19,7 +19,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::Path,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -552,7 +552,7 @@ impl Database {
         .map_err(|error| format!("could not open the local database: {error}"))?;
         Ok(Self {
             connection: Mutex::new(connection),
-            settings_cache: Mutex::new(None),
+            settings_cache: Arc::new(Mutex::new(None)),
             source_cache: Mutex::new(None),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,
@@ -650,6 +650,7 @@ impl Database {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     fn invalidate_settings(&self) {
         *self.settings_cache() = None;
     }
@@ -1483,7 +1484,7 @@ mod tests {
         assert_eq!(cached_query, "portal");
         let database = Database {
             connection: Mutex::new(connection),
-            settings_cache: Mutex::new(None),
+            settings_cache: Arc::new(Mutex::new(None)),
             source_cache: Mutex::new(None),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,

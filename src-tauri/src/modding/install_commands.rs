@@ -527,7 +527,8 @@ async fn prefetch_requests(
         return Ok(());
     }
 
-    let session = app.state::<InstallCancellations>().begin(profile_id)?;
+    let cancellations = app.state::<InstallCancellations>();
+    let session = cancellations.begin(profile_id)?;
     if app.state::<ProfileLocks>().is_exclusive()? {
         return Err(CACHE_CLEARING.to_owned());
     }

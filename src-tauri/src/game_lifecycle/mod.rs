@@ -2152,7 +2152,7 @@ mod tests {
         fs::create_dir(&steam_root).unwrap();
         let manager = GameLaunchManager::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        manager.entries.lock().unwrap().insert(
+        manager.state.lock().unwrap().entries.insert(
             "controlled".to_owned(),
             Entry {
                 app_id: Some(APP_ID),
@@ -2222,7 +2222,7 @@ mod tests {
         fs::create_dir(&steam_root).unwrap();
         let manager = GameLaunchManager::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        manager.entries.lock().unwrap().insert(
+        manager.state.lock().unwrap().entries.insert(
             "missing".to_owned(),
             Entry {
                 app_id: Some(42),

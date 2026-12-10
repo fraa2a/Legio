@@ -329,6 +329,7 @@ pub(crate) fn patch_account_selection(
 
 /// Replaces one existing scalar addressed by its nested KeyValues path.
 /// Every object in the document is parsed before returning a modified copy.
+#[cfg(test)]
 pub(crate) fn patch_keyvalues_scalar(
     bytes: &[u8],
     path: &[&str],
@@ -354,6 +355,7 @@ pub(crate) fn keyvalues_scalar(bytes: &[u8], path: &[&str]) -> Result<String, Vd
         .ok_or_else(|| parser.malformed())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn keyvalues_scalar_span(bytes: &[u8], path: &[&str]) -> Result<(usize, usize), VdfError> {
     if bytes.len() > MAX_LOGINUSERS_BYTES {
         return Err(VdfError::InputTooLarge);
@@ -389,8 +391,14 @@ pub(crate) fn upsert_keyvalues_scalar(
     path: &[&str],
     value: &str,
 ) -> Result<Vec<u8>, VdfError> {
+    if bytes.len() > MAX_LOGINUSERS_BYTES {
+        return Err(VdfError::InputTooLarge);
+    }
+    if value.chars().any(char::is_control) {
+        return Err(VdfError::Malformed { offset: 0 });
+    }
     if path.is_empty() {
-        return Err(VdfError::ScalarNotFound);
+        return Err(VdfError::Malformed { offset: 0 });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| VdfError::InvalidUtf8)?;
     let mut parser = Parser::new(bytes, usize::from(text.starts_with('\u{feff}')) * 3);
