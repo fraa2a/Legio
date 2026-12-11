@@ -447,6 +447,7 @@ fn commit_transfer(database: &Database, intent: &TransferIntent) -> Result<(), S
             ("game_native_launch_config", "working_directory"),
             ("game_compatibility_overrides", "working_directory"),
             ("game_compatibility_overrides", "prefix_path"),
+            ("game_compatibility_overrides", "runner_path"),
         ] {
             let sql = format!("SELECT {column} FROM {table} WHERE game_id = ?1");
             use rusqlite::OptionalExtension;
@@ -531,12 +532,8 @@ fn cleanup_transfer(
             intent.source.display()
         )
     });
-    match fs::remove_file(intent.destination.join(MARKER)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Could not remove transfer marker: {error}")),
-    }
-    finalize_install::sync_directory(&intent.destination)?;
+    // Clear the transfer record before removing the marker so a crash between them
+    // never leaves a committed transfer blocking the game without its marker.
     database.with_connection(|connection| {
         connection
             .execute(
@@ -546,6 +543,12 @@ fn cleanup_transfer(
             .map_err(database_error)?;
         Ok(())
     })?;
+    match fs::remove_file(intent.destination.join(MARKER)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not remove transfer marker: {error}")),
+    }
+    finalize_install::sync_directory(&intent.destination)?;
     Ok(leftover)
 }
 

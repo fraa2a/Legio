@@ -561,15 +561,17 @@ fn empty_with(
     }
 }
 
-/// Forgets a library that no longer holds games. Its catalog stays on disk so the
-/// folder can be added again later.
-pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Result<(), String> {
-    let root = registered_root(database, id)?;
+fn ensure_removable_in_tx(
+    tx: &rusqlite::Connection,
+    id: &str,
+    root: &Path,
+    default_root: &Path,
+    require_empty: bool,
+) -> Result<(), String> {
     if root == canonical_or_raw(default_root) {
         return Err("The default library cannot be removed".into());
     }
-    database.with_connection(|c| {
-        let tx = c.unchecked_transaction().map_err(database_error)?;
+    if require_empty {
         let has_games = {
             let mut query = tx
                 .prepare("SELECT installation_root FROM games WHERE steam_install_path IS NULL AND installation_root IS NOT NULL")
@@ -581,30 +583,66 @@ pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Resu
                 .map_err(database_error)?;
             roots
                 .iter()
-                .any(|folder| library_child(Path::new(folder), &root))
+                .any(|folder| library_child(Path::new(folder), root))
         };
         if has_games {
             return Err("Move or uninstall the games in this library first".into());
         }
-        if store::blocks_library_removal(&tx, id)? {
-            return Err("Finish or cancel the downloads for this library first".into());
-        }
-        let mut query = tx
-            .prepare("SELECT source, destination FROM game_transfers")
-            .map_err(database_error)?;
-        let transfers: Vec<(String, String)> = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(database_error)?
-            .collect::<Result<_, _>>()
-            .map_err(database_error)?;
-        if transfers.iter().any(|(source, destination)| {
-            [source, destination]
-                .iter()
-                .any(|path| Path::new(path).parent() == Some(root.as_path()))
-        }) {
-            return Err("Wait for the game transfer from or to this library to finish".into());
-        }
-        drop(query);
+    }
+    if store::blocks_library_removal(tx, id)? {
+        return Err("Finish or cancel the downloads for this library first".into());
+    }
+    let mut query = tx
+        .prepare("SELECT source, destination FROM game_transfers")
+        .map_err(database_error)?;
+    let transfers: Vec<(String, String)> = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(database_error)?
+        .collect::<Result<_, _>>()
+        .map_err(database_error)?;
+    if transfers.iter().any(|(source, destination)| {
+        [source, destination]
+            .iter()
+            .any(|path| Path::new(path).parent() == Some(root))
+    }) {
+        return Err("Wait for the game transfer from or to this library to finish".into());
+    }
+    Ok(())
+}
+
+/// Verifies that the library is not the default library and has no pending
+/// downloads or transfers before any games are moved or uninstalled.
+pub(crate) fn preflight_removal(
+    database: &Database,
+    id: &str,
+    default_root: &Path,
+) -> Result<(), String> {
+    let root = registered_root(database, id)?;
+    database.with_connection(|c| ensure_removable_in_tx(c, id, &root, default_root, false))
+}
+
+#[cfg(test)]
+fn remove_with(
+    database: &Database,
+    id: &str,
+    default_root: &Path,
+    empty_fn: impl FnOnce() -> Result<LibraryRemovalOutcome, String>,
+) -> Result<LibraryRemovalOutcome, String> {
+    preflight_removal(database, id, default_root)?;
+    let outcome = empty_fn()?;
+    if outcome.failure.is_none() {
+        remove(database, id, default_root)?;
+    }
+    Ok(outcome)
+}
+
+/// Forgets a library that no longer holds games. Its catalog stays on disk so the
+/// folder can be added again later.
+pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Result<(), String> {
+    let root = registered_root(database, id)?;
+    database.with_connection(|c| {
+        let tx = c.unchecked_transaction().map_err(database_error)?;
+        ensure_removable_in_tx(&tx, id, &root, default_root, true)?;
         // A failed job retried later installs into the default library instead.
         store::detach_library(&tx, id)?;
         tx.execute("DELETE FROM game_libraries WHERE id = ?1", [id])
@@ -1986,6 +2024,37 @@ mod tests {
             remove(&database, &id, &root).unwrap_err(),
             "The default library cannot be removed"
         );
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn preflight_blocks_empty_callback_when_download_is_queued() {
+        let (directory, database, _) = installed_fixture();
+        let default_root = directory.join("games");
+        let added = add_library(&database, &directory, "extra").unwrap();
+        crate::download_queue::store::TestDownload::new(
+            "queued-job",
+            crate::download_queue::DownloadStatus::Queued,
+        )
+        .size(4)
+        .library(&added)
+        .insert(&database)
+        .unwrap();
+        let mut uninstall_called = false;
+        let error = remove_with(&database, &added, &default_root, || {
+            uninstall_called = true;
+            Ok(LibraryRemovalOutcome {
+                warnings: Vec::new(),
+                failure: None,
+            })
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Finish or cancel the downloads for this library first"
+        );
+        assert!(!uninstall_called);
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }

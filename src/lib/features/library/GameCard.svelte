@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gameUpdates } from "../../stores/game-updates";
+  import { gameUpdatesByGameId, gameUpdatesBySteamAppId } from "../../stores/game-updates";
   import { t, language } from "../../i18n";
   import { formatDate } from "../../utils/format";
   import type { Game } from "../../services/local-state";
@@ -71,7 +71,7 @@
           </span>
         {/if}
         <div class="ml-auto flex items-center gap-1.5">
-          {#if $gameUpdates.data.some(update => update.gameId === game.id || (game.steamAppId !== null && update.steamAppId === game.steamAppId))}<span class="rounded-full bg-legio-download px-2 py-0.5 text-xs font-medium text-white" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>{/if}
+          {#if $gameUpdatesByGameId.has(game.id) || (game.steamAppId !== null && $gameUpdatesBySteamAppId.has(game.steamAppId))}<span class="rounded-full bg-legio-download px-2 py-0.5 text-xs font-medium text-white" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>{/if}
           {#if status !== "idle"}
             <Badge tone={status === "running" ? "success" : "warning"} title={status === "running" ? t("In esecuzione", $language) : t("Avvio in corso", $language)} />
           {/if}
