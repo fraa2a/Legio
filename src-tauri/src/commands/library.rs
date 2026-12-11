@@ -141,13 +141,6 @@ pub async fn reorder_collections(
     .await
 }
 
-fn default_library_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let state = app.state::<DatabaseState>();
-    let database = state.database()?;
-    crate::finalize_install::install_root(database, &database.storage_root(&data_dir)?)
-}
-
 /// Refuses library changes while any game runs, is launching or is being transferred.
 pub(crate) fn require_idle_games(app: &AppHandle) -> Result<(), String> {
     let manager = app.state::<GameLaunchManager>();
@@ -163,7 +156,7 @@ pub async fn get_game_libraries(
 ) -> Result<Vec<crate::game_library::LibrarySummary>, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Library list", move || {
-        let default_root = default_library_root(&app)?;
+        let default_root = crate::game_library::default_root(&app)?;
         crate::game_library::summaries(app.state::<DatabaseState>().database()?, &default_root)
     })
     .await
@@ -173,32 +166,9 @@ pub async fn get_game_libraries(
 pub async fn add_game_library(app: AppHandle, directory: String) -> Result<String, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Library", move || {
-        let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let app_data = dunce::canonicalize(&app_data).unwrap_or(app_data);
-        let protected = crate::game_uninstall::protected_directories(&app)?;
-        let manager = app.state::<GameLaunchManager>();
-        let _operation = manager.operation()?;
-        require_idle_games(&app)?;
-        crate::game_library::add(
-            app.state::<DatabaseState>().database()?,
-            std::path::Path::new(&directory),
-            &app_data,
-            &protected,
-        )
+        crate::game_library::add_from_app(&app, std::path::Path::new(&directory))
     })
     .await
-}
-
-fn preflight_removal(app: &AppHandle, id: &str) -> Result<(), String> {
-    let manager = app.state::<GameLaunchManager>();
-    let _operation = manager.operation()?;
-    require_idle_games(app)?;
-    let default_root = default_library_root(app)?;
-    crate::game_library::preflight_removal(
-        app.state::<DatabaseState>().database()?,
-        id,
-        &default_root,
-    )
 }
 
 /// Empties the library, then forgets it. A game that cannot be moved or
@@ -211,20 +181,7 @@ pub async fn remove_game_library(
 ) -> Result<crate::game_library::LibraryRemovalOutcome, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Library", move || {
-        preflight_removal(&app, &id)?;
-        let outcome = crate::game_library::empty(&app, &id, &removal)?;
-        if outcome.failure.is_none() {
-            let manager = app.state::<GameLaunchManager>();
-            let _operation = manager.operation()?;
-            require_idle_games(&app)?;
-            let default_root = default_library_root(&app)?;
-            crate::game_library::remove(
-                app.state::<DatabaseState>().database()?,
-                &id,
-                &default_root,
-            )?;
-        }
-        Ok(outcome)
+        crate::game_library::remove_from_app(&app, &id, &removal)
     })
     .await
 }

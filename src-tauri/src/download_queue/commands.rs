@@ -10,6 +10,7 @@ use super::{
     store::{change_status, list, status},
 };
 use crate::{
+    commands::run_blocking,
     database::{Database, DatabaseState},
     download_resolver::PlainHttp,
     finalize_install,
@@ -26,7 +27,7 @@ pub struct DownloadQueueSnapshot {
 
 #[tauri::command]
 pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Download list", move || {
         let queue = app.state::<DownloadQueueState>();
         let database = app.state::<DatabaseState>();
         let database = database.database()?;
@@ -44,25 +45,20 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
         })
     })
     .await
-    .map_err(|error| format!("Download list task failed: {error}"))?
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn queue_download(
-    app: AppHandle,
+async fn resolve_download_offer(
+    app: &AppHandle,
     steam_app_id: u32,
     download_url: String,
     release_version: String,
     accept_unverified: bool,
     source_id: Option<String>,
     preferred_uri: Option<String>,
-    library_id: Option<String>,
-) -> Result<DownloadJob, String> {
-    crate::startup_recovery::wait(&app).await?;
+) -> Result<DownloadOffer, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
     let read_database = database.clone();
-    let mut offer = tauri::async_runtime::spawn_blocking(move || {
+    let mut offer = run_blocking("Download offer resolution", move || {
         DownloadOffer::resolve(
             &read_database,
             steam_app_id,
@@ -72,8 +68,7 @@ pub async fn queue_download(
             accept_unverified,
         )
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await?;
     if let Some(preferred) = preferred_uri.as_deref() {
         offer.prefer(preferred)?;
     }
@@ -92,31 +87,61 @@ pub async fn queue_download(
         .await?;
         offer.keep_checked(&checked)?;
     }
+    Ok(offer)
+}
+
+fn enqueue_offer(
+    app: &AppHandle,
+    offer: DownloadOffer,
+    library_id: Option<&str>,
+) -> Result<DownloadJob, String> {
+    app.state::<DownloadQueueState>().directory()?;
+    let database = app.state::<DatabaseState>().database()?;
+    if let Some(library) = library_id {
+        crate::game_library::library_root(database, library)?;
+    }
+    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+    let _operation = manager.operation()?;
+    let job = enqueue(
+        database,
+        NewDownload {
+            offer,
+            update: None,
+            library_id,
+        },
+    )?;
+    crate::download_policy::manual_start(database, &manager, job.id())?;
+    Ok(job)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn queue_download(
+    app: AppHandle,
+    steam_app_id: u32,
+    download_url: String,
+    release_version: String,
+    accept_unverified: bool,
+    source_id: Option<String>,
+    preferred_uri: Option<String>,
+    library_id: Option<String>,
+) -> Result<DownloadJob, String> {
+    crate::startup_recovery::wait(&app).await?;
+    let offer = resolve_download_offer(
+        &app,
+        steam_app_id,
+        download_url,
+        release_version,
+        accept_unverified,
+        source_id,
+        preferred_uri,
+    )
+    .await?;
     let worker_app = app.clone();
-    let job = tauri::async_runtime::spawn_blocking(move || {
-        app.state::<DownloadQueueState>().directory()?;
-        if let Some(library) = library_id.as_deref() {
-            crate::game_library::library_root(app.state::<DatabaseState>().database()?, library)?;
-        }
-        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-        let _operation = manager.operation()?;
-        let job = enqueue(
-            app.state::<DatabaseState>().database()?,
-            NewDownload {
-                offer,
-                update: None,
-                library_id: library_id.as_deref(),
-            },
-        )?;
-        crate::download_policy::manual_start(
-            app.state::<DatabaseState>().database()?,
-            &manager,
-            job.id(),
-        )?;
-        Ok::<_, String>(job)
+    let job = run_blocking("Queue", move || {
+        enqueue_offer(&app, offer, library_id.as_deref())
     })
-    .await
-    .map_err(|error| format!("Queue task failed: {error}"))??;
+    .await?;
     kick(worker_app);
     Ok(job)
 }
@@ -149,18 +174,14 @@ fn resume_job(app: &AppHandle, id: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn pause_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || pause_job(&app, &id))
-        .await
-        .map_err(|error| format!("Pause task failed: {error}"))?
+    run_blocking("Pause", move || pause_job(&app, &id)).await
 }
 
 #[tauri::command]
 pub async fn resume_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     let worker_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || resume_job(&app, &id))
-        .await
-        .map_err(|error| format!("Resume task failed: {error}"))??;
+    run_blocking("Resume", move || resume_job(&app, &id)).await?;
     kick(worker_app);
     Ok(())
 }
@@ -183,27 +204,62 @@ fn change_each(
 
 pub(crate) async fn pause_all(app: AppHandle) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Pause", move || {
         let ids = store::active_ids(app.state::<DatabaseState>().database()?)?;
         change_each(&app, ids, pause_job)
     })
     .await
-    .map_err(|error| format!("Pause task failed: {error}"))?
 }
 
 /// Resumes only downloads the user paused, not those held by the game policy.
 pub(crate) async fn resume_all(app: AppHandle) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     let worker_app = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = run_blocking("Resume", move || {
         let ids = store::user_paused_ids(app.state::<DatabaseState>().database()?)?;
         change_each(&app, ids, resume_job)
     })
-    .await
-    .map_err(|error| format!("Resume task failed: {error}"))?;
+    .await;
     // Jobs resumed before a failure still need the queue woken.
     kick(worker_app);
     result
+}
+
+fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
+    let database = app.state::<DatabaseState>();
+    let database = database.database()?;
+    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+    let _operation = manager.operation()?;
+    crate::download_policy::require_resumable(database, &manager, id)?;
+    match status(database, id)? {
+        // Clearing the error lets schedule_installations stage the archive again.
+        DownloadStatus::Downloaded => return store::clear_error(database, id),
+        DownloadStatus::Staged => {
+            crate::overlay_update::recover(database)?;
+            if let Some(game) = crate::game_updates::target(database, id)? {
+                crate::overlay_update::ensure_launchable(database, &game)?;
+            }
+            return store::clear_error(database, id);
+        }
+        DownloadStatus::Finalizing => {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| format!("Could not locate app data: {error}"))?;
+            let result =
+                crate::finalize_install::retry(database, &database.storage_root(&data_dir)?, id);
+            crate::disk_usage::invalidate(app, id);
+            return result;
+        }
+        _ => {}
+    }
+    change_status(
+        database,
+        id,
+        &[DownloadStatus::Failed],
+        DownloadStatus::Queued,
+    )?;
+    store::restart_mirror_plan(database, id)
 }
 
 #[tauri::command]
@@ -213,48 +269,7 @@ pub async fn retry_download<R: Runtime>(app: AppHandle<R>, id: String) -> Result
     let queue = app.state::<DownloadQueueState>();
     let _staging = queue.staging.lock().await;
     let retry_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = retry_app;
-        let database = app.state::<DatabaseState>();
-        let database = database.database()?;
-        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-        let _operation = manager.operation()?;
-        crate::download_policy::require_resumable(database, &manager, &id)?;
-        match status(database, &id)? {
-            // Clearing the error lets schedule_installations stage the archive again.
-            DownloadStatus::Downloaded => return store::clear_error(database, &id),
-            DownloadStatus::Staged => {
-                crate::overlay_update::recover(database)?;
-                if let Some(game) = crate::game_updates::target(database, &id)? {
-                    crate::overlay_update::ensure_launchable(database, &game)?;
-                }
-                return store::clear_error(database, &id);
-            }
-            DownloadStatus::Finalizing => {
-                let data_dir = app
-                    .path()
-                    .app_data_dir()
-                    .map_err(|error| format!("Could not locate app data: {error}"))?;
-                let result = crate::finalize_install::retry(
-                    database,
-                    &database.storage_root(&data_dir)?,
-                    &id,
-                );
-                crate::disk_usage::invalidate(&app, &id);
-                return result;
-            }
-            _ => {}
-        }
-        change_status(
-            database,
-            &id,
-            &[DownloadStatus::Failed],
-            DownloadStatus::Queued,
-        )?;
-        store::restart_mirror_plan(database, &id)
-    })
-    .await
-    .map_err(|error| format!("Retry task failed: {error}"))??;
+    run_blocking("Retry", move || retry_job(&retry_app, &id)).await?;
     schedule_installations(&worker_app);
     kick(worker_app);
     Ok(())
@@ -271,7 +286,7 @@ pub(super) const CANCELLABLE: [DownloadStatus; 5] = [
 #[tauri::command]
 pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Cancel", move || {
         let queue = app.state::<DownloadQueueState>();
         let database = app.state::<DatabaseState>();
         let previous = change_status(
@@ -294,18 +309,16 @@ pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
         Ok(())
     })
     .await
-    .map_err(|error| format!("Cancel task failed: {error}"))?
 }
 
 #[tauri::command]
 pub async fn get_download_bandwidth_limit(app: AppHandle) -> Result<u64, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Bandwidth limit load", move || {
         app.state::<DatabaseState>()
             .database()?
             .download_bandwidth_limit()
     })
     .await
-    .map_err(|error| format!("Bandwidth limit load task failed: {error}"))?
 }
 
 /// Statuses whose entry can be dropped once nothing further can happen to it.
@@ -347,7 +360,7 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
 #[tauri::command]
 pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Remove", move || {
         remove_entry(
             &app.state::<DownloadQueueState>(),
             app.state::<DatabaseState>().database()?,
@@ -355,13 +368,12 @@ pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
         )
     })
     .await
-    .map_err(|error| format!("Remove task failed: {error}"))?
 }
 
 #[tauri::command]
 pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Cleanup", move || {
         let queue = app.state::<DownloadQueueState>();
         let state = app.state::<DatabaseState>();
         let database = state.database()?;
@@ -374,7 +386,6 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, St
         Ok(removed)
     })
     .await
-    .map_err(|error| format!("Cleanup task failed: {error}"))?
 }
 
 pub(super) const REORDERABLE: [DownloadStatus; 4] = [
@@ -386,11 +397,10 @@ pub(super) const REORDERABLE: [DownloadStatus; 4] = [
 
 #[tauri::command]
 pub async fn reorder_downloads(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Reorder", move || {
         reorder(app.state::<DatabaseState>().database()?, &ids)
     })
     .await
-    .map_err(|error| format!("Reorder task failed: {error}"))?
 }
 
 fn reorder(database: &Database, ids: &[String]) -> Result<(), String> {
@@ -415,7 +425,7 @@ pub async fn set_download_bandwidth_limit(
     app: AppHandle,
     bytes_per_second: u64,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Bandwidth limit save", move || {
         app.state::<DatabaseState>()
             .database()?
             .save_download_bandwidth_limit(bytes_per_second)?;
@@ -424,7 +434,6 @@ pub async fn set_download_bandwidth_limit(
         Ok(())
     })
     .await
-    .map_err(|error| format!("Bandwidth limit save task failed: {error}"))?
 }
 
 #[cfg(test)]

@@ -58,32 +58,8 @@ pub(crate) fn set_enabled(enabled: bool, development: bool) -> Result<(), String
             let entry = format!(
                 "[Desktop Entry]\nType=Application\nName=Legio\nExec={launcher} --minimized\nX-Legio-Autostart=true\n"
             );
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let temporary =
-                directory.join(format!(".legio-autostart-{}.tmp", uuid::Uuid::new_v4()));
-            let result = (|| {
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&temporary)
-                    .map_err(|error| format!("Could not create startup entry: {error}"))?;
-                file.write_all(entry.as_bytes())
-                    .and_then(|()| file.sync_all())
-                    .map_err(|error| format!("Could not write startup entry: {error}"))?;
-                fs::rename(&temporary, &path)
-                    .map_err(|error| format!("Could not enable system startup: {error}"))?;
-                crate::finalize_install::sync_directory(&directory)
-            })();
-            if let Err(error) = result {
-                if let Err(cleanup) = fs::remove_file(&temporary)
-                    && cleanup.kind() != std::io::ErrorKind::NotFound
-                {
-                    return Err(format!("{error}; startup cleanup failed: {cleanup}"));
-                }
-                return Err(error);
-            }
+            crate::atomic_file::write_atomic_with_mode(&path, entry.as_bytes(), Some(0o600))
+                .map_err(|error| format!("Could not enable system startup: {error}"))?;
         } else if path.exists() {
             fs::remove_file(path)
                 .map_err(|error| format!("Could not disable system startup: {error}"))?;

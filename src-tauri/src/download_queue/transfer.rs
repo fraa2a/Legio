@@ -222,6 +222,44 @@ pub(super) async fn is_online(network: Option<&crate::network::NetworkState>) ->
     }
 }
 
+async fn prepare_mirror_link<L: LinkResolver, R: TransferRecorder>(
+    context: &TransferContext<'_, L, R>,
+    current: &mut Transfer,
+    plan: &MirrorPlan,
+    uri: String,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), TransferError> {
+    let inspected = tokio::select! {
+        biased;
+        _ = stopped.changed() => return Err(TransferError::Stopped),
+        result = crate::download_selection::inspect(context.client, &uri, current.plain_http) => result,
+    };
+    let size = inspected?;
+    if !crate::download_selection::size_matches(plan.expected_size, size) {
+        return Err(TransferError::Link(
+            "Download does not match the size published by the source".to_owned(),
+        ));
+    }
+    for extension in ["part", "archive"] {
+        match tokio::fs::remove_file(context.files.path(extension)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(TransferError::Local(format!(
+                    "Could not reset partial download: {error}"
+                )));
+            }
+        }
+    }
+    // Finished parts stay until the new link shows whether it serves the same files.
+    remove_parts(&context.files, PartFiles::Unfinished).await?;
+    current.url = uri;
+    current.size = size;
+    current.etag = None;
+    context.recorder.save_links(current, plan, true).await?;
+    Ok(())
+}
+
 /// Downloads the job through its mirror plan, or through its only link when it has
 /// none. `online` tells whether a network failure should fail over to the next link.
 pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output = bool>>(
@@ -242,36 +280,9 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
             return Err(TransferError::Stopped);
         }
         let result = if current.url != uri {
-            let inspected = tokio::select! {
-                biased;
-                _ = stopped.changed() => return Err(TransferError::Stopped),
-                result = crate::download_selection::inspect(context.client, &uri, current.plain_http) => result,
-            };
-            match inspected {
-                Ok(size) if crate::download_selection::size_matches(plan.expected_size, size) => {
-                    for extension in ["part", "archive"] {
-                        match tokio::fs::remove_file(context.files.path(extension)).await {
-                            Ok(()) => {}
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => {
-                                return Err(TransferError::Local(format!(
-                                    "Could not reset partial download: {error}"
-                                )));
-                            }
-                        }
-                    }
-                    // Finished parts stay until the new link shows whether it serves the same files.
-                    remove_parts(&context.files, PartFiles::Unfinished).await?;
-                    current.url = uri;
-                    current.size = size;
-                    current.etag = None;
-                    context.recorder.save_links(&current, &plan, true).await?;
-                    transfer_once(context, &current, stopped, Some(&mut plan)).await
-                }
-                Ok(_) => Err(TransferError::Link(
-                    "Download does not match the size published by the source".to_owned(),
-                )),
-                Err(error) => Err(error.into()),
+            match prepare_mirror_link(context, &mut current, &plan, uri, stopped).await {
+                Ok(()) => transfer_once(context, &current, stopped, Some(&mut plan)).await,
+                Err(error) => Err(error),
             }
         } else {
             transfer_once(context, &current, stopped, Some(&mut plan)).await

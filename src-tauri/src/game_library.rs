@@ -636,6 +636,65 @@ fn remove_with(
     Ok(outcome)
 }
 
+/// Returns the default installation root for games.
+pub(crate) fn default_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let state = app.state::<crate::database::DatabaseState>();
+    let database = state.database()?;
+    crate::finalize_install::install_root(database, &database.storage_root(&data_dir)?)
+}
+
+/// Validates and registers a new library folder while no games are active.
+pub(crate) fn add_from_app(app: &tauri::AppHandle, directory: &Path) -> Result<String, String> {
+    use tauri::Manager;
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let app_data = dunce::canonicalize(&app_data).unwrap_or(app_data);
+    let protected = crate::game_uninstall::protected_directories(app)?;
+    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+    let _operation = manager.operation()?;
+    crate::commands::require_idle_games(app)?;
+    add(
+        app.state::<crate::database::DatabaseState>().database()?,
+        directory,
+        &app_data,
+        &protected,
+    )
+}
+
+/// Empties a library and forgets it once every game in it has been moved or uninstalled.
+pub(crate) fn remove_from_app(
+    app: &tauri::AppHandle,
+    id: &str,
+    removal: &LibraryRemoval,
+) -> Result<LibraryRemovalOutcome, String> {
+    use tauri::Manager;
+    {
+        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+        let _operation = manager.operation()?;
+        crate::commands::require_idle_games(app)?;
+        let default = default_root(app)?;
+        preflight_removal(
+            app.state::<crate::database::DatabaseState>().database()?,
+            id,
+            &default,
+        )?;
+    }
+    let outcome = empty(app, id, removal)?;
+    if outcome.failure.is_none() {
+        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+        let _operation = manager.operation()?;
+        crate::commands::require_idle_games(app)?;
+        let default = default_root(app)?;
+        remove(
+            app.state::<crate::database::DatabaseState>().database()?,
+            id,
+            &default,
+        )?;
+    }
+    Ok(outcome)
+}
+
 /// Forgets a library that no longer holds games. Its catalog stays on disk so the
 /// folder can be added again later.
 pub(crate) fn remove(database: &Database, id: &str, default_root: &Path) -> Result<(), String> {

@@ -550,8 +550,61 @@ fn resolved_file(
     })
 }
 
+async fn fetch_folder_pages(
+    client: &Client,
+    id: &str,
+    token: &str,
+    secret: &str,
+    password: Option<&str>,
+    requests: &mut usize,
+) -> Result<Vec<Content>, GofileError> {
+    let mut page = 1;
+    let mut pages = Vec::new();
+    loop {
+        *requests += 1;
+        if *requests > 100 {
+            return Err("GoFile folder exceeds the lookup limit".into());
+        }
+        let url = content_url(id, page, password);
+        let reply = request(client, Method::GET, &url, headers(Some(token), secret)?).await?;
+        let content: Content = serde_json::from_str(reply.data.get())
+            .map_err(|_| "GoFile content response is invalid")?;
+        if content.can_access == Some(false) {
+            return Err(content.gate_message().into());
+        }
+        pages.push(content);
+        if page >= reply.metadata.total_pages.max(1) {
+            return Ok(pages);
+        }
+        page += 1;
+    }
+}
+
+fn resolve_folder_files(
+    content: Content,
+    siblings: Vec<(String, String)>,
+    token: &str,
+) -> Result<Vec<ResolvedFile>, GofileError> {
+    let first = resolved_file(
+        content.name.unwrap_or_else(|| "download".into()),
+        content.link,
+        token,
+    )?;
+    let mut files = vec![first];
+    for (name, link) in siblings {
+        if files[0].name.as_deref() == Some(name.as_str()) && files[0].url == link {
+            continue;
+        }
+        match resolved_file(name, Some(link), token) {
+            Ok(file) => files.push(file),
+            Err(error) => crate::application_log::failure("gofile_resolve_sibling", error),
+        }
+    }
+    Ok(files)
+}
+
 /// The first downloadable file in website order, followed by the other files of its
-/// folder. A sibling with an invalid name or link is left out, as it was never chosen.
+/// folder. A sibling with an invalid name or link is logged and left out, as it was never chosen.
 async fn first_file(
     client: &Client,
     id: &str,
@@ -577,57 +630,24 @@ async fn first_file(
                 if !visited.insert(id.clone()) {
                     continue;
                 }
-                let mut page = 1;
-                let mut pages = Vec::new();
-                loop {
-                    requests += 1;
-                    if requests > 100 {
-                        return Err("GoFile folder exceeds the lookup limit".into());
-                    }
-                    let url = content_url(&id, page, password);
-                    let reply =
-                        request(client, Method::GET, &url, headers(Some(token), secret)?).await?;
-                    let content: Content = serde_json::from_str(reply.data.get())
-                        .map_err(|_| "GoFile content response is invalid")?;
-                    if content.can_access == Some(false) {
-                        return Err(content.gate_message().into());
-                    }
-                    pages.push(content);
-                    if page >= reply.metadata.total_pages.max(1) {
-                        break;
-                    }
-                    page += 1;
-                }
+                let pages =
+                    fetch_folder_pages(client, &id, token, secret, password, &mut requests).await?;
                 let folder = folders.len();
                 folders.push(folder_files(&pages));
                 work.extend(pages.into_iter().rev().map(|page| Work::Item(page, folder)));
             }
-            Work::Item(content, folder) => {
-                if content.kind == "file" {
-                    if let Some(message) = content.unavailable_message() {
-                        unavailable.get_or_insert(message);
-                        continue;
-                    }
-                    if content.link.is_none() {
-                        continue;
-                    }
-                    let first = resolved_file(
-                        content.name.unwrap_or_else(|| "download".into()),
-                        content.link,
-                        token,
-                    )?;
-                    let mut files = vec![first];
-                    let siblings = std::mem::take(&mut folders[folder]);
-                    for (name, link) in siblings {
-                        if files[0].name.as_deref() == Some(name.as_str()) && files[0].url == link {
-                            continue;
-                        }
-                        if let Ok(file) = resolved_file(name, Some(link), token) {
-                            files.push(file);
-                        }
-                    }
-                    return Ok(files);
+            Work::Item(content, folder) if content.kind == "file" => {
+                if let Some(message) = content.unavailable_message() {
+                    unavailable.get_or_insert(message);
+                    continue;
                 }
+                if content.link.is_none() {
+                    continue;
+                }
+                let siblings = std::mem::take(&mut folders[folder]);
+                return resolve_folder_files(content, siblings, token);
+            }
+            Work::Item(content, folder) => {
                 if content.kind != "folder" {
                     return Err("GoFile returned an unsupported content type".into());
                 }

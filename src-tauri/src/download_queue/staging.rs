@@ -224,10 +224,12 @@ pub(super) fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             )
         })
         .await;
-        crate::application_log::failure(
-            "automatic_game_installation",
-            format!("{error}; failure persistence: {persisted:?}"),
-        );
+        let message = match persisted {
+            Ok(Ok(())) => error,
+            Ok(Err(persist_error)) => format!("{error}; failure persistence failed: {persist_error}"),
+            Err(join_error) => format!("{error}; failure persistence task failed: {join_error}"),
+        };
+        crate::application_log::failure("automatic_game_installation", message);
         notify(&app);
     });
 }

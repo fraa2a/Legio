@@ -95,8 +95,6 @@ pub async fn save_steam_launch_config(
     .await
 }
 
-/// Remembers the profile of a launch that started. A failure is logged and does
-/// not affect the running game.
 #[tauri::command]
 pub async fn launch_game(
     app: AppHandle,

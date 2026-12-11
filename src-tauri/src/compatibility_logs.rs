@@ -542,64 +542,69 @@ impl StreamRedactor {
 }
 
 fn spawn_reader<R: Read + Send + 'static>(
-    mut source: R,
-    mut target: File,
+    source: R,
+    target: File,
     state: CompatibilityLogState,
     stream: &'static str,
 ) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name(format!("legio-compat-{stream}"))
-        .spawn(move || {
-            let mut redactor = StreamRedactor::new(state.redactions.clone());
-            let mut saved = 0_u64;
-            let mut buffer = [0_u8; 8192];
-            loop {
-                let read = match source.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => read,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => {
-                        state.report_error(&error, stream);
-                        break;
-                    }
-                };
-                let redacted = redactor.push(&buffer[..read], false);
-                let writable = (MAX_STREAM_BYTES - saved).min(redacted.len() as u64) as usize;
-                if writable < redacted.len() {
-                    state.truncated.store(true, Ordering::Relaxed);
-                }
-                if writable > 0 {
-                    if let Err(error) = target.write_all(&redacted[..writable]) {
-                        state.report_error(&error, stream);
-                        loop {
-                            match source.read(&mut buffer) {
-                                Ok(0) => break,
-                                Ok(_) => {}
-                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                                Err(error) => {
-                                    state.report_error(&error, stream);
-                                    break;
-                                }
-                            }
-                        }
-                        break;
-                    }
-                    saved += writable as u64;
-                }
-            }
-            let tail = redactor.push(&[], true);
-            let writable = (MAX_STREAM_BYTES - saved).min(tail.len() as u64) as usize;
-            if writable < tail.len() {
-                state.truncated.store(true, Ordering::Relaxed);
-            }
-            if let Err(error) = target
-                .write_all(&tail[..writable])
-                .and_then(|()| target.flush())
-            {
-                state.report_error(&error, stream);
-            }
-        })
+        .spawn(move || copy_stream(source, target, &state, stream))
         .map_err(|error| format!("Could not start compatibility {stream} log reader: {error}"))
+}
+
+fn copy_stream<R: Read>(
+    mut source: R,
+    mut target: File,
+    state: &CompatibilityLogState,
+    stream: &'static str,
+) {
+    let mut redactor = StreamRedactor::new(state.redactions.clone());
+    let mut saved = 0_u64;
+    let mut write_failed = false;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                state.report_error(&error, stream);
+                break;
+            }
+        };
+        if write_failed {
+            continue;
+        }
+        let redacted = redactor.push(&buffer[..read], false);
+        let writable = (MAX_STREAM_BYTES - saved).min(redacted.len() as u64) as usize;
+        if writable < redacted.len() {
+            state.truncated.store(true, Ordering::Relaxed);
+        }
+        if writable == 0 {
+            continue;
+        }
+        if let Err(error) = target.write_all(&redacted[..writable]) {
+            state.report_error(&error, stream);
+            write_failed = true;
+            continue;
+        }
+        saved += writable as u64;
+    }
+    if write_failed {
+        return;
+    }
+    let tail = redactor.push(&[], true);
+    let writable = (MAX_STREAM_BYTES - saved).min(tail.len() as u64) as usize;
+    if writable < tail.len() {
+        state.truncated.store(true, Ordering::Relaxed);
+    }
+    if let Err(error) = target
+        .write_all(&tail[..writable])
+        .and_then(|()| target.flush())
+    {
+        state.report_error(&error, stream);
+    }
 }
 
 #[cfg(test)]

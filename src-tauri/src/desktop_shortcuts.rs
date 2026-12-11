@@ -405,9 +405,9 @@ pub(crate) fn requested_game_id(
 mod linux {
     use super::{Game, PathBuf, ShortcutLocation};
     use std::env;
-    use std::fs::{self, OpenOptions};
-    use std::io::{self, Write};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
 
@@ -927,34 +927,8 @@ mod linux {
             Err(error) => return Err(format!("Could not inspect shortcut path: {error}")),
         }
 
-        let temporary = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o700)
-                .open(&temporary)
-                .map_err(|error| format!("Could not create temporary shortcut: {error}"))?;
-            file.write_all(contents.as_bytes())
-                .map_err(|error| format!("Could not write desktop entry: {error}"))?;
-            file.sync_all()
-                .map_err(|error| format!("Could not flush desktop entry: {error}"))?;
-            file.set_permissions(fs::Permissions::from_mode(0o755))
-                .map_err(|error| format!("Could not make desktop entry executable: {error}"))?;
-            fs::rename(&temporary, &path)
-                .map_err(|error| format!("Could not install desktop entry: {error}"))?;
-            Ok(())
-        })();
-        if let Err(error) = result {
-            if let Err(cleanup_error) = fs::remove_file(&temporary)
-                && cleanup_error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(format!(
-                    "{error}; could not remove temporary file: {cleanup_error}"
-                ));
-            }
-            return Err(error);
-        }
+        crate::atomic_file::write_atomic_with_mode(&path, contents.as_bytes(), Some(0o755))
+            .map_err(|error| format!("Could not install desktop entry: {error}"))?;
         Ok(path)
     }
 

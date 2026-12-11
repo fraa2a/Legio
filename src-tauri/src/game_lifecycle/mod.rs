@@ -133,6 +133,22 @@ struct LaunchState {
     transfers: HashSet<String>,
 }
 
+impl LaunchState {
+    fn ensure_idle(&self, game_id: &str) -> Result<(), String> {
+        if self.transfers.contains(game_id) {
+            return Err("Wait for the game transfer to finish".to_owned());
+        }
+        if self
+            .entries
+            .get(game_id)
+            .is_some_and(|entry| entry.status != GameStatus::Idle)
+        {
+            return Err("Stop the game before changing its installation".to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct GameLaunchManager {
     state: Arc<Mutex<LaunchState>>,
@@ -199,16 +215,7 @@ impl GameLaunchManager {
 
     pub(crate) fn reserve_transfer(&self, game_id: &str) -> Result<TransferReservation, String> {
         let mut state = self.lock()?;
-        if state.transfers.contains(game_id) {
-            return Err("Wait for the game transfer to finish".to_owned());
-        }
-        if state
-            .entries
-            .get(game_id)
-            .is_some_and(|entry| entry.status != GameStatus::Idle)
-        {
-            return Err("Stop the game before changing its installation".to_owned());
-        }
+        state.ensure_idle(game_id)?;
         state.transfers.insert(game_id.to_owned());
         Ok(TransferReservation {
             state: self.state.clone(),
@@ -217,18 +224,7 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn require_idle(&self, game_id: &str) -> Result<(), String> {
-        let state = self.lock()?;
-        if state.transfers.contains(game_id) {
-            return Err("Wait for the game transfer to finish".to_owned());
-        }
-        if state
-            .entries
-            .get(game_id)
-            .is_some_and(|entry| entry.status != GameStatus::Idle)
-        {
-            return Err("Stop the game before changing its installation".to_owned());
-        }
-        Ok(())
+        self.lock()?.ensure_idle(game_id)
     }
 
     /// Fails with the reason when the game is running, transferring, uninstalling

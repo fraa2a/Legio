@@ -19,7 +19,7 @@ pub use sources::*;
 pub use steam::*;
 
 /// Runs blocking work off the async executor. `task` names the work in the error a panic produces.
-async fn run_blocking<T: Send + 'static>(
+pub(crate) async fn run_blocking<T: Send + 'static>(
     task: &'static str,
     operation: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {

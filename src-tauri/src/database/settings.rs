@@ -39,7 +39,7 @@ impl Database {
                 );
             }
         }
-        let preferences = encode_json(&settings)?;
+        let preferences = encode_json(&settings, "application preferences")?;
         let connection = self.lock_connection()?;
         let stored = store_settings(&connection, &settings, preferences);
         // Cache exactly what a read returns. A failed save or reload leaves the cache empty

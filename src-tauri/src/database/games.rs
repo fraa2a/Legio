@@ -313,3 +313,70 @@ fn ensure_unique_game_name(
     }
     Ok(())
 }
+
+impl Database {
+    /// Checks that no download, update or transfer is active for `game_id`, then
+    /// returns every registered game library root.
+    pub(crate) fn uninstall_library_roots(&self, game_id: &str) -> Result<Vec<String>, String> {
+        self.with_connection(|connection| {
+            let busy = crate::download_queue::store::blocks_game_change(connection, game_id)?
+                || connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM game_transfers WHERE game_id = ?1)
+                         OR EXISTS(SELECT 1 FROM game_update_journals WHERE game_id = ?1)",
+                        [game_id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(database_error)?;
+            if busy {
+                return Err(
+                    "Finish or cancel this game's download, update or transfer before uninstalling"
+                        .into(),
+                );
+            }
+            let mut query = connection
+                .prepare("SELECT root FROM game_libraries")
+                .map_err(database_error)?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(database_error)
+        })
+    }
+
+    pub(crate) fn record_pending_uninstall(
+        &self,
+        game_id: &str,
+        installation_root: &Path,
+    ) -> Result<(), String> {
+        self.with_connection(|connection| {
+            connection
+                .execute(
+                    "INSERT INTO game_uninstalls (game_id, installation_root)
+                     VALUES (?1, ?2)
+                     ON CONFLICT(game_id) DO NOTHING",
+                    params![game_id, installation_root.to_string_lossy()],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn pending_uninstall_root(
+        &self,
+        game_id: &str,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        self.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT installation_root FROM game_uninstalls WHERE game_id = ?1",
+                    [game_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map(|value| value.map(std::path::PathBuf::from))
+                .map_err(database_error)
+        })
+    }
+}
