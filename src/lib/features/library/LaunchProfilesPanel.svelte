@@ -59,17 +59,22 @@
   let environmentError = $state<string | null>(null);
 
   onMount(() => {
+    let disposed = false;
     if ($launchProfiles.status === "idle") void launchProfiles.load();
     if (!compatibilityGame) return;
     void Promise.all([listCompatibilityRunners(), getGameCompatibilityOverrides(game.id), getCompatibilityDefaults()])
       .then(([discovery, overrides, defaults]) => {
+        if (disposed) return;
         runners = discovery.runners;
         gameModeAvailable = discovery.gameModeAvailable;
         mangohudAvailable = discovery.mangohudAvailable;
         gamescopeAvailable = discovery.gamescopeAvailable;
         inheritedRunner = overrides.runnerPath ?? defaults.runnerPath ?? discovery.runners[0]?.path ?? "";
       })
-      .catch((cause) => (environmentError = toMessage(cause)));
+      .catch((cause) => {
+        if (!disposed) environmentError = toMessage(cause);
+      });
+    return () => { disposed = true; };
   });
 
   const runnerOptions = $derived.by(() => {

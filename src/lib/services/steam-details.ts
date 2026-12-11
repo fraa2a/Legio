@@ -1,10 +1,11 @@
-import { get, writable } from "svelte/store";
 import { invoke } from "./invoke";
 import { decodeImageResponse } from "./image-response";
-import { artworkDisplayWidth } from "../stores/artwork-display";
 import { createArtworkWork, isArtworkCancelled, type ArtworkWork } from "./artwork-work";
 import { logApplicationEvent } from "./application-log";
 import { toMessage } from "../utils/errors";
+import { bumpSteamImageRevision, steamImageRevision } from "../stores/steam-images";
+
+export { steamImageRevision };
 
 export { getSteamDetails, type SteamDetails, type SteamDetailsResult, type SteamDetailsError } from "./steam-metadata";
 export type SteamAssetKind = "header" | "capsule" | "screenshot" | "hero" | "logo" | "library_capsule" | "library_header" | "hero_blur" | "client_icon";
@@ -71,7 +72,11 @@ const maxIdleBytes = 32 * 1024 * 1024;
 function cancelledRequest(): { kind: "cancelled"; message: string } {
   return { kind: "cancelled", message: "Artwork request cancelled" };
 }
-export const steamImageRevision = writable(0);
+let currentDisplayWidth = 1920;
+
+export function setArtworkDisplayWidth(width: number): void {
+  currentDisplayWidth = width;
+}
 
 function imageKey(request: SteamImageRequest): string {
   const adaptive = request.asset === "hero" || request.asset === "hero_blur";
@@ -83,7 +88,7 @@ function imageKey(request: SteamImageRequest): string {
     screenshot && request.screenshotIdentity ? null : request.index,
     screenshot ? (request.screenshotIdentity ?? null) : null,
     adaptive ? false : request.full,
-    adaptive ? (request.displayWidth ?? get(artworkDisplayWidth)) : null,
+    adaptive ? (request.displayWidth ?? currentDisplayWidth) : null,
   ]);
 }
 
@@ -166,75 +171,79 @@ function beginImageTask(request: SteamImageRequest, origin: ArtworkWork["origin"
   const work = createArtworkWork(origin);
   let publicationStarted: number | undefined;
   let outcome = "completed";
-  const task: ImageTask = { work, policy, users: 0, promise: Promise.resolve(undefined as never) };
-  task.promise = requestSteamAsset(request, policy, work).then(async (result) => {
-    publicationStarted = performance.now();
-    const previous = imageCache.get(key);
-    if (previous && policy === "refresh_if_expired" && !result.replacementToken && !result.stale && result.refreshAfter === previous.refreshAt) return previous;
-    if (task.users === 0) {
-      await finish(result, "abandoned");
-      throw cancelledRequest();
-    }
-    if (previous && result.stale) {
-      previous.stale = true;
-      previous.cacheWarning = result.cacheWarning;
-      steamImageRevision.update((value) => value + 1);
-      if (policy === "force_refresh") throw new Error(result.cacheWarning ?? "Could not refresh Steam images");
-      return previous;
-    }
-    const url = URL.createObjectURL(new Blob([result.bytes], { type: result.contentType }));
-    try {
-      if ((previous || result.replacementToken) && typeof Image !== "undefined") {
-        const candidate = new Image();
-        candidate.src = url;
-        await candidate.decode();
+  const task: ImageTask = {
+    work,
+    policy,
+    users: 0,
+    promise: requestSteamAsset(request, policy, work).then(async (result) => {
+      publicationStarted = performance.now();
+      const previous = imageCache.get(key);
+      if (previous && policy === "refresh_if_expired" && !result.replacementToken && !result.stale && result.refreshAfter === previous.refreshAt) return previous;
+      if (task.users === 0) {
+        await finish(result, "abandoned");
+        throw cancelledRequest();
       }
-    } catch (error) {
-      URL.revokeObjectURL(url);
-      await finish(result, "rejected");
+      if (previous && result.stale) {
+        previous.stale = true;
+        previous.cacheWarning = result.cacheWarning;
+        bumpSteamImageRevision();
+        if (policy === "force_refresh") throw new Error(result.cacheWarning ?? "Could not refresh Steam images");
+        return previous;
+      }
+      const url = URL.createObjectURL(new Blob([result.bytes], { type: result.contentType }));
+      try {
+        if ((previous || result.replacementToken) && typeof Image !== "undefined") {
+          const candidate = new Image();
+          candidate.src = url;
+          await candidate.decode();
+        }
+      } catch (error) {
+        URL.revokeObjectURL(url);
+        await finish(result, "rejected");
+        throw error;
+      }
+      if (task.users === 0) {
+        URL.revokeObjectURL(url);
+        await finish(result, "abandoned");
+        throw cancelledRequest();
+      }
+      const cacheWarning = await finish(result, "displayed");
+      if (task.users === 0) {
+        URL.revokeObjectURL(url);
+        throw cancelledRequest();
+      }
+      const image: Generation = {
+        url,
+        stale: result.stale,
+        cacheWarning,
+        refreshAt: result.stale ? 0 : result.refreshAfter,
+        byteLength: result.bytes.byteLength,
+        users: 0,
+        retired: false,
+      };
+      imageCache.set(key, image);
+      if (previous) retire(previous);
+      pruneImages(key);
+      bumpSteamImageRevision();
+      return image;
+    }).catch((error) => {
+      outcome = isArtworkCancelled(error) ? "cancelled" : "failed";
+      const previous = imageCache.get(key);
+      if (previous && !isArtworkCancelled(error)) {
+        previous.cacheWarning = toMessage(error);
+        bumpSteamImageRevision();
+      }
       throw error;
-    }
-    if (task.users === 0) {
-      URL.revokeObjectURL(url);
-      await finish(result, "abandoned");
-      throw cancelledRequest();
-    }
-    const cacheWarning = await finish(result, "displayed");
-    if (task.users === 0) {
-      URL.revokeObjectURL(url);
-      throw cancelledRequest();
-    }
-    const image: Generation = {
-      url,
-      stale: result.stale,
-      cacheWarning,
-      refreshAt: result.stale ? 0 : result.refreshAfter,
-      byteLength: result.bytes.byteLength,
-      users: 0,
-      retired: false,
-    };
-    imageCache.set(key, image);
-    if (previous) retire(previous);
-    pruneImages(key);
-    steamImageRevision.update((value) => value + 1);
-    return image;
-  }).catch((error) => {
-    outcome = isArtworkCancelled(error) ? "cancelled" : "failed";
-    const previous = imageCache.get(key);
-    if (previous && !isArtworkCancelled(error)) {
-      previous.cacheWarning = toMessage(error);
-      steamImageRevision.update((value) => value + 1);
-    }
-    throw error;
-  }).finally(() => {
-    const elapsed = publicationStarted === undefined ? 0 : Math.round(performance.now() - publicationStarted);
-    logApplicationEvent("info", "artwork", `request_id=${work.requestId} resource=${request.asset} publication_ms=${elapsed} outcome=${outcome}`);
-    if (pendingImages.get(key) === task) {
-      pendingImages.delete(key);
-      if (!imageCache.has(key)) requestsByKey.delete(key);
-    }
-    work.release();
-  });
+    }).finally(() => {
+      const elapsed = publicationStarted === undefined ? 0 : Math.round(performance.now() - publicationStarted);
+      logApplicationEvent("info", "artwork", `request_id=${work.requestId} resource=${request.asset} publication_ms=${elapsed} outcome=${outcome}`);
+      if (pendingImages.get(key) === task) {
+        pendingImages.delete(key);
+        if (!imageCache.has(key)) requestsByKey.delete(key);
+      }
+      work.release();
+    }),
+  };
   pendingImages.set(key, task);
   return task;
 }
@@ -292,7 +301,9 @@ export function acquireSteamImage(request: SteamImageRequest, origin: ArtworkWor
     if (opening && !opening.checked.has(imageKey(request)) && !opening.work.signal?.aborted) {
       opening.checked.add(imageKey(request));
       queueMicrotask(() => {
-        void refreshRequest(request, "refresh_if_expired", opening.work).catch(() => undefined);
+        void refreshRequest(request, "refresh_if_expired", opening.work).catch((error: unknown) => {
+          if (!isArtworkCancelled(error)) logApplicationEvent("warn", "artwork", `Background artwork refresh failed; asset: ${request.asset}; ${toMessage(error)}`);
+        });
       });
     }
     return image;
@@ -387,7 +398,7 @@ async function refreshRequest(request: SteamImageRequest, policy: AssetPolicy, w
 // Adaptive artwork cached for another monitor width is left alone, so a refresh does not overwrite it with current-width bytes.
 function matchesDisplayWidth(request: SteamImageRequest): boolean {
   if (request.asset !== "hero" && request.asset !== "hero_blur") return true;
-  return request.displayWidth === undefined || request.displayWidth === get(artworkDisplayWidth);
+  return request.displayWidth === undefined || request.displayWidth === currentDisplayWidth;
 }
 
 function refreshImages(steamAppId: number, policy: AssetPolicy, work?: ArtworkWork): Promise<void> {

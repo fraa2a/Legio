@@ -194,7 +194,6 @@
   "Imposta la cartella iniziale del processo per questo gioco.": "Set the initial process folder for this game.",
   "Cartella dell'eseguibile": "Executable folder",
   "Le opzioni di compatibilità aggiuntive non sono disponibili per i runner nativi. Configura gli argomenti di avvio in Generali.": "Additional compatibility options are unavailable for native runners. Configure launch arguments in General.",
-  "Le impostazioni di avvio manuale non sono disponibili su questa piattaforma.": "Manual launch settings are unavailable on this platform.",
   "Seleziona la cartella del prefix": "Choose prefix folder",
   "Seleziona una cartella per il prefix personalizzato.": "Choose a folder for the custom prefix.",
   "Diagnostica Steam": "Steam diagnostics",

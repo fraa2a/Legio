@@ -1,8 +1,9 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager, ResourceId, Url, Webview};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::database::DatabaseState;
+use crate::{commands::run_blocking, database::DatabaseState};
 
 // Fixed release whose asset the pipeline refreshes on every release, stable ones included,
 // so a preview user is never offered less than the newest stable version.
@@ -63,9 +64,49 @@ pub(crate) async fn check(
     }
 }
 
+pub(crate) async fn notify_available(
+    app: &AppHandle,
+    version: &str,
+    aur: bool,
+) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    if version.is_empty() || version.len() > 64 || version.chars().any(char::is_control) {
+        return Err("Update version is invalid".to_owned());
+    }
+    let settings = {
+        let app = app.clone();
+        run_blocking("Settings load", move || {
+            app.state::<DatabaseState>().database()?.settings()
+        })
+        .await?
+    };
+    let body = if aur {
+        format!(
+            "Legio {version}. {}",
+            settings
+                .language
+                .text("Aggiorna tramite AUR.", "Update through AUR.")
+        )
+    } else {
+        format!("Legio {version}")
+    };
+    app.notification()
+        .builder()
+        .title(
+            settings
+                .language
+                .text("Aggiornamento disponibile", "Update available"),
+        )
+        .body(body)
+        .show()
+        .map_err(|error| format!("Could not show update notification: {error}"))
+}
+
 async fn preview_updates_enabled(app: &AppHandle) -> Result<bool, String> {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("Settings load", move || {
         Ok(app
             .state::<DatabaseState>()
             .database()?
@@ -73,5 +114,4 @@ async fn preview_updates_enabled(app: &AppHandle) -> Result<bool, String> {
             .preview_updates)
     })
     .await
-    .map_err(|error| format!("Settings load task failed: {error}"))?
 }

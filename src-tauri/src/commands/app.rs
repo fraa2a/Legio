@@ -1,9 +1,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_notification::NotificationExt;
 
 use super::run_blocking;
-use crate::database::DatabaseState;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,39 +61,7 @@ pub async fn check_app_update(
 
 #[tauri::command]
 pub async fn notify_update_available(app: AppHandle, version: String) -> Result<(), String> {
-    if !cfg!(target_os = "linux") {
-        return Ok(());
-    }
-    if version.is_empty() || version.len() > 64 || version.chars().any(char::is_control) {
-        return Err("Update version is invalid".to_owned());
-    }
-    let settings = {
-        let app = app.clone();
-        run_blocking("Settings load", move || {
-            app.state::<DatabaseState>().database()?.settings()
-        })
-        .await?
-    };
-    let body = if is_aur_package() {
-        format!(
-            "Legio {version}. {}",
-            settings
-                .language
-                .text("Aggiorna tramite AUR.", "Update through AUR.")
-        )
-    } else {
-        format!("Legio {version}")
-    };
-    app.notification()
-        .builder()
-        .title(
-            settings
-                .language
-                .text("Aggiornamento disponibile", "Update available"),
-        )
-        .body(body)
-        .show()
-        .map_err(|error| format!("Could not show update notification: {error}"))
+    crate::app_update::notify_available(&app, &version, is_aur_package()).await
 }
 
 pub(crate) fn desktop_environment() -> Option<String> {

@@ -16,8 +16,9 @@
   $effect(() => {
     if (!hasFolder || size !== undefined || $diskUsage.status !== "ready" || $diskUsage.data.computing || requestedFor === game.id) return;
     requestedFor = game.id;
-    // invoke() logs a failure; the line stays hidden.
-    void requestDiskUsage(game.id).catch(() => {});
+    void requestDiskUsage(game.id).catch((reason: unknown) => {
+      console.error("Could not request game disk usage", reason);
+    });
   });
 </script>
 

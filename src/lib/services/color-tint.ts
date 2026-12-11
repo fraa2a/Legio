@@ -41,7 +41,7 @@ export function oklchOf(hex: string): Oklch {
 }
 
 // Returns null when the color falls outside the sRGB gamut.
-export function oklchToHex(lightness: number, chroma: number, hue: number): string | null {
+function oklchToHex(lightness: number, chroma: number, hue: number): string | null {
   const a = chroma * Math.cos((hue * Math.PI) / 180);
   const b = chroma * Math.sin((hue * Math.PI) / 180);
   const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;

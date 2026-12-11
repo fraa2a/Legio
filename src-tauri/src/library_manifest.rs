@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -171,57 +171,5 @@ pub(crate) fn save(root: &Path, library: &Library) -> Result<(), String> {
     if content.len() as u64 > LIMIT {
         return Err("Library manifest exceeds 16 MiB".into());
     }
-    let temporary = root.join(format!(".library-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|e| e.to_string())?;
-        output
-            .write_all(&content)
-            .and_then(|()| output.sync_all())
-            .map_err(|e| e.to_string())?;
-        drop(output);
-        replace(&temporary, &root.join(FILE)).map_err(|e| e.to_string())?;
-        crate::finalize_install::sync_directory(root)
-    })();
-    if let Err(error) = result {
-        if let Err(cleanup) = fs::remove_file(&temporary)
-            && cleanup.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(format!(
-                "{error}; could not remove library temporary file: {cleanup}"
-            ));
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    fs::rename(source, target)
-}
-
-#[cfg(windows)]
-fn replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both buffers are terminated and live throughout the call.
-    if unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            target.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    crate::atomic_file::write_atomic(&root.join(FILE), &content).map_err(|e| e.to_string())
 }

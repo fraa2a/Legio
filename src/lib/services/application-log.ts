@@ -43,10 +43,6 @@ export function logApplicationEvent(level: ApplicationLogLevel, event: Applicati
   void reportApplicationEvent(level, event, message, stack);
 }
 
-export function logNavigationCheckpoint(message: string): Promise<void> | undefined {
-  return reportApplicationEvent("info", "navigation", message, null);
-}
-
 function reportApplicationEvent(level: ApplicationLogLevel, event: ApplicationLogEvent, message: string, stack: string | null): Promise<void> | undefined {
   if (enabled === false) return;
   const now = Date.now();

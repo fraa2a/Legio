@@ -29,6 +29,14 @@ pub async fn scan_launcher_games() -> Result<Vec<crate::launcher_import::Launche
     run_blocking("Launcher scan", || Ok(crate::launcher_import::scan_all())).await
 }
 
+fn application_menu_warning(app: &AppHandle, game: &Game) -> Option<String> {
+    crate::desktop_shortcuts::create_application_menu(app, game).unwrap_or_else(|error| {
+        Some(format!(
+            "Could not create application-menu shortcut: {error}"
+        ))
+    })
+}
+
 #[tauri::command]
 pub async fn import_launcher_games(
     app: AppHandle,
@@ -39,15 +47,7 @@ pub async fn import_launcher_games(
         let items = crate::launcher_import::import_selected(
             app.state::<DatabaseState>().database()?,
             selection,
-            |game| {
-                crate::desktop_shortcuts::create_application_menu(&app, game).unwrap_or_else(
-                    |error| {
-                        Some(format!(
-                            "Could not create application-menu shortcut: {error}"
-                        ))
-                    },
-                )
-            },
+            |game| application_menu_warning(&app, game),
         )?;
         crate::game_library::sync_default(&app)?;
         Ok(items)
@@ -76,12 +76,7 @@ pub async fn import_manual_game(
         let game = manual_import::import(&app.state::<DatabaseState>(), input)?;
         crate::game_library::sync_default(&app)?;
         Ok(GameActionResult {
-            shortcut_warning: crate::desktop_shortcuts::create_application_menu(&app, &game)
-                .unwrap_or_else(|error| {
-                    Some(format!(
-                        "Could not create application-menu shortcut: {error}"
-                    ))
-                }),
+            shortcut_warning: application_menu_warning(&app, &game),
             game,
         })
     })
@@ -112,12 +107,7 @@ pub async fn set_game_executable(
         )?;
         crate::game_library::sync_default(&app)?;
         Ok(GameActionResult {
-            shortcut_warning: crate::desktop_shortcuts::create_application_menu(&app, &game)
-                .unwrap_or_else(|error| {
-                    Some(format!(
-                        "Could not create application-menu shortcut: {error}"
-                    ))
-                }),
+            shortcut_warning: application_menu_warning(&app, &game),
             game,
         })
     })

@@ -1,6 +1,5 @@
-use crate::database::{Database, DatabaseState, database_error};
+use crate::database::{Database, DatabaseState};
 use crate::game_lifecycle::GameLaunchManager;
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::{
     fs,
@@ -67,12 +66,7 @@ fn checked_target(database: &Database, id: &str, protected: &[PathBuf]) -> Resul
     if overlaps_other_game(database, id, &root)? {
         return Err("Another library game shares this installation directory".into());
     }
-    let libraries = database.with_connection(|connection| {
-        let busy: bool = crate::download_queue::store::blocks_game_change(connection, id)? || connection.query_row("SELECT EXISTS(SELECT 1 FROM game_transfers WHERE game_id=?1) OR EXISTS(SELECT 1 FROM game_update_journals WHERE game_id=?1)", [id], |row| row.get(0)).map_err(database_error)?;
-        if busy { return Err("Finish or cancel this game's download, update or transfer before uninstalling".into()); }
-        let mut query = connection.prepare("SELECT root FROM game_libraries").map_err(database_error)?;
-        query.query_map([], |row| row.get::<_, String>(0)).map_err(database_error)?.collect::<Result<Vec<_>, _>>().map_err(database_error)
-    })?;
+    let libraries = database.uninstall_library_roots(id)?;
     let mut inside_library = false;
     for library in libraries {
         let library = match dunce::canonicalize(&library) {
@@ -222,10 +216,7 @@ fn remove_installation(
                 .into(),
         );
     }
-    database.with_connection(|connection| {
-        connection.execute("INSERT INTO game_uninstalls(game_id,installation_root) VALUES (?1,?2) ON CONFLICT(game_id) DO NOTHING", rusqlite::params![id,root.to_string_lossy()]).map_err(database_error)?;
-        Ok(())
-    })?;
+    database.record_pending_uninstall(id, &root)?;
     match fs::remove_dir_all(&root) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -239,17 +230,7 @@ fn remove_installation(
 }
 
 fn pending_root(database: &Database, id: &str) -> Result<Option<PathBuf>, String> {
-    database.with_connection(|connection| {
-        connection
-            .query_row(
-                "SELECT installation_root FROM game_uninstalls WHERE game_id=?1",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map(|value| value.map(PathBuf::from))
-            .map_err(database_error)
-    })
+    database.pending_uninstall_root(id)
 }
 
 pub(crate) fn ensure_launchable(database: &Database, id: &str) -> Result<(), String> {

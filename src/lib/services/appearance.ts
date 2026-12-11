@@ -68,14 +68,14 @@ export type Corners = "square" | "sharp" | "soft" | "round";
 export const appearanceLimits = contract.limits.appearance;
 
 // Multipliers on the control heights and on container padding and rhythm.
-export const densityScales: Record<Density, { control: number; space: number }> = {
+const densityScales: Record<Density, { control: number; space: number }> = {
   compact: { control: 0.875, space: 0.75 },
   normal: { control: 1, space: 1 },
   wide: { control: 1.125, space: 1.25 },
 };
 
 // Multiplier on the control, card and panel radii.
-export const cornerScales: Record<Corners, number> = { square: 0, sharp: 0.25, soft: 1, round: 1.75 };
+const cornerScales: Record<Corners, number> = { square: 0, sharp: 0.25, soft: 1, round: 1.75 };
 
 export const themePresets = presets as ThemePreset[];
 
@@ -123,7 +123,8 @@ export function resolvedAccent(preset: ThemePreset, appearance: Appearance): str
 export function paletteVariables(preset: ThemePreset, accent: string = preset.palette.accent): Record<string, string> {
   const p = preset.palette;
   const dark = preset.scheme === "dark";
-  const ramp = preset.tint === undefined ? zincRamp : zincRamp.map((color) => tintColor(color, preset.tint as Tint));
+  const { tint } = preset;
+  const ramp = tint === undefined ? zincRamp : zincRamp.map((color) => tintColor(color, tint));
   const variables: Record<string, string> = {
     "--legio-background": p.background, "--legio-surface": p.surface,
     "--legio-text": p.text, "--legio-muted": p.muted,

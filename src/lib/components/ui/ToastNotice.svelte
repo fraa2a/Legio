@@ -29,6 +29,21 @@
     }
   }
 
+  function hasDialogNode(nodes: NodeList): boolean {
+    for (const node of nodes) {
+      if (!(node instanceof Element)) continue;
+      if (node.tagName === "DIALOG" || node.querySelector("dialog") !== null) return true;
+    }
+    return false;
+  }
+
+  function affectsDialog(records: MutationRecord[]): boolean {
+    return records.some((record) => {
+      if (record.type === "attributes") return record.target instanceof HTMLDialogElement;
+      return hasDialogNode(record.addedNodes) || hasDialogNode(record.removedNodes);
+    });
+  }
+
   $effect(() => {
     if (!notice) return;
     if (hideTimer !== undefined) clearTimeout(hideTimer);
@@ -39,12 +54,13 @@
       if (notice.matches(":popover-open")) notice.hidePopover();
       notice.showPopover();
     } else if (notice.matches(":popover-open")) {
-      hideTimer = setTimeout(() => notice?.hidePopover(), 200);
+      hideTimer = setTimeout(() => notice?.hidePopover(), reducedMotion ? 0 : 200);
     }
   });
 
   onMount(() => {
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
+      if (!affectsDialog(records)) return;
       placeNotice();
       if (get(toast).length > 0 && notice && !notice.matches(":popover-open")) notice.showPopover();
     });

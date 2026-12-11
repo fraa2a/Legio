@@ -51,7 +51,7 @@ const hiddenForSession = new Set<string>();
 const restoreOnExit = new Set<string>();
 const reportedErrors = new Map<string, string>();
 const reportedLogErrors = new Map<string, string>();
-launchError.subscribe((message) => { if (message) showToast(t("Impossibile avviare il gioco.", undefined), "error", { detail: describeModdingError(message) }); });
+launchError.subscribe((message) => { if (message) showToast(t("Impossibile avviare il gioco."), "error", { detail: describeModdingError(message) }); });
 
 launchStates.subscribe((state) => {
   for (const launch of state.data) {
@@ -59,7 +59,7 @@ launchStates.subscribe((state) => {
       reportedErrors.set(launch.gameId, launch.error);
       const logPath = launch.compatibilityLogPath;
       const message = describeModdingError(launch.error);
-      showToast(t("Impossibile avviare il gioco.", undefined), "error", { detail: logPath ? `${message} ${t("Log degli avvii: {0}", undefined, [logPath])}` : message });
+      showToast(t("Impossibile avviare il gioco."), "error", { detail: logPath ? `${message} ${t("Log degli avvii: {0}", undefined, [logPath])}` : message });
     } else if (!launch.error) reportedErrors.delete(launch.gameId);
     if (launch.compatibilityLogError && reportedLogErrors.get(launch.gameId) !== launch.compatibilityLogError) {
       reportedLogErrors.set(launch.gameId, launch.compatibilityLogError);
@@ -119,7 +119,7 @@ export async function playGame(game: Game, profile: LaunchProfileChoice = { kind
   pendingGameId.set(game.id);
   try {
     if (game.steamInstallPath === null && game.executablePath === null) {
-      throw new Error(t("Seleziona un eseguibile nelle impostazioni del gioco.", undefined));
+      throw new Error(t("Seleziona un eseguibile nelle impostazioni del gioco."));
     }
     if (game.steamInstallPath !== null && (await inspectSteamGameLaunch(game.id)).requiresConfirmation) {
       accountSwitchProfile = profile;

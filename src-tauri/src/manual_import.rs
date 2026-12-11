@@ -263,39 +263,75 @@ pub fn set_executable(state: &DatabaseState, game_id: &str, value: &str) -> Resu
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ImportError {
+    AlreadyInLibrary,
+    Other(String),
+}
+
+impl ImportError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::AlreadyInLibrary => "executable is already in the library".to_owned(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
 pub(crate) fn import_into(database: &Database, input: ManualImportInput) -> Result<Game, String> {
-    let path = validate_executable(&input.executable_path)?;
-    let root = crate::game_library::game_root(&path)?;
+    import_into_typed(database, input).map_err(ImportError::into_message)
+}
+
+pub(crate) fn import_into_typed(
+    database: &Database,
+    input: ManualImportInput,
+) -> Result<Game, ImportError> {
+    let path = validate_executable(&input.executable_path).map_err(ImportError::Other)?;
+    let root = crate::game_library::game_root(&path).map_err(ImportError::Other)?;
     let stem = path
         .file_stem()
         .and_then(|name| name.to_str())
-        .ok_or("executable filename is invalid")?;
-    let automatic_name = required_name(stem.to_owned(), "automatic name")?;
+        .ok_or_else(|| ImportError::Other("executable filename is invalid".to_owned()))?;
+    let automatic_name =
+        required_name(stem.to_owned(), "automatic name").map_err(ImportError::Other)?;
     let name_override = input
         .name
         .map(|name| required_name(name, "name"))
-        .transpose()?;
+        .transpose()
+        .map_err(ImportError::Other)?;
     let executable_path = path
         .to_str()
-        .ok_or("executable path is not valid UTF-8")?
+        .ok_or_else(|| ImportError::Other("executable path is not valid UTF-8".to_owned()))?
         .to_owned();
     let id = Uuid::new_v4().to_string();
-    database.with_connection(|connection| {
-        let existing: Option<String> = connection.query_row(
-            "SELECT id FROM games WHERE executable_path = ?1", [&executable_path], |row| row.get(0),
-        ).optional().map_err(database_error)?;
-        if existing.is_some() {
-            return Err("executable is already in the library".to_owned());
-        }
-        connection.execute(
-            "INSERT INTO games (id, automatic_name, name_override, executable_path, installation_root) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, automatic_name, name_override, executable_path, root.to_string_lossy()],
-        ).map_err(database_error)?;
-        connection.query_row(
-            &format!("SELECT {GAME_COLUMNS} FROM games WHERE id = ?1"),
-            [&id], crate::database::game_from_row,
-        ).map_err(database_error)
-    })
+    let inserted = database
+        .with_connection(|connection| {
+            let existing: Option<String> = connection
+                .query_row(
+                    "SELECT id FROM games WHERE executable_path = ?1",
+                    [&executable_path],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(database_error)?;
+            if existing.is_some() {
+                return Ok(None);
+            }
+            connection.execute(
+                "INSERT INTO games (id, automatic_name, name_override, executable_path, installation_root) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, automatic_name, name_override, executable_path, root.to_string_lossy()],
+            ).map_err(database_error)?;
+            connection
+                .query_row(
+                    &format!("SELECT {GAME_COLUMNS} FROM games WHERE id = ?1"),
+                    [&id],
+                    crate::database::game_from_row,
+                )
+                .map(Some)
+                .map_err(database_error)
+        })
+        .map_err(ImportError::Other)?;
+    inserted.ok_or(ImportError::AlreadyInLibrary)
 }
 
 pub async fn preview_steam_app_id(

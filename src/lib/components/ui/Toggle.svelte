@@ -26,8 +26,13 @@
       {disabled}
       {checked}
       onchange={(event) => {
-        checked = event.currentTarget.checked;
-        onChange?.(checked);
+        const next = event.currentTarget.checked;
+        if (onChange) {
+          onChange(next);
+          event.currentTarget.checked = checked;
+        } else {
+          checked = next;
+        }
       }}
     />
     <span

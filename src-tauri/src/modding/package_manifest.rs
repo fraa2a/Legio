@@ -4,6 +4,8 @@ use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+use super::ecosystem::null_as_default;
+
 const MANIFEST_FILE: &str = "manifest.json";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
@@ -15,13 +17,6 @@ pub(crate) struct PackageManifest {
     pub(crate) version_number: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub(crate) dependencies: Vec<String>,
-}
-
-fn null_as_default<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Reads the manifest at the root of an extracted package. `Ok(None)` when

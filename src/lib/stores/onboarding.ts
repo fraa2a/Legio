@@ -59,14 +59,18 @@ export async function chooseOnboardingDirectory(prefix = false): Promise<void> {
   if (state.saving) return;
   const request = loadId;
   onboarding.update(state => ({ ...state, saving: true, error: null }));
+  let picked: string | null = null;
   try {
-    const path = await pickGameDirectory(prefix ? state.compatibility?.prefixRoot : state.draft?.downloadPath);
-    if (request !== loadId || path === null) return;
-    onboarding.update(state => ({ ...state, saving: false }));
-    if (prefix) changeCompatibility({ prefixRoot: path });
-    else changeOnboarding({ downloadPath: path });
-  } catch (error) { if (request === loadId) onboarding.update(state => ({ ...state, error: toMessage(error) })); }
-  finally { if (request === loadId) onboarding.update(state => ({ ...state, saving: false })); }
+    picked = await pickGameDirectory(prefix ? state.compatibility?.prefixRoot : state.draft?.downloadPath);
+  } catch (error) {
+    if (request === loadId) onboarding.update(state => ({ ...state, error: toMessage(error) }));
+    return;
+  } finally {
+    if (request === loadId) onboarding.update(state => ({ ...state, saving: false }));
+  }
+  if (request !== loadId || picked === null) return;
+  if (prefix) changeCompatibility({ prefixRoot: picked });
+  else changeOnboarding({ downloadPath: picked });
 }
 
 export async function completeOnboarding(useCurrent = false): Promise<void> {

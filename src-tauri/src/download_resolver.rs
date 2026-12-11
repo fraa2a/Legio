@@ -6,12 +6,18 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use std::{sync::LazyLock, time::Duration};
 
-static FUCKING_FAST_LINK: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"https://fuckingfast\.co/dl/[^\s"'<>\\]+"#).ok());
-static MEDIAFIRE_LINK: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"https?://download[0-9]+\.mediafire\.com/[^\s"'<>\\]+"#).ok());
-static ROOTZ_PAGE_TOKEN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"pageToken[\\]*"\s*:\s*[\\]*"([^"\\]+)"#).ok());
+static FUCKING_FAST_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"https://fuckingfast\.co/dl/[^\s"'<>\\]+"#)
+        .expect("constant fuckingfast link regex is valid")
+});
+static MEDIAFIRE_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"https?://download[0-9]+\.mediafire\.com/[^\s"'<>\\]+"#)
+        .expect("constant mediafire link regex is valid")
+});
+static ROOTZ_PAGE_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"pageToken[\\]*"\s*:\s*[\\]*"([^"\\]+)"#)
+        .expect("constant rootz page token regex is valid")
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,13 +288,11 @@ pub(crate) async fn body_text(mut response: Response) -> Result<String, ResolveE
 
 pub(crate) fn extract_link(provider: Provider, html: &str) -> Result<String, String> {
     let pattern = match provider {
-        Provider::FuckingFast => &FUCKING_FAST_LINK,
-        Provider::Mediafire => &MEDIAFIRE_LINK,
+        Provider::FuckingFast => &*FUCKING_FAST_LINK,
+        Provider::Mediafire => &*MEDIAFIRE_LINK,
         _ => return Err("Unsupported page resolver".into()),
     };
     let link = pattern
-        .as_ref()
-        .ok_or("Download link pattern is invalid")?
         .find(html)
         .ok_or("No supported download link found on the host page")?
         .as_str()
@@ -411,8 +415,6 @@ pub(crate) async fn resolve(
                 .ok_or("Invalid Rootz file ID")?;
             let html = text(client, uri, HeaderMap::new(), plain_http).await?;
             let token = ROOTZ_PAGE_TOKEN
-                .as_ref()
-                .ok_or("Rootz page token pattern is invalid")?
                 .captures(&html)
                 .and_then(|c| c.get(1))
                 .ok_or("Rootz page token is unavailable")?

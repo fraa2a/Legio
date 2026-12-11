@@ -1,14 +1,14 @@
 import { invoke } from "./invoke";
-import { writable } from "svelte/store";
 import { decodeImageResponse } from "./image-response";
+import { bumpGameArtworkRevision, gameArtworkRevision } from "../stores/game-artwork";
 
-export const gameArtworkRevision = writable<Record<string, number>>({});
+export { gameArtworkRevision };
 
 export type ArtworkKind = "icon" | "banner";
 
 export function notifyArtworkChanged(gameId: string, kind: ArtworkKind): void {
   const key = `${gameId}:${kind}`;
-  gameArtworkRevision.update((revisions) => ({ ...revisions, [key]: (revisions[key] ?? 0) + 1 }));
+  bumpGameArtworkRevision(key);
   const entry = cache.get(key);
   if (entry !== undefined) {
     cache.delete(key);
@@ -47,17 +47,22 @@ export function acquireGameArtwork(gameId: string, kind: ArtworkKind): { url: st
   const key = `${gameId}:${kind}`;
   let entry = cache.get(key);
   if (entry === undefined) {
-    const created: CachedArtwork = { promise: Promise.resolve(null), url: null, users: 0, obsolete: false, settled: false };
-    created.promise = (kind === "icon" ? getGameIcon(gameId) : getGameBanner(gameId)).then((artwork) => {
-      if (artwork !== null && !(created.obsolete && created.users === 0)) {
-        created.url = URL.createObjectURL(new Blob([artwork.bytes], { type: artwork.contentType }));
-      }
-      return created.url;
-    }).catch((error: unknown) => {
-      if (cache.get(key) === created) cache.delete(key);
-      created.obsolete = true;
-      throw error;
-    }).finally(() => { created.settled = true; dispose(created); prune(); });
+    const created: CachedArtwork = {
+      url: null,
+      users: 0,
+      obsolete: false,
+      settled: false,
+      promise: (kind === "icon" ? getGameIcon(gameId) : getGameBanner(gameId)).then((artwork) => {
+        if (artwork !== null && !(created.obsolete && created.users === 0)) {
+          created.url = URL.createObjectURL(new Blob([artwork.bytes], { type: artwork.contentType }));
+        }
+        return created.url;
+      }).catch((error: unknown) => {
+        if (cache.get(key) === created) cache.delete(key);
+        created.obsolete = true;
+        throw error;
+      }).finally(() => { created.settled = true; dispose(created); prune(); }),
+    };
     entry = created;
     cache.set(key, created);
   }
@@ -84,7 +89,7 @@ export interface GameArtwork {
   contentType: string;
 }
 
-export function getGameIcon(gameId: string): Promise<GameArtwork | null> {
+function getGameIcon(gameId: string): Promise<GameArtwork | null> {
   return invoke<ArrayBuffer>("get_game_icon", { gameId }).then((value) => value.byteLength === 0 ? null : decodeImageResponse<GameArtwork>(value));
 }
 
@@ -99,7 +104,7 @@ export function resetGameIcon(gameId: string): Promise<void> {
   return invoke<void>("reset_game_icon", { gameId }).then(() => notifyArtworkChanged(gameId, "icon"));
 }
 
-export function getGameBanner(gameId: string): Promise<GameArtwork | null> {
+function getGameBanner(gameId: string): Promise<GameArtwork | null> {
   return invoke<ArrayBuffer>("get_game_banner", { gameId }).then((value) => value.byteLength === 0 ? null : decodeImageResponse<GameArtwork>(value));
 }
 
