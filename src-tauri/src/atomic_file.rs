@@ -11,6 +11,17 @@ use uuid::Uuid;
 /// Writes `bytes` to `path` through a temporary file in the same folder. The
 /// permissions of an existing file are kept. The parent folder must exist.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with_mode(path, bytes, None)
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same folder.
+/// When `unix_mode` is `Some`, new temporary files use that mode on Unix;
+/// otherwise existing target permissions are preserved.
+pub(crate) fn write_atomic_with_mode(
+    path: &Path,
+    bytes: &[u8],
+    unix_mode: Option<u32>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no folder"))?;
@@ -19,7 +30,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?
         .to_string_lossy();
     let temporary = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
-    let result = write_temporary(path, &temporary, bytes);
+    let result = write_temporary(path, &temporary, bytes, unix_mode);
     if result.is_err()
         && let Err(error) = fs::remove_file(&temporary)
         && error.kind() != io::ErrorKind::NotFound
@@ -30,15 +41,26 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::finalize_install::sync_directory(parent).map_err(io::Error::other)
 }
 
-fn write_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temporary)?;
-    match fs::metadata(path) {
-        Ok(metadata) => file.set_permissions(metadata.permissions())?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+fn write_temporary(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] unix_mode: Option<u32>,
+) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(mode) = unix_mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    let mut file = options.open(temporary)?;
+    if unix_mode.is_none() {
+        match fs::metadata(path) {
+            Ok(metadata) => file.set_permissions(metadata.permissions())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     file.write_all(bytes)?;
     file.sync_all()?;

@@ -183,7 +183,7 @@ pub(super) fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             let game_id = finalize_install::automatic(database, &root, &job_id)?;
             crate::disk_usage::invalidate(&worker, &game_id);
             crate::game_library::sync_storage(database, &root)?;
-            finalize_install::create_install_shortcut(&worker, database, &game_id)?;
+            finalize_install::create_install_shortcut(&worker, database, &game_id, &job_id)?;
             match completion_notification(database, &job_id) {
                 Ok(Some((title, name))) => {
                     if let Err(error) = worker
@@ -233,18 +233,26 @@ pub(super) fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
 }
 
 pub(crate) fn schedule_installations<R: Runtime>(app: &AppHandle<R>) {
-    let ids = app
-        .state::<DatabaseState>()
-        .database()
-        .and_then(store::installable_ids);
-    match ids {
-        Ok(ids) => {
-            for id in ids {
-                spawn_staging(app, &id);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let ids = match app.state::<DatabaseState>().shared_database() {
+            Ok(database) => {
+                tauri::async_runtime::spawn_blocking(move || store::installable_ids(&database))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result)
             }
+            Err(error) => Err(error),
+        };
+        match ids {
+            Ok(ids) => {
+                for id in ids {
+                    spawn_staging(&app, &id);
+                }
+            }
+            Err(error) => crate::application_log::failure("schedule_installations", error),
         }
-        Err(error) => crate::application_log::failure("schedule_installations", error),
-    }
+    });
 }
 
 pub(super) fn recover_staging(

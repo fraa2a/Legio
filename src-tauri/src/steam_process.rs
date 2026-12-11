@@ -527,30 +527,57 @@ impl SteamProcesses {
 
 #[cfg(windows)]
 fn running_processes() -> Result<SteamProcesses, String> {
-    let output = command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output()
-        .map_err(|error| format!("Could not inspect running processes: {error}"))?;
-    if !output.status.success() {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    struct SnapshotHandle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for SnapshotHandle {
+        fn drop(&mut self) {
+            // SAFETY: this handle was opened successfully and is owned by this guard.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    // SAFETY: TH32CS_SNAPPROCESS takes no pointer arguments and returns a snapshot handle or INVALID_HANDLE_VALUE.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
         return Err(format!(
             "Could not inspect running processes: {}",
-            output.status
+            std::io::Error::last_os_error()
         ));
     }
-    let output = String::from_utf8_lossy(&output.stdout);
+    let snapshot = SnapshotHandle(raw);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
     let mut processes = SteamProcesses::default();
-    for line in output.lines() {
-        let name = line
-            .trim()
-            .trim_start_matches('"')
-            .split('"')
-            .next()
-            .unwrap_or("");
+    // SAFETY: snapshot is live and entry has the required size and writable storage.
+    let mut found = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while found != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
         if name.eq_ignore_ascii_case("steam.exe") {
             processes.client = true;
         } else if name.eq_ignore_ascii_case("steamwebhelper.exe") {
             processes.web_helper = true;
         }
+        if processes.is_ready() {
+            return Ok(processes);
+        }
+        // SAFETY: snapshot and entry remain valid across iteration.
+        found = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+        return Err(format!("Could not inspect running processes: {error}"));
     }
     Ok(processes)
 }

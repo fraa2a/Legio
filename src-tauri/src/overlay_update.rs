@@ -417,8 +417,7 @@ pub(crate) fn apply(
     }
     cleanup(database, &job, &backup)?;
     crate::game_library::flush_registered(database);
-    crate::finalize_install::remove_stage_directory(&archive_stage)?;
-    store::finish_stage_cleanup(database, &job)
+    crate::finalize_install::cleanup_stage(database, &job, &archive_stage)
 }
 
 pub(crate) fn recover(database: &Database) -> Result<(), String> {

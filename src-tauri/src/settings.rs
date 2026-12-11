@@ -48,6 +48,11 @@ pub(crate) fn save(app: &AppHandle, settings: Settings) -> Result<Settings, Stri
         crate::application_log::failure("release_mod_links", error);
     }
     queue.set_defer_extraction(saved.defer_extraction_while_playing);
+    if let Some(close_to_tray) = app.try_state::<crate::CloseToTray>() {
+        close_to_tray
+            .0
+            .store(saved.close_to_tray, std::sync::atomic::Ordering::Relaxed);
+    }
     app.state::<crate::diagnostics::Diagnostics>()
         .set_enabled(saved.diagnostics_enabled);
     app.state::<crate::application_log::ApplicationLog>()

@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -8,10 +7,16 @@ use std::{
 
 use serde::Serialize;
 
-use crate::network::NetworkError;
+use crate::{network::NetworkError, rotating_log::RotatingLog};
 
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 const QUEUE_CAPACITY: usize = 64;
+const NETWORK_LOG: RotatingLog = RotatingLog {
+    current: "network.jsonl",
+    previous: "network.previous.jsonl",
+    max_bytes: MAX_LOG_BYTES,
+    label: "Network diagnostic log",
+};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -236,59 +241,19 @@ impl Drop for RequestLog<'_> {
 }
 
 fn prepare(directory: &Path) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    for name in ["network.jsonl", "network.previous.jsonl"] {
-        let path = directory.join(name);
-        match fs::metadata(&path) {
-            Ok(metadata) if metadata.len() > MAX_LOG_BYTES => fs::remove_file(path)?,
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    open_log(&directory.join("network.jsonl"))?;
-    Ok(())
-}
-
-fn open_log(path: &Path) -> io::Result<fs::File> {
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    NETWORK_LOG.touch(directory)
 }
 
 fn append(directory: &Path, record: &Record) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let path = directory.join("network.jsonl");
     let mut line = serde_json::to_vec(record)?;
     line.push(b'\n');
-    let mut file = open_log(&path)?;
-    let length = file.metadata()?.len();
-    if length > MAX_LOG_BYTES {
-        drop(file);
-        fs::remove_file(&path)?;
-        file = open_log(&path)?;
-    } else if length.saturating_add(line.len() as u64) > MAX_LOG_BYTES {
-        drop(file);
-        let previous = directory.join("network.previous.jsonl");
-        match fs::remove_file(&previous) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        fs::rename(&path, previous)?;
-        file = open_log(&path)?;
-    }
-    file.write_all(&line)
+    NETWORK_LOG.append(directory, &line, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn disabled_network_logging_does_not_create_files_or_queue_records() {

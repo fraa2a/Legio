@@ -589,7 +589,7 @@ async fn details_with_fetch<F, Fetch, Clock>(
     clock: Clock,
 ) -> Result<DetailsResult, DetailsError>
 where
-    F: std::future::Future<Output = Result<Vec<u8>, String>>,
+    F: std::future::Future<Output = Result<Vec<u8>, DetailsError>>,
     Fetch: FnMut() -> F,
     Clock: Fn() -> Result<i64, DetailsError>,
 {
@@ -629,18 +629,18 @@ where
         work.mark_refresh();
     }
     let fetched = async {
-        let bytes =
-            scheduler
-                .run_metadata(work, &mut fetch)
-                .await
-                .map_err(|error| match error {
-                    crate::artwork_scheduler::WorkError::Cancelled => {
-                        DetailsError::new(DetailsErrorKind::Cancelled, "Artwork request cancelled")
-                    }
-                    crate::artwork_scheduler::WorkError::Failed(message) => {
-                        DetailsError::new(DetailsErrorKind::Network, message)
-                    }
-                })?;
+        let bytes = scheduler
+            .run_metadata_typed(work, &mut fetch)
+            .await
+            .map_err(|error| match error {
+                crate::artwork_scheduler::ScheduledError::Cancelled => {
+                    DetailsError::new(DetailsErrorKind::Cancelled, "Artwork request cancelled")
+                }
+                crate::artwork_scheduler::ScheduledError::Scheduler(message) => {
+                    DetailsError::new(DetailsErrorKind::Internal, message)
+                }
+                crate::artwork_scheduler::ScheduledError::Operation(error) => error,
+            })?;
         let fetched_at = clock()?;
         blocking(move || {
             let details = decode(&bytes, app_id)?;
@@ -716,10 +716,7 @@ pub async fn get_details_localized_with_policy<R: Runtime>(
             network
                 .steam_details(app_id, language)
                 .await
-                .map_err(|error| {
-                    let error = DetailsError::from(error);
-                    error.message
-                })
+                .map_err(DetailsError::from)
         },
         now,
     )
@@ -770,7 +767,7 @@ mod tests {
             || async {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if fail {
-                    Err("offline".to_owned())
+                    Err(DetailsError::new(DetailsErrorKind::Network, "offline"))
                 } else {
                     Ok(fixture(400))
                 }

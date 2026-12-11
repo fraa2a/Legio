@@ -12,13 +12,12 @@ use std::{
 };
 use tauri::{AppHandle, Manager, Runtime};
 
-pub(crate) fn busy(
+fn managed_busy(
     database: &Database,
     manager: &GameLaunchManager,
     game_id: &str,
+    root: Option<&std::path::Path>,
 ) -> Result<bool, String> {
-    let game = database.game(game_id)?;
-    let root = game.installation_root.as_deref().map(std::path::Path::new);
     for state in manager.list()? {
         if state.status == GameStatus::Idle {
             continue;
@@ -40,6 +39,19 @@ pub(crate) fn busy(
             return Ok(true);
         }
     }
+    Ok(false)
+}
+
+pub(crate) fn busy(
+    database: &Database,
+    manager: &GameLaunchManager,
+    game_id: &str,
+) -> Result<bool, String> {
+    let game = database.game(game_id)?;
+    let root = game.installation_root.as_deref().map(std::path::Path::new);
+    if managed_busy(database, manager, game_id, root)? {
+        return Ok(true);
+    }
     if let Some(root) = root {
         return external_busy(root);
     }
@@ -47,42 +59,7 @@ pub(crate) fn busy(
 }
 
 pub(crate) fn external_busy(root: &std::path::Path) -> Result<bool, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-        for entry in std::fs::read_dir("/proc").map_err(|error| error.to_string())? {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            if pid == std::process::id() {
-                continue;
-            }
-            if ["exe", "cwd"].iter().any(|name| {
-                std::fs::read_link(entry.path().join(name))
-                    .is_ok_and(|path| path.starts_with(&root))
-            }) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    #[cfg(windows)]
-    {
-        let target = crate::game_process::ProcessTarget::Native {
-            game_directory: root.to_path_buf(),
-            started_after_ms: 0,
-            launcher_pid: None,
-            known_pids: std::sync::Arc::default(),
-        };
-        Ok(!crate::game_process::matching_pids(&target)?.is_empty())
-    }
+    Ok(!crate::game_process::pids_in_directory(root)?.is_empty())
 }
 
 /// What the policy knows besides the jobs themselves.
@@ -197,6 +174,28 @@ pub(crate) fn sync(
     manager: &GameLaunchManager,
     queue: &DownloadQueueState,
 ) -> Result<bool, String> {
+    let jobs = store::policy_jobs(database)?;
+    if jobs.is_empty() {
+        return Ok(false);
+    }
+    let targets: HashSet<_> = jobs
+        .iter()
+        .filter_map(|job| job.target.as_deref())
+        .collect();
+    // Run OS process enumeration before acquiring the global launch operations mutex.
+    let mut external_checks: HashMap<String, Result<(Option<std::path::PathBuf>, bool), String>> =
+        HashMap::with_capacity(targets.len());
+    for game_id in &targets {
+        let checked = database.game(game_id).and_then(|game| {
+            let root = game.installation_root.map(std::path::PathBuf::from);
+            let is_external_busy = match root.as_deref() {
+                Some(root) => external_busy(root)?,
+                None => false,
+            };
+            Ok((root, is_external_busy))
+        });
+        external_checks.insert((*game_id).to_owned(), checked);
+    }
     let _operation = manager.operation()?;
     let playing = manager.any_active()?;
     let jobs = store::policy_jobs(database)?;
@@ -213,7 +212,18 @@ pub(crate) fn sync(
         .filter_map(|job| job.target.as_deref())
         .collect();
     for game in targets {
-        match busy(database, manager, game) {
+        let check = match external_checks.get(game) {
+            Some(Ok((root, is_external_busy))) => {
+                if *is_external_busy {
+                    Ok(true)
+                } else {
+                    managed_busy(database, manager, game, root.as_deref())
+                }
+            }
+            Some(Err(error)) => Err(error.clone()),
+            None => busy(database, manager, game),
+        };
+        match check {
             Ok(true) => {
                 blocked.insert(game.to_owned());
             }

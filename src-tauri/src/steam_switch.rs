@@ -394,42 +394,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if !metadata.is_file() {
         return Err("Steam configuration is not a regular file".to_owned());
     }
-    #[cfg_attr(not(unix), allow(unused_variables))]
-    let parent = path
-        .parent()
-        .ok_or_else(|| "Steam configuration path has no parent".to_owned())?;
-    let temporary = backup_path(path).with_extension("tmp");
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| format!("Could not create temporary Steam configuration: {error}"))?;
-        file.set_permissions(metadata.permissions())
-            .map_err(|error| {
-                format!("Could not preserve Steam configuration permissions: {error}")
-            })?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| format!("Could not write temporary Steam configuration: {error}"))?;
-        fs::rename(&temporary, path)
-            .map_err(|error| format!("Could not replace Steam configuration: {error}"))?;
-        #[cfg(unix)]
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("Could not sync Steam configuration directory: {error}"))?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        return Err(match fs::remove_file(&temporary) {
-            Ok(()) => error,
-            Err(cleanup_error) if cleanup_error.kind() == std::io::ErrorKind::NotFound => error,
-            Err(cleanup_error) => {
-                format!("{error}; temporary file cleanup failed: {cleanup_error}")
-            }
-        });
-    }
-    Ok(())
+    crate::atomic_file::write_atomic(path, bytes)
+        .map_err(|error| format!("Could not replace Steam configuration: {error}"))
 }
 
 fn launch_app_id(game: &Game) -> Result<u32, String> {

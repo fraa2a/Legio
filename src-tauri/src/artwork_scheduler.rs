@@ -420,6 +420,15 @@ impl ArtworkScheduler {
             .await
             .map(|(result, _)| result)
     }
+}
+
+pub enum ScheduledError<E> {
+    Cancelled,
+    Scheduler(String),
+    Operation(E),
+}
+
+impl ArtworkScheduler {
     pub async fn run_image<T, F: Future<Output = Result<T, String>>>(
         &self,
         work: &WorkHandle,
@@ -436,14 +445,44 @@ impl ArtworkScheduler {
             .await
             .map(|(result, _)| result)
     }
+    pub async fn run_metadata_typed<T, E, F: Future<Output = Result<T, E>>>(
+        &self,
+        work: &WorkHandle,
+        operation: impl FnMut() -> F,
+    ) -> Result<T, ScheduledError<E>> {
+        self.run_network_phase_typed(work, operation, true)
+            .await
+            .map(|(result, _)| result)
+    }
     async fn run_network_phase<T, F: Future<Output = Result<T, String>>>(
+        &self,
+        work: &WorkHandle,
+        operation: impl FnMut() -> F,
+        metadata: bool,
+    ) -> Result<(T, ConversionPermit), WorkError> {
+        self.run_network_phase_typed(work, operation, metadata)
+            .await
+            .map_err(|error| match error {
+                ScheduledError::Cancelled => WorkError::Cancelled,
+                ScheduledError::Scheduler(message) | ScheduledError::Operation(message) => {
+                    WorkError::Failed(message)
+                }
+            })
+    }
+    async fn run_network_phase_typed<T, E, F: Future<Output = Result<T, E>>>(
         &self,
         work: &WorkHandle,
         mut operation: impl FnMut() -> F,
         metadata: bool,
-    ) -> Result<(T, ConversionPermit), WorkError> {
+    ) -> Result<(T, ConversionPermit), ScheduledError<E>> {
         loop {
-            let mut permit = self.acquire(work, WorkStage::Network).await?;
+            let mut permit = self
+                .acquire(work, WorkStage::Network)
+                .await
+                .map_err(|error| match error {
+                    WorkError::Cancelled => ScheduledError::Cancelled,
+                    WorkError::Failed(message) => ScheduledError::Scheduler(message),
+                })?;
             permit.metadata = metadata;
             let future = operation();
             tokio::pin!(future);
@@ -452,13 +491,13 @@ impl ArtworkScheduler {
                 tokio::pin!(notified);
                 notified.as_mut().enable();
                 if work.lease.cancelled.load(Ordering::Acquire) {
-                    return Err(WorkError::Cancelled);
+                    return Err(ScheduledError::Cancelled);
                 }
                 let preempted = self
                     .inner
                     .state
                     .lock()
-                    .map_err(|_| WorkError::Failed("Artwork scheduler unavailable".into()))?
+                    .map_err(|_| ScheduledError::Scheduler("Artwork scheduler unavailable".into()))?
                     .network
                     .active
                     .get(&permit.id)
@@ -466,7 +505,17 @@ impl ArtworkScheduler {
                 if preempted {
                     break;
                 }
-                tokio::select! { result = &mut future => { if result.is_err() { work.mark_failed(); } return result.map(|result| (result, permit)).map_err(WorkError::Failed); }, _ = &mut notified => {} }
+                tokio::select! {
+                    result = &mut future => {
+                        if result.is_err() {
+                            work.mark_failed();
+                        }
+                        return result
+                            .map(|result| (result, permit))
+                            .map_err(ScheduledError::Operation);
+                    }
+                    _ = &mut notified => {}
+                }
             }
             drop(permit);
         }
