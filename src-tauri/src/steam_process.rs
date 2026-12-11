@@ -501,6 +501,7 @@ pub(crate) fn request_shutdown_and_wait(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AccountSessionState {
     /// Authenticated running session account is positively observed.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Confirmed(String),
     /// Steam has a launch preference, but the authenticated session account is not
     /// positively observable (e.g. Linux `loginusers.vdf` only).
@@ -858,11 +859,11 @@ mod tests {
         }
         let path = std::env::join_paths([&ignored, &packaged]).unwrap();
         assert_eq!(
-            linux_steam_launcher(Some(&path)),
+            find_executable_in_path(Some(&path), "steam", false),
             Some(packaged.join("steam"))
         );
-        assert!(linux_steam_launcher(None).is_none());
-        assert!(linux_steam_launcher(Some(std::ffi::OsStr::new("."))).is_none());
+        assert!(find_executable_in_path(None, "steam", false).is_none());
+        assert!(find_executable_in_path(Some(std::ffi::OsStr::new(".")), "steam", false).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 

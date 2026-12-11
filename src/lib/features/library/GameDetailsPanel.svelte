@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import { onDestroy } from "svelte";
+  import { createAutosave } from "../../services/autosave.svelte.js";
   import type { Game } from "../../services/local-state";
   import { toMessage } from "../../utils/errors";
   import { deleteGame, hideSteamGame, saveGame } from "../../stores/games";
@@ -37,19 +37,25 @@
   const canResetName = $derived(game.automaticName !== null && (game.nameOverride !== null || nameChanged));
   const removeBlocked = $derived(game.steamInstallPath !== null && $settings.data.syncSteamGames);
 
-  $effect(() => {
-    if (!nameChanged || trimmedName.length === 0 || pending || identityPending || trimmedName === failedName) return;
-    const timer = setTimeout(() => void saveName(trimmedName), 550);
-    return () => clearTimeout(timer);
+  const autosave = createAutosave({
+    due: () => nameChanged && trimmedName.length > 0 && !pending && !identityPending && trimmedName !== failedName,
+    save: () => saveName(trimmedName),
+    finalSave: () => {
+      if (!nameChanged || trimmedName.length === 0 || pending || identityPending || trimmedName === failedName) return null;
+      const finalName = trimmedName;
+      return () => persistName(finalName);
+    },
   });
-
-  onDestroy(() => { if (nameChanged && trimmedName.length > 0 && !pending && !identityPending && trimmedName !== failedName) void saveName(trimmedName); });
 
   function handleNameInput(value: string): void {
     nameDraft = value;
   }
 
-  async function saveName(override: string | null): Promise<void> {
+  function saveName(override: string | null): Promise<void> {
+    return autosave.run(() => persistName(override));
+  }
+
+  async function persistName(override: string | null): Promise<void> {
     actionError = null;
     pending = true;
     try {

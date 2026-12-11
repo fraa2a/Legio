@@ -7,34 +7,29 @@ use crate::game_artwork::{ArtworkKind, GameArtworkStore};
 use crate::network::NetworkState;
 use crate::steamgriddb::SteamGridDb;
 
-#[tauri::command]
-pub async fn set_game_icon(
+async fn set_game_artwork(
     app: AppHandle,
     game_id: String,
+    kind: ArtworkKind,
     file_path: String,
 ) -> Result<tauri::ipc::Response, String> {
     run_blocking("Game artwork", move || {
         app.state::<DatabaseState>().database()?.game(&game_id)?;
         app.state::<GameArtworkStore>()
-            .set(
-                &game_id,
-                ArtworkKind::Icon,
-                std::path::Path::new(&file_path),
-            )?
+            .set(&game_id, kind, std::path::Path::new(&file_path))?
             .into_response()
     })
     .await
 }
 
-#[tauri::command]
-pub async fn get_game_icon(
+async fn get_game_artwork(
     app: AppHandle,
     game_id: String,
+    kind: ArtworkKind,
 ) -> Result<tauri::ipc::Response, String> {
     run_blocking("Game artwork", move || {
         app.state::<DatabaseState>().database()?.game(&game_id)?;
-        let store = app.state::<GameArtworkStore>();
-        let artwork = store.get(&game_id, ArtworkKind::Icon)?;
+        let artwork = app.state::<GameArtworkStore>().get(&game_id, kind)?;
         match artwork {
             Some(value) => value.into_response(),
             None => Ok(tauri::ipc::Response::new(Vec::new())),
@@ -43,14 +38,38 @@ pub async fn get_game_icon(
     .await
 }
 
-#[tauri::command]
-pub async fn reset_game_icon(app: AppHandle, game_id: String) -> Result<(), String> {
+async fn reset_game_artwork(
+    app: AppHandle,
+    game_id: String,
+    kind: ArtworkKind,
+) -> Result<(), String> {
     run_blocking("Game artwork", move || {
         app.state::<DatabaseState>().database()?.game(&game_id)?;
-        app.state::<GameArtworkStore>()
-            .remove(&game_id, ArtworkKind::Icon)
+        app.state::<GameArtworkStore>().remove(&game_id, kind)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn set_game_icon(
+    app: AppHandle,
+    game_id: String,
+    file_path: String,
+) -> Result<tauri::ipc::Response, String> {
+    set_game_artwork(app, game_id, ArtworkKind::Icon, file_path).await
+}
+
+#[tauri::command]
+pub async fn get_game_icon(
+    app: AppHandle,
+    game_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    get_game_artwork(app, game_id, ArtworkKind::Icon).await
+}
+
+#[tauri::command]
+pub async fn reset_game_icon(app: AppHandle, game_id: String) -> Result<(), String> {
+    reset_game_artwork(app, game_id, ArtworkKind::Icon).await
 }
 
 #[tauri::command]
@@ -59,17 +78,7 @@ pub async fn set_game_banner(
     game_id: String,
     file_path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    run_blocking("Game artwork", move || {
-        app.state::<DatabaseState>().database()?.game(&game_id)?;
-        app.state::<GameArtworkStore>()
-            .set(
-                &game_id,
-                ArtworkKind::Banner,
-                std::path::Path::new(&file_path),
-            )?
-            .into_response()
-    })
-    .await
+    set_game_artwork(app, game_id, ArtworkKind::Banner, file_path).await
 }
 
 #[tauri::command]
@@ -77,27 +86,12 @@ pub async fn get_game_banner(
     app: AppHandle,
     game_id: String,
 ) -> Result<tauri::ipc::Response, String> {
-    run_blocking("Game artwork", move || {
-        app.state::<DatabaseState>().database()?.game(&game_id)?;
-        let artwork = app
-            .state::<GameArtworkStore>()
-            .get(&game_id, ArtworkKind::Banner)?;
-        match artwork {
-            Some(value) => value.into_response(),
-            None => Ok(tauri::ipc::Response::new(Vec::new())),
-        }
-    })
-    .await
+    get_game_artwork(app, game_id, ArtworkKind::Banner).await
 }
 
 #[tauri::command]
 pub async fn reset_game_banner(app: AppHandle, game_id: String) -> Result<(), String> {
-    run_blocking("Game artwork", move || {
-        app.state::<DatabaseState>().database()?.game(&game_id)?;
-        app.state::<GameArtworkStore>()
-            .remove(&game_id, ArtworkKind::Banner)
-    })
-    .await
+    reset_game_artwork(app, game_id, ArtworkKind::Banner).await
 }
 
 #[tauri::command]

@@ -72,7 +72,7 @@
     file === null ? false : effectiveMode === "raw" ? rawText !== file.text : Object.keys(changes).length > 0,
   );
   const invalid = $derived(effectiveMode === "form" && config !== null && findInvalidEntries(config, changes) > 0);
-  const modeOptions = $derived([
+  const modeOptions: { value: Mode; label: string }[] = $derived([
     { value: "form", label: t("Modulo", $language) },
     { value: "raw", label: t("Testo", $language) },
   ]);
@@ -162,10 +162,10 @@
     guard(() => void openFile(path));
   }
 
-  function selectMode(next: string): void {
+  function selectMode(next: Mode): void {
     if (next === mode) return;
     guard(() => {
-      mode = next as Mode;
+      mode = next;
       discard();
     });
   }
@@ -233,8 +233,8 @@
     try {
       const result = await listModConfigFiles(gameId, profileId);
       if (!disposed) files = result;
-    } catch {
-      // The list only feeds size and date labels, the saved file is already re-read.
+    } catch (reason) {
+      console.warn("Could not refresh mod config file list", reason);
     }
   }
 </script>

@@ -2,7 +2,7 @@
   import { mapToText, parseMap } from "../../services/launch-fields";
   import { compatibilityRunnerLabel, isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
   import { t, language } from "../../i18n";
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
@@ -20,7 +20,7 @@
     type CompatibilityRunner,
   } from "../../services/game-settings";
   import { appInfo } from "../../stores/app-info";
-  import { createSaveQueue } from "../../services/save-queue";
+  import { createAutosave } from "../../services/autosave.svelte.js";
   import { toMessage } from "../../utils/errors";
 
   let defaults = $state<CompatibilityDefaults>({ ...emptyCompatibilityDefaults });
@@ -38,23 +38,29 @@
   let saveError = $state<string | null>(null);
   let baseline = $state<string | null>(null);
   let failedSnapshot: string | null = null;
-  const saveQueue = createSaveQueue();
   const serialized = $derived(JSON.stringify({ defaults, argumentsBefore, argumentsAfter, environmentText, dllOverridesText }));
 
   onMount(() => {
     void load();
   });
 
-  $effect(() => {
-    if (baseline === null || serialized === baseline || serialized === failedSnapshot || saving) return;
-    const timer = setTimeout(() => void save(), 550);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => {
-    void saveQueue.flush(async () => {
-      if (baseline !== null && serialized !== baseline && serialized !== failedSnapshot) await save();
-    });
+  const autosave = createAutosave({
+    due: () => baseline !== null && serialized !== baseline && serialized !== failedSnapshot && !saving,
+    save,
+    finalSave: () => {
+      if (baseline === null || serialized === baseline || serialized === failedSnapshot) return null;
+      const snapshot = serialized;
+      const draft = structuredClone($state.snapshot(defaults));
+      const before = argumentsBefore;
+      const after = argumentsAfter;
+      const environment = environmentText;
+      const dll = dllOverridesText;
+      return async () => {
+        if (baseline !== null && snapshot !== baseline && snapshot !== failedSnapshot) {
+          await persist(snapshot, draft, before, after, environment, dll);
+        }
+      };
+    },
   });
 
   async function load(): Promise<void> {
@@ -93,6 +99,7 @@
       loadError = toMessage(runnersResult.reason);
     }
     if (logsResult.status === "fulfilled") logsDirectory = logsResult.value;
+    else console.warn("Could not read compatibility logs directory", logsResult.reason);
     loading = false;
   }
 
@@ -101,40 +108,49 @@
   }
 
   function save(): Promise<void> {
-    return saveQueue.run(async () => {
-      const snapshot = serialized;
-      const draft = structuredClone($state.snapshot(defaults));
-      const before = argumentsBefore;
-      const after = argumentsAfter;
-      const environment = environmentText;
-      const dll = dllOverridesText;
-      saving = true;
-      saveError = null;
-      try {
-        const updated = await saveCompatibilityDefaults({
-          ...draft,
-          workingDirectory: null,
-          argumentsBefore: parseArguments(before),
-          argumentsAfter: parseArguments(after),
-          environment: parseMap(environment, t("Variabili ambiente", $language)),
-          dllOverrides: parseMap(dll, t("Override DLL", $language)),
-        });
-        if (serialized === snapshot) {
-          defaults = updated;
-          argumentsBefore = updated.argumentsBefore.join("\n");
-          argumentsAfter = updated.argumentsAfter.join("\n");
-          environmentText = mapToText(updated.environment);
-          dllOverridesText = mapToText(updated.dllOverrides);
-        }
-        baseline = JSON.stringify({ defaults: updated, argumentsBefore: updated.argumentsBefore.join("\n"), argumentsAfter: updated.argumentsAfter.join("\n"), environmentText: mapToText(updated.environment), dllOverridesText: mapToText(updated.dllOverrides) });
-        failedSnapshot = null;
-      } catch (error) {
-        failedSnapshot = snapshot;
-        saveError = toMessage(error);
-      } finally {
-        saving = false;
+    const snapshot = serialized;
+    const draft = structuredClone($state.snapshot(defaults));
+    const before = argumentsBefore;
+    const after = argumentsAfter;
+    const environment = environmentText;
+    const dll = dllOverridesText;
+    return autosave.run(() => persist(snapshot, draft, before, after, environment, dll));
+  }
+
+  async function persist(
+    snapshot: string,
+    draft: CompatibilityDefaults,
+    before: string,
+    after: string,
+    environment: string,
+    dll: string,
+  ): Promise<void> {
+    saving = true;
+    saveError = null;
+    try {
+      const updated = await saveCompatibilityDefaults({
+        ...draft,
+        workingDirectory: null,
+        argumentsBefore: parseArguments(before),
+        argumentsAfter: parseArguments(after),
+        environment: parseMap(environment, t("Variabili ambiente", $language)),
+        dllOverrides: parseMap(dll, t("Override DLL", $language)),
+      });
+      if (serialized === snapshot) {
+        defaults = updated;
+        argumentsBefore = updated.argumentsBefore.join("\n");
+        argumentsAfter = updated.argumentsAfter.join("\n");
+        environmentText = mapToText(updated.environment);
+        dllOverridesText = mapToText(updated.dllOverrides);
       }
-    });
+      baseline = JSON.stringify({ defaults: updated, argumentsBefore: updated.argumentsBefore.join("\n"), argumentsAfter: updated.argumentsAfter.join("\n"), environmentText: mapToText(updated.environment), dllOverridesText: mapToText(updated.dllOverrides) });
+      failedSnapshot = null;
+    } catch (error) {
+      failedSnapshot = snapshot;
+      saveError = toMessage(error);
+    } finally {
+      saving = false;
+    }
   }
 
   const runnerOptions = $derived([

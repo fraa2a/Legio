@@ -70,7 +70,13 @@ pub(crate) async fn create_profile_code(
     base_url: &str,
     r2z: &[u8],
 ) -> Result<String, String> {
-    let payload = encode_profile_payload(r2z)?;
+    if r2z.len() > MAX_CODE_ARCHIVE_BYTES {
+        return Err("The profile is too large to be shared as a code".to_owned());
+    }
+    let r2z = r2z.to_vec();
+    let payload = tokio::task::spawn_blocking(move || encode_profile_payload(&r2z))
+        .await
+        .map_err(|error| format!("Profile encoding task failed: {error}"))??;
     let body = http
         .try_post_bytes(
             &endpoint(base_url, "create/"),
@@ -114,9 +120,13 @@ async fn fetch_with_retry(
     loop {
         match http.try_get_bytes(&url, MAX_RESPONSE_BYTES).await {
             Ok(body) => {
-                let payload = String::from_utf8(body)
-                    .map_err(|_| "The profile data is not in the r2modman format".to_owned())?;
-                return decode_profile_payload(&payload);
+                return tokio::task::spawn_blocking(move || {
+                    let payload = String::from_utf8(body)
+                        .map_err(|_| "The profile data is not in the r2modman format".to_owned())?;
+                    decode_profile_payload(&payload)
+                })
+                .await
+                .map_err(|error| format!("Profile decoding task failed: {error}"))?;
             }
             Err(error) => {
                 let permanent = matches!(error, NetworkError::Http { status: 404 | 429 });

@@ -1,4 +1,28 @@
-use crate::database::Database;
+use crate::database::{self, Database};
+use crate::game_lifecycle::GameLaunchManager;
+
+/// Updates a game's recorded playtime once it is idle and not running externally.
+pub(crate) fn set_game_playtime(
+    database: &Database,
+    manager: &GameLaunchManager,
+    game_id: &str,
+    total_milliseconds: i64,
+) -> Result<(), String> {
+    let _operation = manager.operation()?;
+    manager.require_idle(game_id)?;
+    let game = database.game(game_id)?;
+    if let Some(root) = game
+        .installation_root
+        .as_deref()
+        .or(game.steam_install_path.as_deref())
+        .map(std::path::Path::new)
+        && root.is_dir()
+        && crate::download_policy::external_busy(root)?
+    {
+        return Err("Close the game before changing its playtime".into());
+    }
+    database.set_playtime(game_id, total_milliseconds, database::now_milliseconds()?)
+}
 
 /// Checks that `day_boundaries` are ordered local midnights of at most `max_days` days.
 pub(crate) fn validate_day_boundaries(

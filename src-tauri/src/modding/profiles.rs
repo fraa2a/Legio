@@ -10,7 +10,7 @@ use std::{
 use serde::Serialize;
 
 use super::paths::ModdingPaths;
-use crate::database::{Database, GameModding, ModProfile, now_milliseconds};
+use crate::database::{Database, ModProfile, now_milliseconds};
 
 /// Serializes operations on one profile. Install, uninstall, enable, disable,
 /// duplicate and delete all hold the lock of the profile they change, and a
@@ -264,15 +264,6 @@ pub(crate) fn delete_profile(
         }
     };
     Ok(DeleteProfileOutcome { directory_error })
-}
-
-/// Selects the profile launched with the game; `None` selects vanilla.
-pub(crate) fn set_active_profile(
-    database: &Database,
-    game_id: &str,
-    profile_id: Option<&str>,
-) -> Result<GameModding, String> {
-    database.set_active_mod_profile(game_id, profile_id)
 }
 
 /// Copies a file, replacing the target if it exists.

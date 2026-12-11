@@ -31,7 +31,14 @@
           {name}
           value={option.value}
           checked={value === option.value}
-          onchange={() => onChange(option.value)}
+          onchange={(event) => {
+            onChange(option.value);
+            const group = event.currentTarget.closest("fieldset");
+            if (group === null) return;
+            for (const input of group.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+              input.checked = input.value === value;
+            }
+          }}
         />
         <span class="block truncate rounded-control px-3 py-1.5 text-center text-sm text-legio-fg-muted transition-colors hover:text-legio-fg peer-checked:bg-legio-fill-active peer-checked:text-legio-fg peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-(--legio-focus)">{option.label}</span>
       </label>

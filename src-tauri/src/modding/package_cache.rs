@@ -1133,25 +1133,21 @@ fn package_details(
     name: &PackageName,
 ) -> Result<Option<PackageDetails>, String> {
     let full_name = name.to_string();
-    let summary = connection
+    let row = connection
         .query_row(
-            &format!("SELECT {SUMMARY_COLUMNS} FROM packages p WHERE p.community = ?1 AND p.full_name = ?2"),
+            &format!(
+                "SELECT {SUMMARY_COLUMNS}, p.donation_link
+                 FROM packages p WHERE p.community = ?1 AND p.full_name = ?2"
+            ),
             params![community, full_name],
-            summary_from_row,
+            |row| Ok((summary_from_row(row)?, row.get::<_, String>(14)?)),
         )
         .optional()
         .map_err(database_error)?;
-    let Some(mut summary) = summary else {
+    let Some((mut summary, donation_link)) = row else {
         return Ok(None);
     };
     summary.categories = package_categories(connection, community, &full_name)?;
-    let donation_link: String = connection
-        .query_row(
-            "SELECT donation_link FROM packages WHERE community = ?1 AND full_name = ?2",
-            params![community, full_name],
-            |row| row.get(0),
-        )
-        .map_err(database_error)?;
     let mut statement = connection
         .prepare(
             "SELECT version_number, description, icon, download_url, file_size, dependencies,
@@ -1160,26 +1156,34 @@ fn package_details(
              ORDER BY major DESC, minor DESC, patch DESC",
         )
         .map_err(database_error)?;
-    let versions = statement
+    let rows = statement
         .query_map(params![community, full_name], |row| {
             let version_number: String = row.get(0)?;
             let dependencies: String = row.get(5)?;
-            Ok(PackageVersionDetails {
-                full_name: format!("{full_name}-{version_number}"),
-                version_number,
-                description: row.get(1)?,
-                icon: row.get(2)?,
-                download_url: row.get(3)?,
-                file_size: to_unsigned(row.get(4)?),
-                dependencies: serde_json::from_str(&dependencies).unwrap_or_default(),
-                downloads: to_unsigned(row.get(6)?),
-                date_created: row.get(7)?,
-                website_url: non_empty(row.get(8)?),
-            })
+            Ok((
+                PackageVersionDetails {
+                    full_name: format!("{full_name}-{version_number}"),
+                    version_number,
+                    description: row.get(1)?,
+                    icon: row.get(2)?,
+                    download_url: row.get(3)?,
+                    file_size: to_unsigned(row.get(4)?),
+                    dependencies: Vec::new(),
+                    downloads: to_unsigned(row.get(6)?),
+                    date_created: row.get(7)?,
+                    website_url: non_empty(row.get(8)?),
+                },
+                dependencies,
+            ))
         })
-        .map_err(database_error)?
-        .collect::<Result<_, _>>()
         .map_err(database_error)?;
+    let mut versions = Vec::new();
+    for row in rows {
+        let (mut details, dependencies) = row.map_err(database_error)?;
+        details.dependencies = serde_json::from_str(&dependencies)
+            .map_err(|error| format!("Stored dependencies are invalid: {error}"))?;
+        versions.push(details);
+    }
     Ok(Some(PackageDetails {
         summary,
         donation_link: non_empty(donation_link),

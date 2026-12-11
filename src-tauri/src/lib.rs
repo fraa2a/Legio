@@ -81,11 +81,14 @@ mod playtime_recap;
 mod process_output;
 #[cfg(target_os = "linux")]
 mod proton_runtime;
+mod protondb;
 mod public_address;
 mod queue_shutdown;
+mod rotating_log;
 mod runner_discovery;
 #[cfg(target_os = "linux")]
 mod scheme_handler;
+mod secret_store;
 mod settings;
 mod sha256;
 mod source_catalog;
@@ -94,9 +97,25 @@ mod source_matching;
 mod source_search;
 mod startup;
 mod startup_recovery;
+mod steam_assets;
+mod steam_details;
+mod steam_import;
+mod steam_local;
+mod steam_pics;
+mod steam_process;
+mod steam_shortcuts;
+mod steam_shortcuts_export;
+mod steam_switch;
+mod steam_vdf;
+mod steamgriddb;
 mod support_bundle;
+#[cfg(test)]
+mod test_support;
+mod tray_menu;
 #[cfg(target_os = "linux")]
 mod webkit_features;
+#[cfg(any(windows, test))]
+mod webview_diagnostics;
 mod window_scale;
 
 use modding::{
@@ -115,25 +134,6 @@ pub(crate) struct StartupLaunch {
     pub game_id: Option<String>,
     pub error: std::sync::Mutex<Option<String>>,
 }
-mod protondb;
-mod rotating_log;
-mod secret_store;
-mod steam_assets;
-mod steam_details;
-mod steam_import;
-mod steam_local;
-mod steam_pics;
-mod steam_process;
-mod steam_shortcuts;
-mod steam_shortcuts_export;
-mod steam_switch;
-mod steam_vdf;
-mod steamgriddb;
-#[cfg(test)]
-mod test_support;
-mod tray_menu;
-#[cfg(any(windows, test))]
-mod webview_diagnostics;
 
 pub fn run() -> tauri::Result<()> {
     let mut context = tauri::generate_context!();
@@ -216,30 +216,12 @@ fn run_application(
                 // Reaching setup means no other instance is running, so no game can be stopped.
                 std::process::exit(cli::report_error("Legio is not running"));
             }
-            let source_links = source_links::SourceLinks::default();
-            source_links
-                .enqueue(std::env::args_os().skip(1))
-                .map_err(std::io::Error::other)?;
-            if !tauri::is_dev()
-                && !cfg!(debug_assertions)
-                && let Err(error) = source_links::register(app.handle())
-            {
-                application_log::failure("register_source_links", &error);
-                source_links
-                    .registration_failed(error)
-                    .map_err(std::io::Error::other)?;
-            }
-            app.manage(source_links);
-            let mod_links = mod_links::ModLinks::default();
-            mod_links
-                .enqueue(std::env::args_os().skip(1))
-                .map_err(std::io::Error::other)?;
-            app.manage(mod_links);
-            gofile::initialize(app.path().app_data_dir()?);
-            let import_failure =
-                data_transfer::apply_staged_import(&app.path().app_data_dir()?).err();
+            setup_links(app)?;
+            let app_data_dir = app.path().app_data_dir()?;
+            gofile::initialize(app_data_dir.clone());
+            let import_failure = data_transfer::apply_staged_import(&app_data_dir).err();
             app.manage(data_transfer::ImportFailure(import_failure));
-            let database = database::DatabaseState::new(app.path().app_data_dir());
+            let database = database::DatabaseState::new(Ok(app_data_dir.clone()));
             // A database that cannot open or migrate starts the recovery screen instead of failing.
             let open_database = match database.database() {
                 Ok(open) => Some(open),
@@ -248,6 +230,7 @@ fn run_application(
                     None
                 }
             };
+            let database_open = open_database.is_some();
             let initial_settings = open_database
                 .map(database::Database::settings)
                 .transpose()
@@ -256,46 +239,19 @@ fn run_application(
             app.state::<application_log::ApplicationLog>()
                 .set_enabled(initial_settings.application_logging_enabled);
             // Reclaims the scheme after an update or reinstall moved the executable.
-            if open_database.is_some()
+            if database_open
                 && initial_settings.thunderstore_links_enabled
                 && let Err(error) = link_registration::set_registered(app.handle(), true)
             {
                 application_log::failure("register_mod_links", error);
             }
-            if let Some(window) = app.get_webview_window("main") {
-                window_scale::install(&window)?;
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(window) = app.get_webview_window("main") {
-                native_rendering::configure(
-                    &window,
-                    app.state::<application_log::ApplicationLog>()
-                        .inner()
-                        .clone(),
-                    appearance::supports_transparency(),
-                )?;
-            }
-            #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                webview_diagnostics::install(
-                    &window,
-                    app.state::<application_log::ApplicationLog>()
-                        .inner()
-                        .clone(),
-                );
-            }
+            configure_main_window(app)?;
             let bandwidth_limit = open_database
                 .map(database::Database::download_bandwidth_limit)
                 .transpose()
                 .map_err(std::io::Error::other)?;
             let storage_root = open_database
-                .map(|database| {
-                    database.storage_root(
-                        &app.path()
-                            .app_data_dir()
-                            .map_err(|error| error.to_string())?,
-                    )
-                })
+                .map(|database| database.storage_root(&app_data_dir))
                 .transpose()
                 .map_err(std::io::Error::other)?;
             let download_changes =
@@ -303,7 +259,7 @@ fn run_application(
             app.manage(startup_recovery::StartupRecovery::new());
             app.manage(database);
             let download_queue = download_queue::DownloadQueueState::new(
-                app.path().app_data_dir(),
+                Ok(app_data_dir),
                 &app.package_info().version.to_string(),
             )
             .map_err(std::io::Error::other)?;
@@ -315,175 +271,14 @@ fn run_application(
                     .set_storage_root(&storage_root)
                     .map_err(std::io::Error::other)?;
             }
+            download_queue.set_defer_extraction(initial_settings.defer_extraction_while_playing);
             app.manage(download_queue);
             app.manage(game_lifecycle::GameLaunchManager::with_log_directory(
                 app.path().app_log_dir().map_err(|error| error.to_string()),
             ));
-            let launch_manager = app.state::<game_lifecycle::GameLaunchManager>();
-            let mut changes = launch_manager.subscribe_changes();
-            let events_app = app.handle().clone();
-            app.manage(LaunchEvents(tauri::async_runtime::spawn(async move {
-                while changes.changed().await.is_ok() {
-                    match events_app
-                        .state::<game_lifecycle::GameLaunchManager>()
-                        .list()
-                    {
-                        Ok(states) => {
-                            if let Err(error) = events_app.emit("legio:game-launch-states", states)
-                            {
-                                application_log::failure("publish_game_activity", error);
-                            }
-                        }
-                        Err(error) => application_log::failure("read_game_activity", error),
-                    }
-                }
-            })));
-            let download_events_app = app.handle().clone();
-            let mut progress_changes = app
-                .state::<download_queue::DownloadQueueState>()
-                .subscribe_progress();
-            app.manage(DownloadEvents(tauri::async_runtime::spawn(async move {
-                let progress_app = download_events_app.clone();
-                let progress_task = tauri::async_runtime::spawn(async move {
-                    while progress_changes.changed().await.is_ok() {
-                        let delta = progress_changes.borrow_and_update().clone();
-                        if let Some(delta) = delta
-                            && let Err(error) = progress_app.emit("legio:download-progress", delta)
-                        {
-                            application_log::failure("publish_download_progress", error);
-                        }
-                        // Progress is persisted twice a second; one event per second matches the UI.
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                });
-                let Some(mut download_changes) = download_changes else {
-                    let _ = progress_task.await;
-                    return;
-                };
-                while download_changes.changed().await.is_ok() {
-                    if let Err(error) = download_events_app.emit("legio:downloads-changed", ()) {
-                        application_log::failure("publish_download_changes", error);
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                }
-                progress_task.abort();
-            })));
-            app.state::<download_queue::DownloadQueueState>()
-                .set_defer_extraction(initial_settings.defer_extraction_while_playing);
-            let diagnostics = diagnostics::Diagnostics::with_enabled(
-                app.path().app_log_dir().map_err(|error| error.to_string()),
-                initial_settings.diagnostics_enabled,
-            );
-            let assets = steam_assets::AssetCacheState::new(app.path().app_cache_dir());
-            app.manage(artwork_display::ArtworkDisplayState::default());
-            artwork_display::refresh(app.handle());
-            let maintenance = assets.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = maintenance.maintain() {
-                    application_log::failure("image_cache_maintenance", error);
-                }
-            });
-            app.manage(assets.scheduler.clone());
-            app.manage(assets);
-            app.manage(disk_usage::DiskUsageState::new(app.path().app_cache_dir()));
-            app.manage(steam_details::DetailsFetchState::default());
-            app.manage(steamgriddb::SteamGridDb::new(std::sync::Arc::new(
-                secret_store::SystemKeychain::for_app(
-                    &app.config().identifier,
-                    !tauri::is_dev(),
-                    steamgriddb::KEY_ACCOUNT,
-                ),
-            )));
-            app.manage(game_artwork::GameArtworkStore::new(
-                app.path().app_data_dir().map_err(|error| error.to_string()),
-            ));
-            app.manage(
-                network::NetworkState::new(
-                    &app.package_info().version.to_string(),
-                    diagnostics.clone(),
-                )
-                .map_err(std::io::Error::other)?,
-            );
-            let modding_paths = modding::paths::ModdingPaths::new(&app.path().app_data_dir()?);
-            let thunderstore = modding::thunderstore_http::ThunderstoreHttp::new(
-                &app.package_info().version.to_string(),
-                diagnostics.clone(),
-            )
-            .map_err(std::io::Error::other)?;
-            app.manage(modding::ecosystem_store::EcosystemStore::new(
-                thunderstore.clone(),
-                modding_paths.ecosystem_cache(),
-                modding::ecosystem_store::SCHEMA_URL,
-            ));
-            app.manage(modding::package_cache::PackageCache::new(
-                modding_paths.package_db(),
-                modding::mod_exclusions::ModExclusions::new(
-                    modding_paths.exclusions_cache(),
-                    modding::thunderstore_http::MOD_EXCLUSIONS_URL,
-                ),
-            ));
-            app.manage(thunderstore);
-            app.manage(diagnostics);
-            app.manage(identification_control::IdentificationControl::default());
-            app.manage(queue_shutdown::QueueShutdownState::default());
-            app.manage(game_library::LibraryReservations::default());
-            app.manage(modding::profiles::ProfileLocks::default());
-            app.manage(modding::install_commands::InstallCancellations::default());
-            queue_shutdown::start(app.handle().clone());
-            if app.state::<database::DatabaseState>().database().is_ok() {
-                app.manage(discord_presence::PresenceService::start(app.handle())?);
-            }
-            let tray_model = tray_menu::TrayMenuModel::initial(initial_settings.language);
-            let menu = tray_menu::build(app.handle(), &tray_model)?;
-            let icon = image::load_from_memory(include_bytes!("../icons/tray.png"))
-                .map_err(std::io::Error::other)?
-                .to_rgba8();
-            let (width, height) = icon.dimensions();
-            let icon = tauri::image::Image::new_owned(icon.into_raw(), width, height);
-            let tray_result = TrayIconBuilder::with_id("main-tray")
-                .icon(icon)
-                .icon_as_template(true)
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "open" => show_main_window(app),
-                    "quit" => app.exit(0),
-                    id => tray_menu::handle_event(app, id),
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .build(app);
-            if let Err(error) = &tray_result {
-                application_log::failure("create_tray", error);
-            }
-            app.manage(TrayAvailable(tray_result.is_ok()));
-            app.manage(CloseToTray(std::sync::atomic::AtomicBool::new(
-                initial_settings.close_to_tray,
-            )));
-            if tray_result.is_ok() {
-                app.manage(TrayMenuUpdates(
-                    tray_menu::start(app.handle(), tray_model).map_err(std::io::Error::other)?,
-                ));
-            }
-            if std::env::args_os().any(|argument| argument == "--minimized") {
-                let minimized = initial_settings.onboarding_completed
-                    && initial_settings.launch_on_system_start
-                    && initial_settings.launch_minimized;
-                if minimized
-                    && tray_result.is_ok()
-                    && let Some(window) = app.get_webview_window("main")
-                {
-                    window.hide()?;
-                }
-            }
+            setup_event_streams(app, download_changes);
+            setup_services(app, &initial_settings, database_open)?;
+            setup_tray(app, &initial_settings)?;
 
             app.manage(StartupLaunch {
                 game_id: shortcut_game_id.clone(),
@@ -735,6 +530,227 @@ fn run_application(
                 }
             }
         });
+    Ok(())
+}
+
+fn setup_links(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let source_links = source_links::SourceLinks::default();
+    source_links
+        .enqueue(std::env::args_os().skip(1))
+        .map_err(std::io::Error::other)?;
+    if !tauri::is_dev()
+        && !cfg!(debug_assertions)
+        && let Err(error) = source_links::register(app.handle())
+    {
+        application_log::failure("register_source_links", &error);
+        source_links
+            .registration_failed(error)
+            .map_err(std::io::Error::other)?;
+    }
+    app.manage(source_links);
+    let mod_links = mod_links::ModLinks::default();
+    mod_links
+        .enqueue(std::env::args_os().skip(1))
+        .map_err(std::io::Error::other)?;
+    app.manage(mod_links);
+    Ok(())
+}
+
+fn configure_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    window_scale::install(&window)?;
+    let log = app
+        .state::<application_log::ApplicationLog>()
+        .inner()
+        .clone();
+    #[cfg(target_os = "linux")]
+    native_rendering::configure(&window, log, appearance::supports_transparency())?;
+    #[cfg(windows)]
+    webview_diagnostics::install(&window, log);
+    Ok(())
+}
+
+fn setup_event_streams(
+    app: &tauri::App,
+    download_changes: Option<tokio::sync::watch::Receiver<()>>,
+) {
+    let launch_manager = app.state::<game_lifecycle::GameLaunchManager>();
+    let mut changes = launch_manager.subscribe_changes();
+    let events_app = app.handle().clone();
+    app.manage(LaunchEvents(tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            match events_app
+                .state::<game_lifecycle::GameLaunchManager>()
+                .list()
+            {
+                Ok(states) => {
+                    if let Err(error) = events_app.emit("legio:game-launch-states", states) {
+                        application_log::failure("publish_game_activity", error);
+                    }
+                }
+                Err(error) => application_log::failure("read_game_activity", error),
+            }
+        }
+    })));
+    let download_events_app = app.handle().clone();
+    let mut progress_changes = app
+        .state::<download_queue::DownloadQueueState>()
+        .subscribe_progress();
+    app.manage(DownloadEvents(tauri::async_runtime::spawn(async move {
+        let progress_app = download_events_app.clone();
+        let progress_task = tauri::async_runtime::spawn(async move {
+            while progress_changes.changed().await.is_ok() {
+                let delta = progress_changes.borrow_and_update().clone();
+                if let Some(delta) = delta
+                    && let Err(error) = progress_app.emit("legio:download-progress", delta)
+                {
+                    application_log::failure("publish_download_progress", error);
+                }
+                // Progress is persisted twice a second; one event per second matches the UI.
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+        let Some(mut download_changes) = download_changes else {
+            if let Err(error) = progress_task.await {
+                application_log::failure("download_progress_task", error);
+            }
+            return;
+        };
+        while download_changes.changed().await.is_ok() {
+            if let Err(error) = download_events_app.emit("legio:downloads-changed", ()) {
+                application_log::failure("publish_download_changes", error);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        progress_task.abort();
+    })));
+}
+
+fn setup_services(
+    app: &tauri::App,
+    initial_settings: &database::Settings,
+    database_open: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let diagnostics = diagnostics::Diagnostics::with_enabled(
+        app.path().app_log_dir().map_err(|error| error.to_string()),
+        initial_settings.diagnostics_enabled,
+    );
+    let assets = steam_assets::AssetCacheState::new(app.path().app_cache_dir());
+    app.manage(artwork_display::ArtworkDisplayState::default());
+    artwork_display::refresh(app.handle());
+    let maintenance = assets.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = maintenance.maintain() {
+            application_log::failure("image_cache_maintenance", error);
+        }
+    });
+    app.manage(assets.scheduler.clone());
+    app.manage(assets);
+    app.manage(disk_usage::DiskUsageState::new(app.path().app_cache_dir()));
+    app.manage(steam_details::DetailsFetchState::default());
+    app.manage(steamgriddb::SteamGridDb::new(std::sync::Arc::new(
+        secret_store::SystemKeychain::for_app(
+            &app.config().identifier,
+            !tauri::is_dev(),
+            steamgriddb::KEY_ACCOUNT,
+        ),
+    )));
+    app.manage(game_artwork::GameArtworkStore::new(
+        app.path().app_data_dir().map_err(|error| error.to_string()),
+    ));
+    app.manage(
+        network::NetworkState::new(&app.package_info().version.to_string(), diagnostics.clone())
+            .map_err(std::io::Error::other)?,
+    );
+    let modding_paths = modding::paths::ModdingPaths::new(&app.path().app_data_dir()?);
+    let thunderstore = modding::thunderstore_http::ThunderstoreHttp::new(
+        &app.package_info().version.to_string(),
+        diagnostics.clone(),
+    )
+    .map_err(std::io::Error::other)?;
+    app.manage(modding::ecosystem_store::EcosystemStore::new(
+        thunderstore.clone(),
+        modding_paths.ecosystem_cache(),
+        modding::ecosystem_store::SCHEMA_URL,
+    ));
+    app.manage(modding::package_cache::PackageCache::new(
+        modding_paths.package_db(),
+        modding::mod_exclusions::ModExclusions::new(
+            modding_paths.exclusions_cache(),
+            modding::thunderstore_http::MOD_EXCLUSIONS_URL,
+        ),
+    ));
+    app.manage(thunderstore);
+    app.manage(diagnostics);
+    app.manage(identification_control::IdentificationControl::default());
+    app.manage(queue_shutdown::QueueShutdownState::default());
+    app.manage(game_library::LibraryReservations::default());
+    app.manage(modding::profiles::ProfileLocks::default());
+    app.manage(modding::install_commands::InstallCancellations::default());
+    queue_shutdown::start(app.handle().clone());
+    if database_open {
+        app.manage(discord_presence::PresenceService::start(app.handle())?);
+    }
+    Ok(())
+}
+
+fn setup_tray(
+    app: &tauri::App,
+    initial_settings: &database::Settings,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tray_model = tray_menu::TrayMenuModel::initial(initial_settings.language);
+    let menu = tray_menu::build(app.handle(), &tray_model)?;
+    let icon = image::load_from_memory(include_bytes!("../icons/tray.png"))
+        .map_err(std::io::Error::other)?
+        .to_rgba8();
+    let (width, height) = icon.dimensions();
+    let icon = tauri::image::Image::new_owned(icon.into_raw(), width, height);
+    let tray_result = TrayIconBuilder::with_id("main-tray")
+        .icon(icon)
+        .icon_as_template(true)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main_window(app),
+            "quit" => app.exit(0),
+            id => tray_menu::handle_event(app, id),
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app);
+    if let Err(error) = &tray_result {
+        application_log::failure("create_tray", error);
+    }
+    app.manage(TrayAvailable(tray_result.is_ok()));
+    app.manage(CloseToTray(std::sync::atomic::AtomicBool::new(
+        initial_settings.close_to_tray,
+    )));
+    if tray_result.is_ok() {
+        app.manage(TrayMenuUpdates(
+            tray_menu::start(app.handle(), tray_model).map_err(std::io::Error::other)?,
+        ));
+    }
+    if std::env::args_os().any(|argument| argument == "--minimized") {
+        let minimized = initial_settings.onboarding_completed
+            && initial_settings.launch_on_system_start
+            && initial_settings.launch_minimized;
+        if minimized
+            && tray_result.is_ok()
+            && let Some(window) = app.get_webview_window("main")
+        {
+            window.hide()?;
+        }
+    }
     Ok(())
 }
 

@@ -52,7 +52,7 @@ fn write_temporary(
     #[cfg(unix)]
     if let Some(mode) = unix_mode {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode);
+        options.mode(mode & 0o700);
     }
     let mut file = options.open(temporary)?;
     if unix_mode.is_none() {
@@ -64,6 +64,11 @@ fn write_temporary(
     }
     file.write_all(bytes)?;
     file.sync_all()?;
+    #[cfg(unix)]
+    if let Some(mode) = unix_mode {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
     drop(file);
     fs::rename(temporary, path)
 }

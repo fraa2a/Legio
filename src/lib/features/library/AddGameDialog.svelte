@@ -33,7 +33,6 @@
   let previewPending = $state(false);
   let previewError = $state<string | null>(null);
   let pending = $state(false);
-  let actionError = $state<string | null>(null);
   let previewRequest = 0;
 
   onMount(() => {
@@ -108,7 +107,6 @@
 
   async function add(): Promise<void> {
     if (!canAdd) return;
-    actionError = null;
     pending = true;
     try {
       const name = $manualImport.gameName.trim();
@@ -223,7 +221,6 @@
       {/if}
     </div>
 
-    {#if actionError !== null}<ErrorBanner message={actionError} />{/if}
     <div class="flex justify-end gap-2">
       <Button label={t("Annulla", $language)} variant="secondary" onClick={dismiss} />
       <Button label={pending ? t("Aggiunta in corso...", $language) : t("Aggiungi alla libreria", $language)} disabled={!canAdd} onClick={() => void add()} />

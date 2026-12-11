@@ -2,7 +2,7 @@
   import { mapToText, parseMap } from "../../services/launch-fields";
   import { isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
   import { t, language } from "../../i18n";
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
   import type { Game } from "../../services/local-state";
   import {
     emptyGameCompatibilityOverrides,
@@ -16,7 +16,6 @@
     type CompatibilityDefaults,
     type GameCompatibilityOverrides,
     type LaunchSettingsCache,
-    type NativeLaunchConfig,
   } from "../../services/game-settings";
   import { appInfo } from "../../stores/app-info";
   import { usesCompatibilityRunner } from "../../services/game-settings";
@@ -29,7 +28,7 @@
   import Toggle from "../../components/ui/Toggle.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import LinuxPerformanceFields from "./LinuxPerformanceFields.svelte";
-  import { createSaveQueue } from "../../services/save-queue";
+  import { createAutosave } from "../../services/autosave.svelte.js";
   import { toMessage } from "../../utils/errors";
   import { pickGameDirectory } from "../../services/dialog";
   import { formatLaunchArguments, parseLaunchArguments } from "../../utils/launch-arguments";
@@ -53,7 +52,6 @@
   let argumentsAfter = $state("");
   let environmentText = $state("");
   let dllOverridesText = $state("");
-  let nativeConfig = $state<NativeLaunchConfig>({ arguments: [], workingDirectory: null, environment: {} });
   let nativeArguments = $state("");
   let nativeWorkingDirectory = $state("");
   let nativeEnvironmentText = $state("");
@@ -63,7 +61,6 @@
   let saveError = $state<string | null>(null);
   let baseline = $state<string | null>(null);
   let failedSnapshot: string | null = null;
-  const saveQueue = createSaveQueue();
   let disposed = false;
 
   function compatibilityDraft() {
@@ -82,20 +79,26 @@
     void load();
   });
 
-  $effect(() => {
-    if (loading || loadError !== null || baseline === null || saving || currentSnapshot === baseline || currentSnapshot === failedSnapshot) return;
-    const timer = setTimeout(() => void persist(), 550);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => {
-    const compatibility = compatibilityGame;
-    const snapshot = JSON.stringify(compatibility ? compatibilityDraft() : nativeDraft());
-    const shouldSave = !loading && loadError === null && baseline !== null;
-    disposed = true;
-    void saveQueue.flush(async () => {
-      if (shouldSave && snapshot !== baseline && snapshot !== failedSnapshot) await persist(snapshot, compatibility);
-    });
+  const autosave = createAutosave({
+    due: () => !loading && loadError === null && baseline !== null && !saving && currentSnapshot !== baseline && currentSnapshot !== failedSnapshot,
+    save: () => persist(),
+    finalSave: () => {
+      const shouldSave = !loading && loadError === null && baseline !== null;
+      disposed = true;
+      if (!shouldSave) return null;
+      if (compatibilityGame) {
+        const draft = compatibilityDraft();
+        const snapshot = JSON.stringify(draft);
+        return async () => {
+          if (snapshot !== baseline && snapshot !== failedSnapshot) await saveCompatibility(draft, snapshot);
+        };
+      }
+      const draft = nativeDraft();
+      const snapshot = JSON.stringify(draft);
+      return async () => {
+        if (snapshot !== baseline && snapshot !== failedSnapshot) await saveNative(draft, snapshot);
+      };
+    },
   });
 
   async function load(): Promise<void> {
@@ -141,10 +144,10 @@
       else if (loadError === null) loadError = toMessage(onlineFixResult.reason);
     } else if (platform === "windows" || platform === "linux") {
       try {
-        nativeConfig = await cached("native", () => getNativeLaunchConfig(game.id));
-        nativeArguments = formatLaunchArguments(nativeConfig.arguments);
-        nativeWorkingDirectory = nativeConfig.workingDirectory ?? "";
-        nativeEnvironmentText = mapToText(nativeConfig.environment);
+        const config = await cached("native", () => getNativeLaunchConfig(game.id));
+        nativeArguments = formatLaunchArguments(config.arguments);
+        nativeWorkingDirectory = config.workingDirectory ?? "";
+        nativeEnvironmentText = mapToText(config.environment);
       } catch (error) {
         loadError = toMessage(error);
       }
@@ -152,8 +155,6 @@
     if (loadError === null) baseline = currentSnapshot;
     loading = false;
   }
-
-
 
   function setOverride<K extends keyof GameCompatibilityOverrides>(
     key: K,
@@ -228,13 +229,14 @@
     setOverride("runnerPath", path === inheritedRunner ? null : path);
   }
 
-  function persist(snapshot?: string, compatibility = compatibilityGame): Promise<void> {
-    return saveQueue.run(() => compatibility ? saveCompatibility(snapshot) : saveNative(snapshot));
+  function persist(): Promise<void> {
+    return autosave.run(() => compatibilityGame ? saveCompatibility() : saveNative());
   }
 
-  async function saveCompatibility(captured?: string): Promise<void> {
-    const values: ReturnType<typeof compatibilityDraft> = captured === undefined ? compatibilityDraft() : JSON.parse(captured);
-    const snapshot = JSON.stringify(values);
+  async function saveCompatibility(
+    values = compatibilityDraft(),
+    snapshot = JSON.stringify(values),
+  ): Promise<void> {
     const { overrides: draft, argumentsBefore: before, argumentsAfter: after, environmentText: environment, dllOverridesText: dll, wrapperText: wrapper } = values;
     saving = true;
     saveError = null;
@@ -272,9 +274,10 @@
     wrapperText = "";
   }
 
-  async function saveNative(captured?: string): Promise<void> {
-    const values: ReturnType<typeof nativeDraft> = captured === undefined ? nativeDraft() : JSON.parse(captured);
-    const snapshot = JSON.stringify(values);
+  async function saveNative(
+    values = nativeDraft(),
+    snapshot = JSON.stringify(values),
+  ): Promise<void> {
     const { nativeArguments: argumentsText, nativeWorkingDirectory: workingDirectory, nativeEnvironmentText: environmentText } = values;
     saving = true;
     saveError = null;
@@ -287,7 +290,6 @@
       baseline = JSON.stringify({ nativeArguments: formatLaunchArguments(updated.arguments), nativeWorkingDirectory: updated.workingDirectory ?? "", nativeEnvironmentText: mapToText(updated.environment) });
       cache.native = updated;
       if (!disposed && nativeSnapshot === snapshot) {
-        nativeConfig = updated;
         nativeArguments = formatLaunchArguments(updated.arguments);
         nativeWorkingDirectory = updated.workingDirectory ?? "";
         nativeEnvironmentText = mapToText(updated.environment);
@@ -393,12 +395,12 @@
       </div>
     </div>
     {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
-  {:else if !compatibilityGame && section === "launch"}
+  {:else if section === "launch"}
     <p class="text-sm text-legio-fg-muted">{t("Aggiungi argomenti di avvio. Racchiudi tra virgolette i valori che contengono spazi.", $language)}</p>
     <TextField id="native-arguments" label={t("Opzioni di avvio", $language)} value={nativeArguments} placeholder="-windowed -novid" oninput={(value) => (nativeArguments = value)} />
     <TextField id="native-environment" type="textarea" rows={4} label={t("Variabili ambiente", $language)} bind:value={nativeEnvironmentText} hint={t("Una voce KEY=VALUE per riga. Applicate solo all'avvio di questo gioco.", $language)} />
     {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
-  {:else if !compatibilityGame}
+  {:else}
     {#if section === "locations"}
       <p class="text-sm text-legio-fg-muted">{t("Imposta la cartella iniziale del processo per questo gioco.", $language)}</p>
       <TextField id="native-working-directory" label={t("Cartella di lavoro", $language)} value={nativeWorkingDirectory} placeholder={t("Cartella dell'eseguibile", $language)} oninput={(value) => (nativeWorkingDirectory = value)} />
@@ -406,7 +408,5 @@
     {:else}
       <p class="text-sm text-legio-fg-muted">{t("Le opzioni di compatibilità aggiuntive non sono disponibili per i runner nativi. Configura gli argomenti di avvio in Generali.", $language)}</p>
     {/if}
-  {:else}
-    <p class="text-sm text-legio-fg-muted">{t("Le impostazioni di avvio manuale non sono disponibili su questa piattaforma.", $language)}</p>
   {/if}
 </Panel>

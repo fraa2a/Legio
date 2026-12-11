@@ -17,7 +17,7 @@
   const description = $derived(details?.detailedDescription ?? details?.shortDescription ?? null);
 
   function refresh(): void {
-    void loadSteamDetails(steamAppId, true).catch(() => undefined);
+    void loadSteamDetails(steamAppId, "force_refresh").catch(() => undefined);
   }
 </script>
 

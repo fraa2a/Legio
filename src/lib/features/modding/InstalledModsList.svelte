@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy } from "svelte";
   import { t, language } from "../../i18n";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
@@ -15,12 +15,11 @@
   import TextField from "../../components/ui/TextField.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
   import { pickModArchive } from "../../services/dialog";
-  import type { ModProfile, ModSwitch, PackageDetails, ProfileMod } from "../../services/modding";
+  import type { ModProfile, ModSwitch, ProfileMod } from "../../services/modding";
   import {
     importLocalArchive,
     installPackages,
     modUpdates,
-    packageDetails,
     profileMods,
     setAllModsEnabled,
     setModsEnabled,
@@ -47,6 +46,7 @@
     type ResultNotice,
   } from "./modding-model";
   import { openModTab, type ModTabs } from "./mod-panel-model";
+  import { InstalledModDetailsCache } from "./installed-mod-details.svelte.js";
   import ModIcon from "./ModIcon.svelte";
   import ModPanelLayout from "./ModPanelLayout.svelte";
 
@@ -85,12 +85,11 @@
   const sortOptions = $derived(installedSortOptions($language));
   const positionOptions = $derived(disabledPositionOptions($language));
 
-  let details = $state<Record<string, PackageDetails | null>>({});
+  const detailCache = new InstalledModDetailsCache();
   let actionError = $state<string | null>(null);
   let notice = $state<ResultNotice | null>(null);
   let removeTarget = $state<ProfileMod | null>(null);
   let removing = $state(false);
-  let toggleRevision = $state(0);
   let disableTarget = $state<ProfileMod | null>(null);
 
   $effect(() => {
@@ -98,30 +97,11 @@
     void updates.load();
   });
 
-  // Lives outside the effect so a list reload neither refetches nor discards details still in flight.
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- must not become an effect dependency
-  const pendingDetails = new Set<string>();
-  let destroyed = false;
-
-  $effect(() => () => { destroyed = true; });
-
   $effect(() => {
-    const list = $mods.data;
-    const community = ecosystemGameId;
-    const known = untrack(() => details);
-    for (const mod of list) {
-      const key = modKey(mod.fullName);
-      if (!mod.onlineSource || key in known || pendingDetails.has(key)) continue;
-      pendingDetails.add(key);
-      packageDetails(community, mod.fullName).then(
-        (value) => { if (!destroyed) details = { ...details, [key]: value }; },
-        (error: unknown) => {
-          console.warn("Could not read mod details", error);
-          if (!destroyed) details = { ...details, [key]: null };
-        },
-      ).finally(() => pendingDetails.delete(key));
-    }
+    detailCache.sync(ecosystemGameId, $mods.data);
   });
+
+  onDestroy(() => detailCache.destroy());
 
   const removeDependents = $derived(removeTarget?.dependents ?? []);
   const disableDependents = $derived(disableTarget?.enabledDependents ?? []);
@@ -152,13 +132,7 @@
     notice = toggleNotice(await setModsEnabled(gameId, profile.id, fullNames, mode), mode === "enable", $language);
   }
 
-  const switchFromToggle = (fullNames: string[], mode: ModSwitch) => run(async () => {
-    try {
-      await switchMods(fullNames, mode);
-    } finally {
-      toggleRevision++;
-    }
-  });
+  const switchFromToggle = (fullNames: string[], mode: ModSwitch) => run(() => switchMods(fullNames, mode));
 
   // Switching a mod on also switches on the mods it needs; switching it off asks about the mods that need it.
   function toggle(mod: ProfileMod, enabled: boolean): void {
@@ -168,7 +142,6 @@
       void switchFromToggle([mod.fullName], "disable");
     } else {
       disableTarget = mod;
-      toggleRevision++;
     }
   }
 
@@ -323,7 +296,7 @@
             {#each visible as mod (mod.fullName)}
               {@const name = splitFullName(mod.fullName)}
               {@const title = packageTitle(name.name)}
-              {@const detail = details[modKey(mod.fullName)] ?? null}
+              {@const detail = detailCache.get(mod.fullName)}
               {@const update = updateIndex.get(modKey(mod.fullName))}
               {@const issueLabels = dependencyIssueLabels(mod, $language)}
               {@const opened = tabs.active === modKey(mod.fullName)}
@@ -364,17 +337,15 @@
                   {#if update !== undefined}
                     <Button label={t("Aggiorna", $language)} variant="secondary" size="sm" {disabled} onClick={() => void updateOne(mod)} />
                   {/if}
-                  {#key toggleRevision}
-                    <span title={mod.isLoader ? t("Il loader resta sempre attivo", $language) : undefined}>
-                      <Toggle
-                        labelHidden
-                        label={t("Attiva {0}", $language, [title])}
-                        checked={mod.enabled}
-                        disabled={disabled || mod.isLoader}
-                        onChange={(enabled) => void toggle(mod, enabled)}
-                      />
-                    </span>
-                  {/key}
+                  <span title={mod.isLoader ? t("Il loader resta sempre attivo", $language) : undefined}>
+                    <Toggle
+                      labelHidden
+                      label={t("Attiva {0}", $language, [title])}
+                      checked={mod.enabled}
+                      disabled={disabled || mod.isLoader}
+                      onChange={(enabled) => void toggle(mod, enabled)}
+                    />
+                  </span>
                   <IconButton
                     variant="danger"
                     label={t("Disinstalla {0}", $language, [title])}

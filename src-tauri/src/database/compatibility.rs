@@ -44,7 +44,7 @@ impl Database {
         {
             return Err("Steam launch arguments cannot contain null characters".to_owned());
         }
-        let arguments = encode_json(&config.arguments)?;
+        let arguments = encode_json(&config.arguments, "Steam launch arguments")?;
         self.with_connection(|connection| {
             connection
                 .execute(
@@ -79,7 +79,7 @@ impl Database {
                 |(arguments, working_directory, environment)| {
                     let arguments = serde_json::from_str(&arguments)
                         .map_err(|error| format!("stored native launch arguments are invalid: {error}"))?;
-                    let environment = decode_json(&environment)?;
+                    let environment = decode_json(&environment, "native launch environment")?;
                     Ok(NativeLaunchConfig { arguments, working_directory, environment })
                 },
             )
@@ -110,8 +110,8 @@ impl Database {
             &config.environment,
             "Launch environment",
         )?;
-        let arguments = encode_json(&config.arguments)?;
-        let environment = encode_json(&config.environment)?;
+        let arguments = encode_json(&config.arguments, "native launch arguments")?;
+        let environment = encode_json(&config.environment, "native launch environment")?;
         self.with_connection(|connection| {
             let changed = connection.execute(
                 "INSERT INTO game_native_launch_config (game_id, arguments, working_directory, environment)
@@ -156,12 +156,12 @@ impl Database {
             &defaults.dll_overrides,
             defaults.debug_logging,
         )?;
-        let arguments_before = encode_json(&defaults.arguments_before)?;
-        let arguments_after = encode_json(&defaults.arguments_after)?;
-        let environment = encode_json(&defaults.environment)?;
-        let dll_overrides = encode_json(&defaults.dll_overrides)?;
-        let graphics_renderer = encode_json(&defaults.graphics_renderer)?;
-        let wayland = encode_json(&defaults.wayland)?;
+        let arguments_before = encode_json(&defaults.arguments_before, "compatibility setting")?;
+        let arguments_after = encode_json(&defaults.arguments_after, "compatibility setting")?;
+        let environment = encode_json(&defaults.environment, "compatibility setting")?;
+        let dll_overrides = encode_json(&defaults.dll_overrides, "compatibility setting")?;
+        let graphics_renderer = encode_json(&defaults.graphics_renderer, "compatibility setting")?;
+        let wayland = encode_json(&defaults.wayland, "compatibility setting")?;
         self.with_connection(|connection| {
             connection
                 .execute(
@@ -245,13 +245,17 @@ impl Database {
                 debug_logging,
             )?;
         }
-        let arguments_before = encode_optional_json(&overrides.arguments_before)?;
-        let arguments_after = encode_optional_json(&overrides.arguments_after)?;
-        let environment = encode_optional_json(&overrides.environment)?;
-        let dll_overrides = encode_optional_json(&overrides.dll_overrides)?;
-        let graphics_renderer = encode_optional_json(&overrides.graphics_renderer)?;
-        let wayland = encode_optional_json(&overrides.wayland)?;
-        let linux_performance = encode_json(&overrides.linux_performance)?;
+        let arguments_before =
+            encode_optional_json(&overrides.arguments_before, "compatibility setting")?;
+        let arguments_after =
+            encode_optional_json(&overrides.arguments_after, "compatibility setting")?;
+        let environment = encode_optional_json(&overrides.environment, "compatibility setting")?;
+        let dll_overrides =
+            encode_optional_json(&overrides.dll_overrides, "compatibility setting")?;
+        let graphics_renderer =
+            encode_optional_json(&overrides.graphics_renderer, "compatibility setting")?;
+        let wayland = encode_optional_json(&overrides.wayland, "compatibility setting")?;
+        let linux_performance = encode_json(&overrides.linux_performance, "compatibility setting")?;
         self.with_connection(|connection| {
             let changed = connection
                 .execute(
@@ -339,13 +343,13 @@ fn load_compatibility_defaults(connection: &Connection) -> Result<CompatibilityD
     Ok(CompatibilityDefaults {
         runner_path,
         prefix_root,
-        arguments_before: decode_json(&arguments_before)?,
-        arguments_after: decode_json(&arguments_after)?,
+        arguments_before: decode_json(&arguments_before, "compatibility setting")?,
+        arguments_after: decode_json(&arguments_after, "compatibility setting")?,
         working_directory,
-        environment: decode_json(&environment)?,
-        dll_overrides: decode_json(&dll_overrides)?,
-        graphics_renderer: decode_json(&graphics_renderer)?,
-        wayland: decode_json(&wayland)?,
+        environment: decode_json(&environment, "compatibility setting")?,
+        dll_overrides: decode_json(&dll_overrides, "compatibility setting")?,
+        graphics_renderer: decode_json(&graphics_renderer, "compatibility setting")?,
+        wayland: decode_json(&wayland, "compatibility setting")?,
         debug_logging,
     })
 }
@@ -405,17 +409,18 @@ fn load_game_compatibility_overrides(
     Ok(GameCompatibilityOverrides {
         runner_path,
         prefix_path,
-        arguments_before: decode_optional_json(arguments_before)?,
-        arguments_after: decode_optional_json(arguments_after)?,
+        arguments_before: decode_optional_json(arguments_before, "compatibility setting")?,
+        arguments_after: decode_optional_json(arguments_after, "compatibility setting")?,
         working_directory,
-        environment: decode_optional_json(environment)?,
-        dll_overrides: decode_optional_json(dll_overrides)?,
-        graphics_renderer: decode_optional_json(graphics_renderer)?,
-        wayland: decode_optional_json(wayland)?,
+        environment: decode_optional_json(environment, "compatibility setting")?,
+        dll_overrides: decode_optional_json(dll_overrides, "compatibility setting")?,
+        graphics_renderer: decode_optional_json(graphics_renderer, "compatibility setting")?,
+        wayland: decode_optional_json(wayland, "compatibility setting")?,
         debug_logging,
         launch_via_steam,
         online_fix,
-        linux_performance: decode_optional_json(linux_performance)?.unwrap_or_default(),
+        linux_performance: decode_optional_json(linux_performance, "compatibility setting")?
+            .unwrap_or_default(),
     })
 }
 

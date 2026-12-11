@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::database::{Database, Game, GameCompatibilityOverrides};
-use crate::manual_import::{self, ManualImportInput};
+use crate::manual_import::{self, ImportError, ManualImportInput};
 
 /// Upper bound on games offered per launcher.
 const MAX_GAMES: usize = 2000;
@@ -260,7 +260,7 @@ fn import_one(
     if is_in_library(library, Path::new(&game.install_dir), Path::new(executable)) {
         return ImportOutcome::Duplicate;
     }
-    let imported = match manual_import::import_into(
+    let imported = match manual_import::import_into_typed(
         database,
         ManualImportInput {
             executable_path: executable.to_owned(),
@@ -268,10 +268,8 @@ fn import_one(
         },
     ) {
         Ok(imported) => imported,
-        Err(reason) if reason == "executable is already in the library" => {
-            return ImportOutcome::Duplicate;
-        }
-        Err(reason) => return ImportOutcome::Failed { reason },
+        Err(ImportError::AlreadyInLibrary) => return ImportOutcome::Duplicate,
+        Err(ImportError::Other(reason)) => return ImportOutcome::Failed { reason },
     };
     library.push(imported.clone());
     let mut warnings = Vec::new();

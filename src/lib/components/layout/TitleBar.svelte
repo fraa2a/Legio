@@ -86,7 +86,7 @@
         .then((value) => {
           if (!disposed) maximized = value;
         })
-        .catch((reason) => console.error(reason));
+        .catch((reason: unknown) => console.error("Could not read window maximize state", reason));
     };
 
     refreshMaximized();
@@ -95,7 +95,7 @@
         if (disposed) unlistenFn();
         else unlisten = unlistenFn;
       })
-      .catch((reason) => console.error(reason));
+      .catch((reason: unknown) => console.error("Could not observe window resize", reason));
 
     return () => {
       disposed = true;
@@ -104,11 +104,17 @@
   });
 
   function handleMinimize() {
-    minimizeWindow().catch((reason) => console.error(reason));
+    minimizeWindow().catch((reason: unknown) => {
+      console.error("Could not minimize window", reason);
+      showToast(toMessage(reason), "error");
+    });
   }
 
   function handleClose() {
-    closeWindow().catch((reason) => console.error(reason));
+    closeWindow().catch((reason: unknown) => {
+      console.error("Could not close window", reason);
+      showToast(toMessage(reason), "error");
+    });
   }
 
   async function handleToggleMaximize() {
@@ -116,7 +122,8 @@
       await toggleMaximizeWindow();
       maximized = await isWindowMaximized();
     } catch (reason) {
-      console.error(reason);
+      console.error("Could not toggle window maximize", reason);
+      showToast(toMessage(reason), "error");
     }
   }
 

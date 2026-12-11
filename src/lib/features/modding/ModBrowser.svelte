@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { t, language } from "../../i18n";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
@@ -107,9 +108,23 @@
     loadOnce(updates);
   });
 
+  let initialized = false;
+
   $effect(() => {
+    void ecosystemGameId;
     void syncedAt;
-    void JSON.stringify(filters);
+    void filters.text;
+    void filters.sort;
+    void filters.categoryMode;
+    void filters.includeDeprecated;
+    void filters.includeNsfw;
+    void filters.categories.join("\0");
+    void filters.excludedCategories.join("\0");
+    if (!initialized) {
+      initialized = true;
+      untrack(() => void search(1, true));
+      return;
+    }
     const timer = setTimeout(() => void search(1, true), 300);
     return () => clearTimeout(timer);
   });

@@ -17,7 +17,7 @@ import { activeSection, openGame } from "./navigation";
 import { showToast } from "./toast";
 import { t } from "../i18n";
 import { loadChangelog } from "./changelog";
-import { checkForAppUpdate } from "../services/app-updater";
+import { checkForAppUpdate } from "./app-updater";
 import { databaseFailure } from "./database-recovery";
 import { announceInstalledVersion } from "./update-notes";
 import { toMessage } from "../utils/errors";

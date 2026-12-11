@@ -29,7 +29,7 @@ use super::fs_guard::{
     MAX_ROWS, canonical_dir, clean_title, directory_title, existing_dir, existing_file,
     file_within, is_safe_name, read_json_within,
 };
-use super::{DetectedGame, GameKind, Launcher, LauncherOutcome, conclude};
+use super::{DetectedGame, GameKind, Launcher, LauncherOutcome, SourceError, conclude};
 
 pub fn default_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -49,11 +49,17 @@ pub fn scan(roots: &[PathBuf]) -> LauncherOutcome {
     let mut problems = Vec::new();
     let mut seen = false;
     for root in roots {
-        let Ok(root) = canonical_dir(root) else {
-            continue;
-        };
-        seen = true;
-        scan_root(&root, &mut games, &mut problems);
+        match canonical_dir(root) {
+            Ok(root) => {
+                seen = true;
+                scan_root(&root, &mut games, &mut problems);
+            }
+            Err(SourceError::Missing) => {}
+            Err(SourceError::Unreadable(reason)) => {
+                seen = true;
+                problems.push(format!("{}: {reason}", root.display()));
+            }
+        }
     }
     conclude(seen, games, problems)
 }
@@ -145,7 +151,7 @@ fn scan_root(root: &Path, games: &mut Vec<DetectedGame>, problems: &mut Vec<Stri
         }
     }
     for entry in entries {
-        if let Some(game) = build_game(root, entry, &titles) {
+        if let Some(game) = build_game(root, entry, &titles, problems) {
             games.push(game);
         }
     }
@@ -168,7 +174,12 @@ fn kind_from_platform(platform: &str) -> Option<GameKind> {
     }
 }
 
-fn build_game(root: &Path, entry: Entry, titles: &HashMap<String, String>) -> Option<DetectedGame> {
+fn build_game(
+    root: &Path,
+    entry: Entry,
+    titles: &HashMap<String, String>,
+    problems: &mut Vec<String>,
+) -> Option<DetectedGame> {
     let kind = kind_from_platform(&entry.platform)?;
     let install_dir = existing_dir(&entry.install_path)?;
     let title = entry
@@ -186,15 +197,25 @@ fn build_game(root: &Path, entry: Entry, titles: &HashMap<String, String>) -> Op
     if is_safe_name(&entry.app_name) {
         game.store_id = Some(entry.app_name.clone());
         if kind == GameKind::Windows {
-            apply_game_config(root, &entry.app_name, &mut game);
+            apply_game_config(root, &entry.app_name, &mut game, problems);
         }
     }
     Some(game)
 }
 
-fn apply_game_config(root: &Path, app_name: &str, game: &mut DetectedGame) {
-    let Ok(Some(config)) = read_json_within(root, &format!("GamesConfig/{app_name}.json")) else {
-        return;
+fn apply_game_config(
+    root: &Path,
+    app_name: &str,
+    game: &mut DetectedGame,
+    problems: &mut Vec<String>,
+) {
+    let config = match read_json_within(root, &format!("GamesConfig/{app_name}.json")) {
+        Ok(Some(config)) => config,
+        Ok(None) => return,
+        Err(error) => {
+            problems.push(error);
+            return;
+        }
     };
     let settings = &config[app_name];
     game.prefix = settings["winePrefix"]

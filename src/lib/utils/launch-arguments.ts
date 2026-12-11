@@ -36,7 +36,7 @@ export function parseLaunchArguments(value: string): string[] {
     }
   }
 
-  if (quote !== null) throw new Error(t("Chiudi le virgolette negli argomenti di avvio.", undefined));
+  if (quote !== null) throw new Error(t("Chiudi le virgolette negli argomenti di avvio."));
   if (active) args.push(current);
   return args;
 }

@@ -455,8 +455,12 @@ impl Drop for LaunchMonitor<'_> {
         if self.finished {
             return;
         }
-        let _ = terminate_child(&mut self.child);
-        let _ = finish_session(&mut self.session);
+        if let Err(error) = terminate_child(&mut self.child) {
+            crate::application_log::failure("launch_monitor_drop_terminate", error);
+        }
+        if let Some(error) = finish_session(&mut self.session) {
+            crate::application_log::failure("launch_monitor_drop_session", error);
+        }
         self.manager.set_state(
             &self.game_id,
             GameStatus::Idle,

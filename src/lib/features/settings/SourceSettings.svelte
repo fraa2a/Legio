@@ -23,7 +23,10 @@
     let stop: (() => void) | undefined;
     void observeSourceImportProgress(value => { progress = value; }).then(unlisten => {
       if (disposed) unlisten(); else stop = unlisten;
-    }).catch(() => { progress = null; });
+    }).catch((reason: unknown) => {
+      console.error("Could not observe source import progress", reason);
+      if (!disposed) progress = null;
+    });
     return () => { disposed = true; stop?.(); };
   });
 

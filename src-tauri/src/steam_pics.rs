@@ -49,51 +49,7 @@ impl PicsAssets {
         let common = info.get("common").unwrap_or(info);
         let mut paths = BTreeMap::new();
         if let Some(library) = common.get("library_assets_full") {
-            for (key, filenames) in [
-                ("library_logo", &["logo.png", "logo_2x.png"][..]),
-                (
-                    "library_capsule",
-                    &[
-                        "library_capsule.jpg",
-                        "library_capsule_2x.jpg",
-                        "library_600x900.jpg",
-                        "library_600x900_2x.jpg",
-                    ][..],
-                ),
-                (
-                    "library_hero",
-                    &["library_hero.jpg", "library_hero_2x.jpg"][..],
-                ),
-                ("library_hero_blur", &["library_hero_blur.jpg"][..]),
-                (
-                    "library_header",
-                    &["library_header.jpg", "library_header_2x.jpg"][..],
-                ),
-            ] {
-                for field in ["image", "image2x"] {
-                    let Some(image) = library
-                        .get(key)
-                        .and_then(|asset| asset.get(field))
-                        .and_then(|value| value.get_str("english"))
-                    else {
-                        continue;
-                    };
-                    let hash = image.split('/').next().unwrap_or_default();
-                    if !valid_hash(hash) {
-                        continue;
-                    }
-                    for filename in filenames {
-                        if image == hash || valid_asset_path(image, filename) {
-                            let path = format!("{hash}/{filename}");
-                            if filename.contains("_2x") == (field == "image2x") {
-                                paths.insert((*filename).to_owned(), path);
-                            } else {
-                                paths.entry((*filename).to_owned()).or_insert(path);
-                            }
-                        }
-                    }
-                }
-            }
+            collect_library_assets(library, &mut paths);
         }
         for (key, filename) in [
             ("header_image", "header.jpg"),
@@ -112,6 +68,61 @@ impl PicsAssets {
             paths.insert("clienticon.jpg".to_owned(), hash.to_owned());
         }
         Self(paths)
+    }
+}
+
+fn collect_library_assets(library: &VdfValue, paths: &mut BTreeMap<String, String>) {
+    const LIBRARY_ASSETS: &[(&str, &[&str])] = &[
+        ("library_logo", &["logo.png", "logo_2x.png"]),
+        (
+            "library_capsule",
+            &[
+                "library_capsule.jpg",
+                "library_capsule_2x.jpg",
+                "library_600x900.jpg",
+                "library_600x900_2x.jpg",
+            ],
+        ),
+        ("library_hero", &["library_hero.jpg", "library_hero_2x.jpg"]),
+        ("library_hero_blur", &["library_hero_blur.jpg"]),
+        (
+            "library_header",
+            &["library_header.jpg", "library_header_2x.jpg"],
+        ),
+    ];
+    for &(key, filenames) in LIBRARY_ASSETS {
+        let Some(asset) = library.get(key) else {
+            continue;
+        };
+        for field in ["image", "image2x"] {
+            let Some(image) = asset.get(field).and_then(|value| value.get_str("english")) else {
+                continue;
+            };
+            insert_library_asset_variants(paths, image, field == "image2x", filenames);
+        }
+    }
+}
+
+fn insert_library_asset_variants(
+    paths: &mut BTreeMap<String, String>,
+    image: &str,
+    is_2x: bool,
+    filenames: &[&str],
+) {
+    let hash = image.split('/').next().unwrap_or_default();
+    if !valid_hash(hash) {
+        return;
+    }
+    for &filename in filenames {
+        if image != hash && !valid_asset_path(image, filename) {
+            continue;
+        }
+        let path = format!("{hash}/{filename}");
+        if filename.contains("_2x") == is_2x {
+            paths.insert(filename.to_owned(), path);
+        } else {
+            paths.entry(filename.to_owned()).or_insert(path);
+        }
     }
 }
 

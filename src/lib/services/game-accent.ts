@@ -46,11 +46,6 @@ export function dominantPalette(pixels: ArrayLike<number>, limit = 4): string[] 
   return colors;
 }
 
-// Picks the most vivid hue of an RGBA pixel buffer. Returns null for grey or unreadable artwork.
-export function dominantColor(pixels: ArrayLike<number>): string | null {
-  return dominantPalette(pixels, 1)[0] ?? null;
-}
-
 export interface AccentGround {
   background: string;
   surface: string;

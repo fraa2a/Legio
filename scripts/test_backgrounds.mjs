@@ -28,7 +28,7 @@ const { load, resolveImports } = createModuleLoader({
   "@tauri-apps/plugin-dialog": dataModule("export const open = async () => null; export const save = async () => null;"),
   "src/lib/i18n": dataModule("export const t = value => value;"),
   "src/lib/services/theme-presets.json": dataModule("export default " + JSON.stringify(presetData)),
-  "src/lib/services/steam-details": dataModule("export const acquireSteamImage = () => ({ promise: new Promise(() => {}), release() {} });"),
+  "src/lib/services/steam-details": dataModule("export const acquireSteamImage = () => ({ promise: new Promise(() => {}), release() {} }); export const setArtworkDisplayWidth = () => {};"),
   "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {};"),
   "src/lib/stores/ambient-game": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const ambientSteamAppId = writable(null);`),
 });
