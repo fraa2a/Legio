@@ -3,6 +3,7 @@
 //! disposable and rewritten wholesale on every sync.
 
 use std::{
+    collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -1002,6 +1003,37 @@ fn package_categories(
         .map_err(database_error)
 }
 
+fn package_categories_for_page(
+    connection: &Connection,
+    community: &str,
+    full_names: &[&str],
+) -> Result<HashMap<String, Vec<String>>, String> {
+    if full_names.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let placeholders = vec!["?"; full_names.len()].join(", ");
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT full_name, category FROM package_categories
+             WHERE community = ? AND full_name IN ({placeholders})
+             ORDER BY full_name, category COLLATE NOCASE, category"
+        ))
+        .map_err(database_error)?;
+    let values = std::iter::once(community).chain(full_names.iter().copied());
+    let rows = statement
+        .query_map(params_from_iter(values), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(database_error)?;
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (full_name, category) = row.map_err(database_error)?;
+        by_name.entry(full_name).or_default().push(category);
+    }
+    Ok(by_name)
+}
+
 fn escape_like(term: &str) -> String {
     let mut escaped = String::with_capacity(term.len() + 2);
     for character in term.chars() {
@@ -1118,8 +1150,10 @@ fn search(
         .map_err(database_error)?
         .collect::<Result<_, _>>()
         .map_err(database_error)?;
+    let full_names: Vec<_> = items.iter().map(|item| item.full_name.as_str()).collect();
+    let mut by_name = package_categories_for_page(connection, community, &full_names)?;
     for item in &mut items {
-        item.categories = package_categories(connection, community, &item.full_name)?;
+        item.categories = by_name.remove(&item.full_name).unwrap_or_default();
     }
     Ok(PackagePage {
         total: to_unsigned(total),
@@ -1755,6 +1789,132 @@ mod tests {
         });
         assert_eq!(with_nsfw.len(), 4);
         assert!(!with_nsfw.contains(&"Dave-Adult_Mod".to_owned()));
+    }
+
+    #[test]
+    fn batches_page_categories() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        assert!(
+            package_categories_for_page(&connection, COMMUNITY, &[])
+                .unwrap()
+                .is_empty()
+        );
+        prepare_schema(&connection).unwrap();
+        let packages: Vec<_> = (0..MAX_PAGE_SIZE)
+            .map(|index| {
+                let name = format!("Mod_{index:03}");
+                let named_category = [name.as_str()];
+                let categories: &[&str] = match index {
+                    0 => &["zeta", "alpha", "Beta", "ALPHA"],
+                    1 => &[],
+                    _ => &named_category,
+                };
+                let raw = package(
+                    "Owner",
+                    &name,
+                    "2025-01-01T00:00:00+00:00",
+                    1,
+                    categories,
+                    (false, false),
+                    vec![version(&name, "1.0.0", 1, &[])],
+                );
+                parse_package(serde_json::from_value(raw).unwrap()).unwrap()
+            })
+            .collect();
+        let transaction = connection.transaction().unwrap();
+        insert_packages(&transaction, COMMUNITY, &packages).unwrap();
+        let mut other = packages.into_iter().next().unwrap();
+        other.categories = vec!["Other".to_owned()];
+        insert_packages(&transaction, "other", &[other]).unwrap();
+        transaction.commit().unwrap();
+
+        for (limit, offset, expected_size) in [(1, MAX_PAGE_SIZE, 0), (1, 0, 1), (200, 0, 200)] {
+            let query = PackageQuery {
+                sort: PackageSort::Alphabetical,
+                limit,
+                offset,
+                ..query()
+            };
+            let page = search(&connection, COMMUNITY, &query, &ExclusionList::default()).unwrap();
+            assert_eq!(page.total, u64::from(MAX_PAGE_SIZE));
+            assert_eq!(page.items.len(), expected_size);
+            for (index, item) in page.items.iter().enumerate() {
+                assert_eq!(item.full_name, format!("Owner-Mod_{index:03}"));
+                assert_eq!(
+                    item.categories,
+                    package_categories(&connection, COMMUNITY, &item.full_name).unwrap()
+                );
+            }
+            if let Some(first) = page.items.first() {
+                assert_eq!(first.categories, ["ALPHA", "alpha", "Beta", "zeta"]);
+            }
+            if let Some(second) = page.items.get(1) {
+                assert!(second.categories.is_empty());
+            }
+        }
+        let other_page = search(&connection, "other", &query(), &ExclusionList::default()).unwrap();
+        assert_eq!(other_page.total, 1);
+        assert_eq!(other_page.items[0].categories, ["Other"]);
+    }
+
+    #[test]
+    fn hydrates_filtered_pages() {
+        let fixture = Fixture::synced();
+        let connection = open_connection(&fixture.cache.inner.path).unwrap();
+        let check = |query: PackageQuery, total, names: &[&str]| {
+            let page = fixture.cache.search(COMMUNITY, &query).unwrap();
+            assert_eq!(page.total, total);
+            assert_eq!(page.items.len(), names.len());
+            for (item, &name) in page.items.iter().zip(names) {
+                assert_eq!(item.full_name, name);
+                assert_eq!(
+                    item.categories,
+                    package_categories(&connection, COMMUNITY, name).unwrap()
+                );
+            }
+        };
+        let alice = "Alice-Big_Mod";
+        let bob = "Bob-Small_Mod";
+        let erin = "Erin-zebra_tool";
+        let any = PackageQuery {
+            categories: vec!["Mods".to_owned(), "Tools".to_owned()],
+            category_mode: CategoryMode::Any,
+            ..query()
+        };
+        check(
+            PackageQuery {
+                category_mode: CategoryMode::All,
+                ..any.clone()
+            },
+            1,
+            &[alice],
+        );
+        check(
+            PackageQuery {
+                excluded_categories: vec!["Tools".to_owned()],
+                ..any.clone()
+            },
+            1,
+            &[bob],
+        );
+        for (sort, names) in [
+            (PackageSort::LastUpdated, [alice, erin]),
+            (PackageSort::MostDownloads, [alice, erin]),
+            (PackageSort::TopRated, [erin, alice]),
+            (PackageSort::Newest, [alice, erin]),
+            (PackageSort::Alphabetical, [bob, erin]),
+        ] {
+            check(
+                PackageQuery {
+                    sort,
+                    offset: 1,
+                    limit: 2,
+                    ..any.clone()
+                },
+                3,
+                &names,
+            );
+        }
     }
 
     #[test]
