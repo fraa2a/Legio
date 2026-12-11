@@ -388,7 +388,11 @@ fn run_application(
             app.manage(disk_usage::DiskUsageState::new(app.path().app_cache_dir()));
             app.manage(steam_details::DetailsFetchState::default());
             app.manage(steamgriddb::SteamGridDb::new(std::sync::Arc::new(
-                secret_store::SystemKeychain::new(steamgriddb::KEY_ACCOUNT),
+                secret_store::SystemKeychain::for_app(
+                    &app.config().identifier,
+                    !tauri::is_dev(),
+                    steamgriddb::KEY_ACCOUNT,
+                ),
             )));
             app.manage(game_artwork::GameArtworkStore::new(
                 app.path().app_data_dir().map_err(|error| error.to_string()),

@@ -1,14 +1,8 @@
 <script lang="ts">
   import { flushSync, onDestroy, onMount, untrack } from "svelte";
   import ArtworkScope from "../ui/ArtworkScope.svelte";
-  import DownloadsView from "../../features/downloads/DownloadsView.svelte";
   import HomeView from "../../features/home/HomeView.svelte";
-  import LibraryGameDetail from "../../features/library/LibraryGameDetail.svelte";
   import LibraryView from "../../features/library/LibraryView.svelte";
-  import PlaytimeRecapView from "../../features/recap/PlaytimeRecapView.svelte";
-  import StoreView from "../../features/store/StoreView.svelte";
-  import GameModsView from "../../features/modding/GameModsView.svelte";
-  import ModdingPage from "../../features/modding/ModdingPage.svelte";
   import { activeSection, playtimeRecapOpen, selectedGameId, selectedModGame } from "../../stores/navigation";
   import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
   import { logApplicationEvent } from "../../services/application-log";
@@ -99,19 +93,31 @@
         {#if displayedTarget === "home"}
           <HomeView />
         {:else if displayedTarget === recapTarget}
-          <PlaytimeRecapView />
+          {#await import("../../features/recap/PlaytimeRecapView.svelte") then { default: PlaytimeRecapView }}
+            <PlaytimeRecapView />
+          {/await}
         {:else if displayedTarget === "library"}
           <LibraryView />
         {:else if displayedTarget.startsWith(gamePrefix)}
-          <LibraryGameDetail gameId={displayedTarget.slice(gamePrefix.length)} />
+          {#await import("../../features/library/LibraryGameDetail.svelte") then { default: LibraryGameDetail }}
+            <LibraryGameDetail gameId={displayedTarget.slice(gamePrefix.length)} />
+          {/await}
         {:else if displayedTarget === "store"}
-          <StoreView />
+          {#await import("../../features/store/StoreView.svelte") then { default: StoreView }}
+            <StoreView />
+          {/await}
         {:else if displayedTarget === "mods"}
-          <ModdingPage />
+          {#await import("../../features/modding/ModdingPage.svelte") then { default: ModdingPage }}
+            <ModdingPage />
+          {/await}
         {:else if displayedTarget.startsWith(modsPrefix)}
-          <GameModsView gameId={displayedTarget.slice(modsPrefix.length)} />
+          {#await import("../../features/modding/GameModsView.svelte") then { default: GameModsView }}
+            <GameModsView gameId={displayedTarget.slice(modsPrefix.length)} />
+          {/await}
         {:else}
-          <DownloadsView />
+          {#await import("../../features/downloads/DownloadsView.svelte") then { default: DownloadsView }}
+            <DownloadsView />
+          {/await}
         {/if}
       </div>
     </ArtworkScope>

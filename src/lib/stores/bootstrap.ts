@@ -35,17 +35,23 @@ export function configureSteamScanInterval(minutes: number): void {
 }
 
 let appEvents: Promise<void> | null = null;
+const registeredEventListeners: Array<() => void> = [];
 
-// Registered once per session. A failed attempt is cleared so the next hydration can retry it.
+// Registered once per session. A failed attempt rolls back partial listeners so a retry stays clean.
 function startAppEvents(): Promise<void> {
   appEvents ??= (async () => {
-    await startQueueShutdown();
-    await listenDownloadsChanged(() => { void downloads.reload(); });
-    await listenGameUpdatesChanged(() => { void gameUpdates.reload(); void source.reload(); });
-  })().catch((error: unknown) => {
-    appEvents = null;
-    throw error;
-  });
+    const unlisteners: Array<() => void> = [];
+    try {
+      unlisteners.push(await startQueueShutdown());
+      unlisteners.push(await listenDownloadsChanged(() => { void downloads.reload(); }));
+      unlisteners.push(await listenGameUpdatesChanged(() => { void gameUpdates.reload(); void source.reload(); }));
+      registeredEventListeners.push(...unlisteners);
+    } catch (error: unknown) {
+      for (const unlisten of unlisteners) unlisten();
+      appEvents = null;
+      throw error;
+    }
+  })();
   return appEvents;
 }
 
@@ -76,7 +82,9 @@ export async function hydrateApp(): Promise<void> {
     playtime.load(),
   ]);
   startDownloadProgressPolling();
-  await startAppEvents();
+  await startAppEvents().catch((error: unknown) => {
+    console.warn("Could not subscribe to all startup events", error);
+  });
   if (get(settings).data.launchInLibrary) activeSection.set("library");
   const startup = get(appInfo).data;
   if (startup.startupLaunchGameId !== null) {
