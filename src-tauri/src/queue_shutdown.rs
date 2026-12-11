@@ -19,7 +19,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 enum Phase {
     Off,
     Waiting,
-    Countdown { ends_at: Instant },
+    Countdown {
+        ends_at: Instant,
+    },
     /// Countdown expired; waiting for the final lock-checked busy/cancel handoff.
     Firing,
     /// Point of no return: the power-off command is running and cannot be cancelled.
