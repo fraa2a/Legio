@@ -116,7 +116,7 @@ export async function rescanCurrentDirectory(): Promise<void> {
 function selectedExecutable(): string {
   const selected = get(manualImport).selectedPath;
   if (selected === null) {
-    throw new Error(t("Seleziona un eseguibile dalla scansione.", undefined));
+    throw new Error(t("Seleziona un eseguibile dalla scansione."));
   }
   return selected;
 }

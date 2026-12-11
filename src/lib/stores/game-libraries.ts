@@ -25,7 +25,7 @@ export async function onlyUsableLibrary(requiredBytes: number | null): Promise<G
 
 /** Asks for a folder and registers it as a library. Returns the library ID, or null when cancelled. */
 export async function pickAndAddLibrary(): Promise<string | null> {
-  const directory = await pickGameDirectory(null, t("Scegli dove creare la libreria", undefined));
+  const directory = await pickGameDirectory(null, t("Scegli dove creare la libreria"));
   if (directory === null) return null;
   const id = await addGameLibrary(directory);
   // A folder with an existing catalog brings its games along.

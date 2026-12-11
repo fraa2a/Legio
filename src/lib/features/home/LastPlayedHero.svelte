@@ -86,5 +86,5 @@
 </section>
 {#if artworkError !== null}<ErrorBanner message={t("Immagine del gioco: {0}", $language, [artworkError])} />{/if}
 {#if detailsState?.error && steamAppId !== null}
-  <ErrorBanner message={t("Dettagli del gioco: {0}", $language, [detailsState.error])} onRetry={() => { if (steamAppId !== null) void loadSteamDetails(steamAppId, false).catch(() => undefined); }} />
+  <ErrorBanner message={t("Dettagli del gioco: {0}", $language, [detailsState.error])} onRetry={() => { if (steamAppId !== null) void loadSteamDetails(steamAppId, "cache_or_fetch").catch(() => undefined); }} />
 {/if}

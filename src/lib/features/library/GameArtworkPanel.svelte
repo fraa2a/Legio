@@ -82,7 +82,7 @@
     try {
       await runAction(async () => {
         if (game.steamAppId !== null) {
-          await loadSteamDetails(game.steamAppId, true);
+          await loadSteamDetails(game.steamAppId, "force_refresh");
           await refreshSteamImages(game.steamAppId);
         }
         showToast(t("Immagini aggiornate.", $language), "success");

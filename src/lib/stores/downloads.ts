@@ -94,7 +94,7 @@ export const finishedDownloadCount = derived(
   (state) => state.data.filter((job) => isFinishedDownloadStatus(job.status)).length,
 );
 
-export const orderedDownloads = derived(downloads, (state) =>
+const orderedDownloads = derived(downloads, (state) =>
   [...state.data].sort(
     (left, right) =>
       (downloadState(left.status)?.rank ?? 4) - (downloadState(right.status)?.rank ?? 4),
@@ -205,7 +205,7 @@ export async function browseInstalledFolder(): Promise<void> {
 export async function saveBandwidthLimit(bytesPerSecond: number): Promise<void> {
   bandwidthLimitError.set(null);
   if (!Number.isSafeInteger(bytesPerSecond) || bytesPerSecond < 0) {
-    bandwidthLimitError.set(t("Il limite di banda deve essere un numero intero di byte al secondo.", undefined));
+    bandwidthLimitError.set(t("Il limite di banda deve essere un numero intero di byte al secondo."));
     return;
   }
   try {

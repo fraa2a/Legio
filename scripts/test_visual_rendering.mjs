@@ -128,7 +128,7 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
   const previousStart = document.startViewTransition;
   document.startViewTransition = () => { throw new Error("whole document snapshots must not be used"); };
   frames.clear();
-  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {}); export const logNavigationCheckpoint = () => new Promise(() => {});') };
+  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {});') };
   const emptyView = dataModule("export default () => {};");
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   const { load } = createModuleLoader(mocks);

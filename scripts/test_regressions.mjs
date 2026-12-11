@@ -65,24 +65,24 @@ test("Steam refresh survives older success and failure without losing cached dat
   const { steamDetails, loadSteamDetails } = await loadModule("../src/lib/stores/steam-details.ts", {
     "../services/steam-metadata": service, "../services/artwork-work": dataModule("export const isArtworkCancelled = () => false; export const createArtworkWork = () => ({ requestId: 'test', origin: 'visible', release() {} });"), "../utils/errors": errors,
   });
-  const old = loadSteamDetails(42, false);
-  const fresh = loadSteamDetails(42, true);
-  const joined = loadSteamDetails(42, false);
+  const old = loadSteamDetails(42, "cache_or_fetch");
+  const fresh = loadSteamDetails(42, "force_refresh");
+  const joined = loadSteamDetails(42, "cache_or_fetch");
   assert.equal(pending.length, 2, "another consumer shares the current native request");
   pending[1].resolve({ details: { name: "NEW" }, cachedAt: 2, stale: false });
   await Promise.all([fresh, joined]);
   pending[0].resolve({ details: { name: "OLD" }, cachedAt: 1, stale: true });
   await old;
   assert.equal(get(steamDetails)[42].details.name, "NEW");
-  const refresh = loadSteamDetails(42, true);
+  const refresh = loadSteamDetails(42, "force_refresh");
   pending[2].reject(new Error("offline"));
   await assert.rejects(refresh);
   assert.equal(get(steamDetails)[42].details.name, "NEW");
   assert.equal(get(steamDetails)[42].status, "ready");
   const { setLanguage } = await import(localeUrl);
-  const oldLanguage = loadSteamDetails(43, false);
+  const oldLanguage = loadSteamDetails(43, "cache_or_fetch");
   setLanguage("it");
-  const newLanguage = loadSteamDetails(43, false);
+  const newLanguage = loadSteamDetails(43, "cache_or_fetch");
   pending[4].resolve({ details: { name: "ITALIAN" }, cachedAt: 4, stale: false });
   await newLanguage;
   pending[3].resolve({ details: { name: "ENGLISH" }, cachedAt: 3, stale: false });

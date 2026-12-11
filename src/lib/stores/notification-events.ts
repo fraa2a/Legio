@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { updateState } from "../services/app-updater";
+import { updateState } from "./app-updater";
 import { toMessage } from "../utils/errors";
 import { downloads, retryJob } from "./downloads";
 import { dropNotificationRetry, recordNotification } from "./notifications";

@@ -17,7 +17,7 @@ export const launcherImport = writable<State>(initial());
 let scanId = 0;
 
 /** Only launchers with at least one detected game are offered. */
-export function groupsFromReports(reports: LauncherReport[]): LauncherGroup[] {
+function groupsFromReports(reports: LauncherReport[]): LauncherGroup[] {
   return reports.flatMap((report) => report.status === "found" && report.games.length > 0 ? [{ launcher: report.launcher, games: report.games }] : []);
 }
 

@@ -4,7 +4,7 @@ import { onWindowResized } from "./window";
 import { windowActive } from "../stores/window-activity";
 import { invoke } from "./invoke";
 
-export function getArtworkDisplayWidth(): Promise<number> {
+function getArtworkDisplayWidth(): Promise<number> {
   return invoke<number>("get_artwork_display_width");
 }
 

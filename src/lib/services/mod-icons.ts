@@ -21,14 +21,17 @@ function prune(): void {
 export function acquireModIcon(source: string): { url: string | null; ready: Promise<string>; release: () => void } {
   let entry = icons.get(source);
   if (entry === undefined) {
-    const created: CachedIcon = { promise: Promise.resolve(""), url: null, users: 0 };
-    created.promise = getModIcon(source).then((icon) => {
-      created.url = URL.createObjectURL(new Blob([icon.bytes], { type: icon.contentType }));
-      return created.url;
-    }).catch((error: unknown) => {
-      if (icons.get(source) === created) icons.delete(source);
-      throw error;
-    }).finally(prune);
+    const created: CachedIcon = {
+      url: null,
+      users: 0,
+      promise: getModIcon(source).then((icon) => {
+        created.url = URL.createObjectURL(new Blob([icon.bytes], { type: icon.contentType }));
+        return created.url;
+      }).catch((error: unknown) => {
+        if (icons.get(source) === created) icons.delete(source);
+        throw error;
+      }).finally(prune),
+    };
     icons.set(source, created);
     entry = created;
   }

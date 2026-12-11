@@ -200,7 +200,7 @@ async function track<T>(gameId: string, profileId: string, operation: () => Prom
       next.delete(profileId);
       return next;
     });
-    await refreshProfile(gameId, profileId).catch((error: unknown) => console.error(error));
+    await refreshProfile(gameId, profileId);
   }
 }
 

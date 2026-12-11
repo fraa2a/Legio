@@ -28,5 +28,5 @@ export async function announceInstalledVersion(): Promise<void> {
   const notes = pendingUpdateNotes?.version === current ? pendingUpdateNotes : null;
   const message = t("Legio è stato aggiornato alla versione {0}.", undefined, [current]);
   if (notes === null) showToast(message, "info");
-  else showToast(message, "info", { onRetry: () => openReleaseNotes(notes), retryLabel: t("Cosa c'è di nuovo", undefined), persistent: true });
+  else showToast(message, "info", { onRetry: () => openReleaseNotes(notes), retryLabel: t("Cosa c'è di nuovo"), persistent: true });
 }

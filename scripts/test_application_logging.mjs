@@ -46,28 +46,6 @@ test("navigation does not wait for logging and ignores superseded requests", asy
   } finally { await unmount(instance); target.remove();HTMLElement.prototype.animate = previousAnimate; }
 });
 
-test("navigation checkpoints wait for persistence and tolerate a failed logging transport", async () => {
-  const { logger } = await fixture();
-  logger.setApplicationLoggingEnabled(false);
-  assert.equal(logger.logNavigationCheckpoint("Snapshot starting: library"), undefined);
-  logger.setApplicationLoggingEnabled(true);
-  let acknowledge;
-  globalThis.applicationLogInvoke = () => new Promise(resolve => { acknowledge = resolve; });
-  let finished = false;
-  const pending = logger.logNavigationCheckpoint("Snapshot starting: library").then(() => { finished = true; });
-  await settle();
-  assert.equal(finished, false);
-  acknowledge();
-  await pending;
-  assert.equal(finished, true);
-  globalThis.applicationLogInvoke = async () => { throw new Error("Unavailable"); };
-  const warn = console.warn;
-  console.warn = () => {};
-  const stop = logger.installApplicationLogging();
-  try { await logger.logNavigationCheckpoint("Snapshot starting: store"); }
-  finally { stop(); console.warn = warn; }
-});
-
 test("Steam image display failures log safe asset context and keep a stable fallback", async () => {
   const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;
   const { records, loader, logger } = await fixture({

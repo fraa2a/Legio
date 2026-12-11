@@ -88,6 +88,10 @@ export function takeSourceLinks(): Promise<PendingSourceLinks> {
   return invoke<PendingSourceLinks>("take_source_links");
 }
 
+export function observeSourceLinks(callback: () => void): Promise<() => void> {
+  return listen("legio:source-link", () => callback());
+}
+
 export interface SourceImportProgress { operationId: string; processed: number; total: number }
 export function observeSourceImportProgress(callback: (progress: SourceImportProgress) => void): Promise<() => void> {
   return listen<SourceImportProgress>("source-import-progress", event => callback(event.payload));

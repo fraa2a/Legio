@@ -64,19 +64,17 @@ function retainMetadata(task: MetadataTask, consumer: ArtworkWork, owned: boolea
 
 export function loadSteamDetails(
   steamAppId: number,
-  policy: DetailsPolicy | boolean,
+  policy: DetailsPolicy = "cache_or_fetch",
   suppliedWork?: ArtworkWork,
 ): Promise<SteamDetailsResult> {
-  const actualPolicy = typeof policy === "boolean" ? (policy ? "force_refresh" : "cache_or_fetch") : policy;
   const consumer = suppliedWork ?? createArtworkWork("visible");
-  if (actualPolicy !== "force_refresh") {
+  if (policy !== "force_refresh") {
     const pending = inflight.get(steamAppId);
     if (pending !== undefined && !pending.work.signal?.aborted) return retainMetadata(pending, consumer, !suppliedWork);
   }
   const generation = (generations.get(steamAppId) ?? 0) + 1;
   generations.set(steamAppId, generation);
   const work = createArtworkWork(consumer.origin);
-  const task: MetadataTask = { promise: Promise.resolve({ details: null, cachedAt: null, stale: false }), work, consumers: new Set() };
   const abandoned = () => {
     if (generations.get(steamAppId) === generation) {
       const previous = get(steamDetails)[steamAppId];
@@ -84,11 +82,11 @@ export function loadSteamDetails(
     }
   };
   work.signal?.addEventListener("abort", abandoned, { once: true });
-  task.promise = (async () => {
+  const promise = (async () => {
     const previous = get(steamDetails)[steamAppId];
     patch(steamAppId, { status: previous?.details ? "ready" : "loading", error: null });
     try {
-      const result = await getSteamDetails(steamAppId, actualPolicy, work);
+      const result = await getSteamDetails(steamAppId, policy, work);
       if (generations.get(steamAppId) === generation && !work.signal?.aborted) patch(steamAppId, {
         status: result.details === null ? "empty" : "ready",
         details: result.details,
@@ -109,6 +107,7 @@ export function loadSteamDetails(
       if (generations.get(steamAppId) === generation) inflight.delete(steamAppId);
     }
   })();
+  const task: MetadataTask = { promise, work, consumers: new Set() };
   inflight.set(steamAppId, task);
   return retainMetadata(task, consumer, !suppliedWork);
 }
@@ -117,7 +116,9 @@ export function ensureSteamDetails(steamAppId: number): () => void {
   const existing = get(steamDetails)[steamAppId];
   if (existing !== undefined && (existing.status === "ready" || existing.status === "empty")) return () => {};
   const work = createArtworkWork("visible");
-  void loadSteamDetails(steamAppId, "cache_or_fetch", work).catch(() => undefined).finally(() => work.release());
+  void loadSteamDetails(steamAppId, "cache_or_fetch", work).catch((error: unknown) => {
+    if (!isArtworkCancelled(error)) console.error("Could not load Steam details", error);
+  }).finally(() => work.release());
   return () => work.release();
 }
 

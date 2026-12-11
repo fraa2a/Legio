@@ -71,7 +71,7 @@ export function getPlaytimeRecapYears(): Promise<number[]> {
 
 // Returns false when the person closes the save dialog.
 export async function exportPlaytimeRecapImage(pngBase64: string, defaultName: string): Promise<boolean> {
-  const path = await save({ title: t("Salva scheda", undefined), defaultPath: defaultName, filters: [{ name: "PNG", extensions: ["png"] }] });
+  const path = await save({ title: t("Salva scheda"), defaultPath: defaultName, filters: [{ name: "PNG", extensions: ["png"] }] });
   if (path === null) return false;
   await invoke<void>("save_playtime_recap_image", { path, pngBase64 });
   return true;

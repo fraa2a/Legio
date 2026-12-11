@@ -16,36 +16,38 @@ export function loadSteamTrailer(video: HTMLVideoElement, movie: SteamMovie, onE
     if (stream === undefined) fail(video.error?.message || "Media playback failed.");
   };
   video.addEventListener("error", nativeError);
-  async function load(): Promise<void> {
-    if (movie.hls !== null) {
-      const { default: Hls } = await import("hls.js");
-      if (disposed) return;
-      if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, maxBufferLength: 20, maxMaxBufferLength: 30 });
-        stream = hls;
-        let recoveries = 0;
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal || disposed || failed) return;
-          if (recoveries < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            recoveries++;
-            hls.startLoad(Number.isFinite(video.currentTime) ? video.currentTime : 0);
-          } else if (recoveries < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            recoveries++;
-            hls.recoverMediaError();
-          } else fail(data.details);
-        });
-        hls.loadSource(movie.hls);
-        hls.attachMedia(video);
-        return;
-      }
-      if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = movie.hls;
-        return;
-      }
-    }
+  function playFallback(): void {
     const file = movie.mp4 ?? movie.webm;
     if (file !== null) video.src = file;
     else fail("HLS playback is not supported by this browser.");
+  }
+  async function load(): Promise<void> {
+    if (movie.hls === null) {
+      playFallback();
+      return;
+    }
+    const { default: Hls } = await import("hls.js");
+    if (disposed) return;
+    if (!Hls.isSupported()) {
+      if (video.canPlayType("application/vnd.apple.mpegurl")) video.src = movie.hls;
+      else playFallback();
+      return;
+    }
+    const hls = new Hls({ enableWorker: false, maxBufferLength: 20, maxMaxBufferLength: 30 });
+    stream = hls;
+    let recoveries = 0;
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal || disposed || failed) return;
+      if (recoveries < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        recoveries++;
+        hls.startLoad(Number.isFinite(video.currentTime) ? video.currentTime : 0);
+      } else if (recoveries < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        recoveries++;
+        hls.recoverMediaError();
+      } else fail(data.details);
+    });
+    hls.loadSource(movie.hls);
+    hls.attachMedia(video);
   }
   void load().catch(error => fail(toMessage(error)));
   return () => {

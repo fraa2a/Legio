@@ -16,5 +16,5 @@ export function toMessage(error: unknown): string {
     const message = (error as { message: unknown }).message;
     if (typeof message === "string") return translate(message);
   }
-  return t("Errore sconosciuto", undefined);
+  return t("Errore sconosciuto");
 }
