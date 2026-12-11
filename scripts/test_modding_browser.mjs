@@ -208,8 +208,14 @@ test("installed mods open in their own tab set, including local mods", async () 
     button("Dettagli di BepInExPack").click(); await settle();
     assert.ok(shown().textContent.includes("5.4.0") && shown().textContent.includes("Loader"), "a loader missing from the catalog still opens");
 
-    button("switch").click(); await new Promise((resolve) => setTimeout(resolve, 350)); await settle();
+    button("switch").click(); await settle();
     assert.equal(target.querySelector("aside"), null, "the browser keeps its own, empty tab set");
+    const deadline = Date.now() + 3000;
+    while (button("Dettagli di More Suits") === undefined && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      await settle();
+    }
+    assert.ok(button("Dettagli di More Suits"), "debounced browser search renders the mod button");
     button("Dettagli di More Suits").click(); await settle();
     assert.deepEqual(tabs(), [["More Suits", "true"]]);
     assert.ok(shown().textContent.includes("Aggiorna a 2.0.0"), "the browser opens on the latest version");

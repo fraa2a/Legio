@@ -12,11 +12,10 @@
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
-  import { getModProfileSize, openModProfileFolder, type ModProfile } from "../../services/modding";
+  import { openModProfileFolder, type ModProfile } from "../../services/modding";
   import { launchStateByGame } from "../../stores/launch";
-  import { activeSection, selectedModGame, setLeaveGuard } from "../../stores/navigation";
+  import { activeSection, selectedModGame } from "../../stores/navigation";
   import {
-    bindGame,
     busyProfiles,
     cancelInstall,
     catalogFor,
@@ -24,20 +23,17 @@
     createProfile,
     deleteProfile,
     duplicateProfile,
-    ensureCatalog,
     installLoader,
     installProgress,
-    loadModdableGames,
-    loadOnce,
     modLaunchStatus,
     moddableGameById,
     moddableGames,
     modProfiles,
-    modUpdates,
     profileMods,
     renameProfile,
     selectProfile,
   } from "../../stores/modding";
+  import { createGameModsLifecycle, trackProfileSize } from "./game-mods-controller.svelte";
   import { showTitleBarContent } from "../../stores/title-bar";
   import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
@@ -66,14 +62,13 @@
   type Tab = "installed" | "browse" | "config";
   type NameDialog = { kind: "create" | "rename" | "duplicate" };
 
-  onMount(() => {
-    void loadModdableGames();
-    return setLeaveGuard((proceed) => {
-      if (!configDirty) return false;
-      discardAction = proceed;
-      return true;
-    });
+  const lifecycle = createGameModsLifecycle(gameId, {
+    isDirty: () => configDirty,
+    onDiscardRequest: (proceed) => { discardAction = proceed; },
+    onBindError: (message) => { actionError = message; },
   });
+
+  onMount(() => lifecycle.mount());
 
   const game = $derived($moddableGameById.get(gameId) ?? null);
   const gameState = $derived(game === null ? null : moddableGameState(game));
@@ -113,28 +108,25 @@
   // Opened mods stay while switching sections of this game and refer to its Thunderstore community.
   let modTabs = $state<ModTabs>(emptyModTabs);
   let installedTabs = $state<ModTabs>(emptyModTabs);
-  let autoBindAttempted = false;
 
   // A game opened through its Steam match is bound on first visit, so profiles can be created right away.
   $effect(() => {
     const target = game;
-    if (target === null || target.binding !== null || gameState !== "ready" || target.ecosystemGameId === null) return;
+    if (target === null) return;
+    const state = gameState;
+    const hasBinding = target.binding !== null;
     const ecosystem = target.ecosystemGameId;
-    untrack(() => {
-      if (autoBindAttempted) return;
-      autoBindAttempted = true;
-      bindGame(gameId, ecosystem).catch((error: unknown) => (actionError = toMessage(error)));
-    });
+    untrack(() => lifecycle.syncBinding(state, hasBinding, ecosystem));
   });
 
   $effect(() => {
-    if (game === null || game.binding === null) return;
-    loadOnce(profiles);
-    void launchStatus.load();
+    if (game === null) return;
+    const hasBinding = game.binding !== null;
+    untrack(() => lifecycle.syncGameResources(hasBinding));
   });
 
   $effect(() => {
-    if (ecosystemGameId !== null) void ensureCatalog(ecosystemGameId);
+    lifecycle.syncCatalog(ecosystemGameId);
   });
 
   $effect(() => {
@@ -148,7 +140,7 @@
   $effect(() => {
     void syncedAt;
     const current = profile;
-    if (current !== null) untrack(() => void modUpdates(current.id).reload());
+    untrack(() => lifecycle.refreshUpdates(current));
   });
 
   $effect(() => {
@@ -164,19 +156,7 @@
     const current = profile;
     void $mods?.data;
     void busy;
-    if (current === null) {
-      profileSize = null;
-      return;
-    }
-    let cancelled = false;
-    getModProfileSize(current.id).then(
-      (bytes) => { if (!cancelled) profileSize = bytes; },
-      (error: unknown) => {
-        console.warn("Could not measure the mod profile", error);
-        if (!cancelled) profileSize = null;
-      },
-    );
-    return () => { cancelled = true; };
+    return trackProfileSize(current?.id ?? null, (bytes) => { profileSize = bytes; });
   });
 
   async function run(action: () => Promise<void>): Promise<void> {
