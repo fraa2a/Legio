@@ -12,21 +12,17 @@
   import SelectField from "../../components/ui/SelectField.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import { launchStateByGame } from "../../stores/launch";
-  import { activeSection, selectedModGame, setLeaveGuard } from "../../stores/navigation";
+  import { activeSection, selectedModGame } from "../../stores/navigation";
   import {
     bindGame,
     busyProfiles,
     catalogFor,
     catalogs,
-    ensureCatalog,
     installProgress,
-    loadModdableGames,
-    loadOnce,
     modLaunchStatus,
     moddableGameById,
     moddableGames,
     modProfiles,
-    modUpdates,
     profileMods,
   } from "../../stores/modding";
   import { showTitleBarContent } from "../../stores/title-bar";
@@ -76,10 +72,7 @@
     language: () => $language,
   });
 
-  onMount(() => {
-    void loadModdableGames();
-    return setLeaveGuard(controller.guardLeave);
-  });
+  onMount(() => controller.mount());
 
   // A game opened through its Steam match is bound on first visit, so profiles can be created right away.
   $effect(() => {
@@ -91,13 +84,13 @@
   });
 
   $effect(() => {
-    if (game === null || game.binding === null) return;
-    loadOnce(profiles);
-    void launchStatus.load();
+    if (game === null) return;
+    const hasBinding = game.binding !== null;
+    untrack(() => controller.syncGameResources(hasBinding));
   });
 
   $effect(() => {
-    if (ecosystemGameId !== null) void ensureCatalog(ecosystemGameId);
+    controller.syncCatalog(ecosystemGameId);
   });
 
   $effect(() => {
@@ -108,7 +101,7 @@
   $effect(() => {
     void syncedAt;
     const current = profile;
-    if (current !== null) untrack(() => void modUpdates(current.id).reload());
+    untrack(() => controller.refreshUpdates(current));
   });
 
   $effect(() => {

@@ -6,12 +6,18 @@ import {
   createProfile,
   deleteProfile,
   duplicateProfile,
+  ensureCatalog,
   installLoader,
+  loadModdableGames,
+  loadOnce,
+  modLaunchStatus,
   modProfiles,
+  modUpdates,
   profileMods,
   renameProfile,
   selectProfile,
 } from "../../stores/modding";
+import { setLeaveGuard } from "../../stores/navigation";
 import { showToast } from "../../stores/toast";
 import { toMessage } from "../../utils/errors";
 import { describeModdingError } from "../../utils/modding-errors";
@@ -54,6 +60,26 @@ export class GameModsController {
   constructor(ctx: GameModsContext) {
     this.#ctx = ctx;
   }
+
+  mount = (): (() => void) => {
+    void loadModdableGames();
+    return setLeaveGuard(this.guardLeave);
+  };
+
+  syncGameResources = (hasBinding: boolean): void => {
+    if (!hasBinding) return;
+    const gameId = this.#ctx.gameId();
+    loadOnce(modProfiles(gameId));
+    void modLaunchStatus(gameId).load();
+  };
+
+  syncCatalog = (ecosystemGameId: string | null): void => {
+    if (ecosystemGameId !== null) void ensureCatalog(ecosystemGameId);
+  };
+
+  refreshUpdates = (profile: ModProfile | null): void => {
+    if (profile !== null) void modUpdates(profile.id).reload();
+  };
 
   openTab = (next: ModTab): void => {
     this.tab = next;
