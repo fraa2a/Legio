@@ -2045,10 +2045,10 @@ mod tests {
             "queued-job",
             crate::download_queue::DownloadStatus::Queued,
         )
-            .size(4)
-            .library(&added)
-            .insert(&database)
-            .unwrap();
+        .size(4)
+        .library(&added)
+        .insert(&database)
+        .unwrap();
         let mut uninstall_called = false;
         let error = remove_with(&database, &added, &default_root, || {
             uninstall_called = true;
@@ -2058,7 +2058,10 @@ mod tests {
             })
         })
         .unwrap_err();
-        assert_eq!(error, "Finish or cancel the downloads for this library first");
+        assert_eq!(
+            error,
+            "Finish or cancel the downloads for this library first"
+        );
         assert!(!uninstall_called);
         drop(database);
         fs::remove_dir_all(directory).unwrap();
