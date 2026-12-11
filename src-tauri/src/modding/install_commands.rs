@@ -582,13 +582,8 @@ async fn prefetch_requests(
                 InstallStage::Downloading,
                 position,
             ));
-            let on_progress = download_progress_callback(
-                &app,
-                operation_id,
-                &profile_id,
-                &package.id,
-                position,
-            );
+            let on_progress =
+                download_progress_callback(&app, operation_id, &profile_id, &package.id, position);
             http.download_to_file(
                 &package.download_url,
                 archive.path(),

@@ -95,10 +95,7 @@ fn collect_library_assets(library: &VdfValue, paths: &mut BTreeMap<String, Strin
             continue;
         };
         for field in ["image", "image2x"] {
-            let Some(image) = asset
-                .get(field)
-                .and_then(|value| value.get_str("english"))
-            else {
+            let Some(image) = asset.get(field).and_then(|value| value.get_str("english")) else {
                 continue;
             };
             insert_library_asset_variants(paths, image, field == "image2x", filenames);

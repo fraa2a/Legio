@@ -65,7 +65,10 @@ pub fn scan(roots: &[LutrisRoot]) -> LauncherOutcome {
     conclude(seen, games, problems)
 }
 
-fn read_root(root: &LutrisRoot, problems: &mut Vec<String>) -> Result<Vec<DetectedGame>, SourceError> {
+fn read_root(
+    root: &LutrisRoot,
+    problems: &mut Vec<String>,
+) -> Result<Vec<DetectedGame>, SourceError> {
     let connection = open_database(&root.data.join("pga.db"))?;
     let unreadable = |_| SourceError::Unreadable("unsupported database layout".to_owned());
     let mut statement = connection

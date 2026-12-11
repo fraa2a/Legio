@@ -1371,8 +1371,12 @@ mod tests {
                     "UPDATE games SET executable_path=?2,installation_root=?3 WHERE id=?1",
                     params![
                         game.id,
-                        directory.join("games/Game/game.exe").to_string_lossy(),
-                        directory.join("games/Game").to_string_lossy()
+                        directory
+                            .join("games")
+                            .join("Game")
+                            .join("game.exe")
+                            .to_string_lossy(),
+                        directory.join("games").join("Game").to_string_lossy()
                     ],
                 )
                 .map_err(database_error)?;

@@ -704,7 +704,10 @@ fn encode_optional_json<T: Serialize>(
     value: &Option<T>,
     label: &str,
 ) -> Result<Option<String>, String> {
-    value.as_ref().map(|item| encode_json(item, label)).transpose()
+    value
+        .as_ref()
+        .map(|item| encode_json(item, label))
+        .transpose()
 }
 
 fn decode_optional_json<T: for<'de> Deserialize<'de>>(

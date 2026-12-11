@@ -96,7 +96,8 @@ fn enqueue_offer(
     library_id: Option<&str>,
 ) -> Result<DownloadJob, String> {
     app.state::<DownloadQueueState>().directory()?;
-    let database = app.state::<DatabaseState>().database()?;
+    let database_state = app.state::<DatabaseState>();
+    let database = database_state.database()?;
     if let Some(library) = library_id {
         crate::game_library::library_root(database, library)?;
     }

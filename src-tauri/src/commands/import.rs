@@ -30,8 +30,11 @@ pub async fn scan_launcher_games() -> Result<Vec<crate::launcher_import::Launche
 }
 
 fn application_menu_warning(app: &AppHandle, game: &Game) -> Option<String> {
-    crate::desktop_shortcuts::create_application_menu(app, game)
-        .unwrap_or_else(|error| Some(format!("Could not create application-menu shortcut: {error}")))
+    crate::desktop_shortcuts::create_application_menu(app, game).unwrap_or_else(|error| {
+        Some(format!(
+            "Could not create application-menu shortcut: {error}"
+        ))
+    })
 }
 
 #[tauri::command]

@@ -7,7 +7,9 @@ export function isArtworkCancelled(error: unknown): boolean {
 
 export async function invoke<T>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   try {
-    return await nativeInvoke<T>(command, args, options);
+    return await (options === undefined
+      ? (args === undefined ? nativeInvoke<T>(command) : nativeInvoke<T>(command, args))
+      : nativeInvoke<T>(command, args, options));
   } catch (error) {
     if (!isArtworkCancelled(error)) logApplicationEvent("error", "command_error", `${command}: ${describeApplicationError(error)}`, applicationErrorStack(error));
     throw error;

@@ -661,11 +661,8 @@ fn setup_services(
         app.path().app_data_dir().map_err(|error| error.to_string()),
     ));
     app.manage(
-        network::NetworkState::new(
-            &app.package_info().version.to_string(),
-            diagnostics.clone(),
-        )
-        .map_err(std::io::Error::other)?,
+        network::NetworkState::new(&app.package_info().version.to_string(), diagnostics.clone())
+            .map_err(std::io::Error::other)?,
     );
     let modding_paths = modding::paths::ModdingPaths::new(&app.path().app_data_dir()?);
     let thunderstore = modding::thunderstore_http::ThunderstoreHttp::new(

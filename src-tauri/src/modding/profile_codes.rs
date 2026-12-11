@@ -121,9 +121,8 @@ async fn fetch_with_retry(
         match http.try_get_bytes(&url, MAX_RESPONSE_BYTES).await {
             Ok(body) => {
                 return tokio::task::spawn_blocking(move || {
-                    let payload = String::from_utf8(body).map_err(|_| {
-                        "The profile data is not in the r2modman format".to_owned()
-                    })?;
+                    let payload = String::from_utf8(body)
+                        .map_err(|_| "The profile data is not in the r2modman format".to_owned())?;
                     decode_profile_payload(&payload)
                 })
                 .await
