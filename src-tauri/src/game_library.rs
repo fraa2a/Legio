@@ -2034,7 +2034,13 @@ mod tests {
         let default_root = directory.join("games");
         let extra = directory.join("extra");
         fs::create_dir_all(&extra).unwrap();
-        let added = add(&database, &extra, &directory, &[default_root.clone()]).unwrap();
+        let added = add(
+            &database,
+            &extra,
+            &directory,
+            std::slice::from_ref(&default_root),
+        )
+        .unwrap();
         crate::download_queue::store::TestDownload::new(
             "queued-job",
             crate::download_queue::DownloadStatus::Queued,
