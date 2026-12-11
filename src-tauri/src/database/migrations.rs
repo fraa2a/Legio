@@ -452,6 +452,14 @@ const MIGRATIONS: &[(i64, Migration)] = &[
              );",
         ),
     ),
+    (
+        45,
+        Migration::AddColumn(
+            "mod_profiles",
+            "is_staging",
+            "INTEGER NOT NULL DEFAULT 0 CHECK (is_staging IN (0, 1))",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
@@ -485,15 +493,6 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         }
         transaction
             .pragma_update(None, "user_version", target)
-            .map_err(database_error)?;
-    }
-    if version < 45 {
-        transaction
-            .execute_batch(
-                "ALTER TABLE mod_profiles
-                 ADD COLUMN is_staging INTEGER NOT NULL DEFAULT 0 CHECK (is_staging IN (0, 1));
-                 PRAGMA user_version = 45;",
-            )
             .map_err(database_error)?;
     }
     transaction.commit().map_err(database_error)
