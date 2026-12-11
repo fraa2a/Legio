@@ -34,7 +34,7 @@
     renameProfile,
     selectProfile,
   } from "../../stores/modding";
-  import { createGameModsLifecycle, trackProfileSize } from "./game-mods-controller.svelte";
+  import { createGameModsLifecycle, trackProfileSize } from "./game-mods-controller";
   import { showTitleBarContent } from "../../stores/title-bar";
   import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
