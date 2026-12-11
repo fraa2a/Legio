@@ -947,8 +947,16 @@ mod tests {
     #[test]
     fn refuses_swap_when_unreconciled_backup_exists() {
         let env = Env::new();
-        let target = env.database.mod_profiles(&env.game_id).unwrap().pop().unwrap();
-        let built = env.database.create_mod_profile(&env.game_id, "Staging", 0).unwrap();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
@@ -965,8 +973,16 @@ mod tests {
     #[test]
     fn recovers_interrupted_swap_after_first_rename() {
         let env = Env::new();
-        let target = env.database.mod_profiles(&env.game_id).unwrap().pop().unwrap();
-        let built = env.database.create_mod_profile(&env.game_id, "Staging", 0).unwrap();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
@@ -988,8 +1004,16 @@ mod tests {
     #[test]
     fn recovers_interrupted_swap_after_second_rename() {
         let env = Env::new();
-        let target = env.database.mod_profiles(&env.game_id).unwrap().pop().unwrap();
-        let built = env.database.create_mod_profile(&env.game_id, "Staging", 0).unwrap();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
@@ -1011,8 +1035,16 @@ mod tests {
     #[test]
     fn cleans_up_backup_when_restarting_after_commit() {
         let env = Env::new();
-        let target = env.database.mod_profiles(&env.game_id).unwrap().pop().unwrap();
-        let built = env.database.create_mod_profile(&env.game_id, "Staging", 0).unwrap();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
         std::fs::create_dir_all(&target_dir).unwrap();
