@@ -189,6 +189,14 @@ pub async fn add_game_library(app: AppHandle, directory: String) -> Result<Strin
     .await
 }
 
+fn preflight_removal(app: &AppHandle, id: &str) -> Result<(), String> {
+    let manager = app.state::<GameLaunchManager>();
+    let _operation = manager.operation()?;
+    require_idle_games(app)?;
+    let default_root = default_library_root(app)?;
+    crate::game_library::preflight_removal(app.state::<DatabaseState>().database()?, id, &default_root)
+}
+
 /// Empties the library, then forgets it. A game that cannot be moved or
 /// uninstalled stops the removal and keeps the library.
 #[tauri::command]
@@ -199,6 +207,7 @@ pub async fn remove_game_library(
 ) -> Result<crate::game_library::LibraryRemovalOutcome, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Library", move || {
+        preflight_removal(&app, &id)?;
         let outcome = crate::game_library::empty(&app, &id, &removal)?;
         if outcome.failure.is_none() {
             let manager = app.state::<GameLaunchManager>();
