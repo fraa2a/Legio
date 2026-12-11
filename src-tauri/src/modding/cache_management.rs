@@ -98,17 +98,13 @@ fn clear_packages(paths: &ModdingPaths) -> Result<(), String> {
     }
     let discarded = TempPath::new(paths, "-cache")?;
     match fs::rename(&cache, discarded.path()) {
-        Ok(()) => remove_directory(discarded.path()),
+        Ok(()) => {
+            // Disarm TempPath so Drop does not retry and double-log on failure.
+            let moved = discarded.keep();
+            remove_directory(&moved)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Could not clear the mod cache: {error}")),
-    }
-}
-
-fn clear_files(paths: &ModdingPaths, kind: ModCacheKind) -> Result<(), String> {
-    match kind {
-        ModCacheKind::Packages => clear_packages(paths),
-        ModCacheKind::Icons => remove_directory(&paths.icon_cache_dir()),
-        ModCacheKind::Catalog => Err("The catalog is not a folder".to_owned()),
     }
 }
 
@@ -128,7 +124,8 @@ pub async fn clear_mod_cache(app: tauri::AppHandle, kind: ModCacheKind) -> Resul
         }
         match kind {
             ModCacheKind::Catalog => app.state::<PackageCache>().clear(),
-            ModCacheKind::Packages | ModCacheKind::Icons => clear_files(paths, kind),
+            ModCacheKind::Packages => clear_packages(paths),
+            ModCacheKind::Icons => remove_directory(&paths.icon_cache_dir()),
         }?;
         crate::application_log::state_change("mod_cache_cleared", &format!("{kind:?}"));
         Ok(())
@@ -161,9 +158,9 @@ mod tests {
             .unwrap();
         write(&profile.join("BepInEx/plugins/Mod.dll"), 1);
 
-        clear_files(&paths, ModCacheKind::Packages).unwrap();
-        clear_files(&paths, ModCacheKind::Icons).unwrap();
-        clear_files(&paths, ModCacheKind::Icons).unwrap();
+        clear_packages(&paths).unwrap();
+        remove_directory(&paths.icon_cache_dir()).unwrap();
+        remove_directory(&paths.icon_cache_dir()).unwrap();
 
         assert!(!paths.package_cache_root().exists());
         assert!(!paths.icon_cache_dir().exists());

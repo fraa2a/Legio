@@ -41,12 +41,24 @@ pub fn scan(roots: &[PathBuf]) -> LauncherOutcome {
     let mut problems = Vec::new();
     let mut seen = false;
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                seen = true;
+                problems.push(format!("{}: {:?}", root.display(), error.kind()));
+                continue;
+            }
         };
         seen = true;
         for entry in entries.take(MAX_BOTTLES) {
-            let Ok(entry) = entry else { continue };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    problems.push(format!("{}: {:?}", root.display(), error.kind()));
+                    continue;
+                }
+            };
             // Links could point outside the Bottles folder.
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;

@@ -50,7 +50,7 @@ pub fn scan(roots: &[LutrisRoot]) -> LauncherOutcome {
     let mut problems = Vec::new();
     let mut seen = false;
     for root in roots {
-        match read_root(root) {
+        match read_root(root, &mut problems) {
             Ok(found) => {
                 seen = true;
                 games.extend(found);
@@ -65,7 +65,7 @@ pub fn scan(roots: &[LutrisRoot]) -> LauncherOutcome {
     conclude(seen, games, problems)
 }
 
-fn read_root(root: &LutrisRoot) -> Result<Vec<DetectedGame>, SourceError> {
+fn read_root(root: &LutrisRoot, problems: &mut Vec<String>) -> Result<Vec<DetectedGame>, SourceError> {
     let connection = open_database(&root.data.join("pga.db"))?;
     let unreadable = |_| SourceError::Unreadable("unsupported database layout".to_owned());
     let mut statement = connection
@@ -97,9 +97,15 @@ fn read_root(root: &LutrisRoot) -> Result<Vec<DetectedGame>, SourceError> {
             .filter(|value| is_safe_name(value))
             .and_then(|value| {
                 let path = root.config.join("games").join(format!("{value}.yml"));
-                read_text_within(&root.config, &path, MAX_YAML_BYTES).ok()
-            })
-            .map(|text| YamlScalars::parse(&text));
+                match read_text_within(&root.config, &path, MAX_YAML_BYTES) {
+                    Ok(text) => Some(YamlScalars::parse(&text)),
+                    Err(SourceError::Missing) => None,
+                    Err(SourceError::Unreadable(reason)) => {
+                        problems.push(format!("games/{value}.yml: {reason}"));
+                        None
+                    }
+                }
+            });
         let directory = directory.as_deref().and_then(existing_dir);
         let executable = yaml
             .as_ref()

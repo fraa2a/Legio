@@ -34,8 +34,21 @@ impl TempPath {
         Ok(Self(temp.join(format!("{}{suffix}", Uuid::new_v4()))))
     }
 
+    pub(crate) async fn new_async(paths: &ModdingPaths, suffix: &str) -> Result<Self, String> {
+        let temp = paths.temp_dir();
+        tokio::fs::create_dir_all(&temp)
+            .await
+            .map_err(|error| format!("Cannot create the temporary folder: {error}"))?;
+        Ok(Self(temp.join(format!("{}{suffix}", Uuid::new_v4()))))
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Moves the tracked path out, leaving `self` disarmed.
+    pub(crate) fn take(&mut self) -> Self {
+        Self(std::mem::take(&mut self.0))
     }
 
     /// Leaves the path on disk instead of removing it when dropped.
@@ -46,6 +59,9 @@ impl TempPath {
 
 impl Drop for TempPath {
     fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return;
+        }
         let result = if self.0.is_dir() {
             fs::remove_dir_all(&self.0)
         } else if self.0.exists() {

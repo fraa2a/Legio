@@ -210,25 +210,13 @@ impl Online<'_> {
         destination: &Path,
         position: (usize, usize),
     ) -> Result<(), String> {
-        let emit = progress_emitter(self.app, self.operation_id.clone());
-        let mut last_report: Option<Instant> = None;
-        let on_progress = |received: u64, total: Option<u64>| {
-            let finished = total == Some(received);
-            if !finished && last_report.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
-                return;
-            }
-            last_report = Some(Instant::now());
-            emit(&InstallProgress {
-                downloaded_bytes: Some(received),
-                total_bytes: total,
-                ..InstallProgress::new(
-                    profile_id,
-                    Some(&package.id),
-                    InstallStage::Downloading,
-                    position,
-                )
-            });
-        };
+        let on_progress = download_progress_callback(
+            self.app,
+            self.operation_id.clone(),
+            profile_id,
+            &package.id,
+            position,
+        );
         // Runs on a blocking thread, never on an executor thread.
         tauri::async_runtime::block_on(self.http.download_to_file(
             &package.download_url,
@@ -238,6 +226,56 @@ impl Online<'_> {
             self.cancel.clone(),
         ))
         .map_err(|error| error.to_string())
+    }
+}
+
+fn download_progress_callback<'a>(
+    app: &AppHandle,
+    operation_id: Option<String>,
+    profile_id: &'a str,
+    package_id: &'a PackageVersionId,
+    position: (usize, usize),
+) -> impl FnMut(u64, Option<u64>) + Send + use<'a> {
+    let emit = progress_emitter(app, operation_id);
+    let mut last_report: Option<Instant> = None;
+    move |received: u64, total_bytes: Option<u64>| {
+        let finished = total_bytes == Some(received);
+        if !finished && last_report.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+            return;
+        }
+        last_report = Some(Instant::now());
+        emit(&InstallProgress {
+            downloaded_bytes: Some(received),
+            total_bytes,
+            ..InstallProgress::new(
+                profile_id,
+                Some(package_id),
+                InstallStage::Downloading,
+                position,
+            )
+        });
+    }
+}
+
+/// Drops a `TempPath` on the blocking pool if it was not moved there first.
+struct AsyncTempPath(TempPath);
+
+impl AsyncTempPath {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn into_blocking(mut self) -> TempPath {
+        self.0.take()
+    }
+}
+
+impl Drop for AsyncTempPath {
+    fn drop(&mut self) {
+        let temp = self.0.take();
+        if !temp.path().as_os_str().is_empty() {
+            tauri::async_runtime::spawn_blocking(move || drop(temp));
+        }
     }
 }
 
@@ -433,53 +471,31 @@ fn find_updates(
     Ok(updates)
 }
 
-/// Updates the named mods, or every mod with an update when `full_names` is
-/// absent, to their latest catalog version. Disabled mods stay disabled.
-fn update_from_catalog(
-    app: &AppHandle,
-    ctx: &ModdingContext<'_>,
+/// Update requests for the named mods, or every mod with an update when
+/// `full_names` is absent.
+fn update_requests(
+    database: &Database,
+    cache: &PackageCache,
     community: &str,
     profile_id: &str,
     full_names: Option<&[String]>,
-    operation_id: Option<&str>,
-) -> Result<InstallOutcome, String> {
+) -> Result<Vec<InstallRequest>, String> {
     let wanted: Option<HashSet<String>> =
         full_names.map(|names| names.iter().map(|name| name.to_lowercase()).collect());
-    let requests = find_updates(
-        ctx.database,
-        &app.state::<PackageCache>(),
-        community,
-        profile_id,
-    )?
-    .into_iter()
-    .filter(|update| {
-        wanted
-            .as_ref()
-            .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
-    })
-    .map(|update| {
-        Ok(InstallRequest {
-            package: update.full_name.parse()?,
-            version: Some(update.latest_version.parse()?),
+    find_updates(database, cache, community, profile_id)?
+        .into_iter()
+        .filter(|update| {
+            wanted
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
         })
-    })
-    .collect::<Result<Vec<_>, String>>()?;
-    if requests.is_empty() {
-        return Ok(InstallOutcome {
-            installed: Vec::new(),
-            skipped: Vec::new(),
-            warnings: Vec::new(),
-        });
-    }
-    install_from_catalog(
-        app,
-        ctx,
-        community,
-        profile_id,
-        operation_id,
-        &requests,
-        ResolveMode::Latest,
-    )
+        .map(|update| {
+            Ok(InstallRequest {
+                package: update.full_name.parse()?,
+                version: Some(update.latest_version.parse()?),
+            })
+        })
+        .collect()
 }
 
 /// Downloads and extracts uncached packages from `requests` asynchronously with
@@ -552,10 +568,13 @@ async fn prefetch_requests(
         tasks.spawn(async move {
             let _permit = permit;
             let target = package_dir(&paths, &package.id, PackageOrigin::Thunderstore);
-            if target.is_dir() {
+            if tokio::fs::metadata(&target)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+            {
                 return Ok(());
             }
-            let archive = TempPath::new(&paths, ".zip")?;
+            let archive = AsyncTempPath(TempPath::new_async(&paths, ".zip").await?);
             let emit = progress_emitter(&app, operation_id.clone());
             emit(&InstallProgress::new(
                 &profile_id,
@@ -563,24 +582,13 @@ async fn prefetch_requests(
                 InstallStage::Downloading,
                 position,
             ));
-            let mut last_report: Option<Instant> = None;
-            let on_progress = |received: u64, total_bytes: Option<u64>| {
-                let finished = total_bytes == Some(received);
-                if !finished && last_report.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
-                    return;
-                }
-                last_report = Some(Instant::now());
-                emit(&InstallProgress {
-                    downloaded_bytes: Some(received),
-                    total_bytes,
-                    ..InstallProgress::new(
-                        &profile_id,
-                        Some(&package.id),
-                        InstallStage::Downloading,
-                        position,
-                    )
-                });
-            };
+            let on_progress = download_progress_callback(
+                &app,
+                operation_id,
+                &profile_id,
+                &package.id,
+                position,
+            );
             http.download_to_file(
                 &package.download_url,
                 archive.path(),
@@ -596,6 +604,7 @@ async fn prefetch_requests(
                 InstallStage::Extracting,
                 position,
             ));
+            let archive = archive.into_blocking();
             tauri::async_runtime::spawn_blocking(move || {
                 let stage = stage_archive(&paths, archive.path())?;
                 drop(archive);
@@ -622,16 +631,13 @@ async fn prefetch_requests(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn install_mods(
+async fn prefetch_and_install(
     app: AppHandle,
+    schema: Arc<EcosystemSchema>,
     profile_id: String,
-    packages: Vec<ModRequest>,
     operation_id: Option<String>,
+    requests: Vec<InstallRequest>,
 ) -> Result<ModInstallResult, String> {
-    let requests = parse_requests(&packages)?;
-    let schema = app.state::<EcosystemStore>().schema().await?;
-    ensure_catalog(&app, &schema, &profile_id).await?;
     prefetch_requests(
         &app,
         &profile_id,
@@ -663,6 +669,19 @@ pub async fn install_mods(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn install_mods(
+    app: AppHandle,
+    profile_id: String,
+    packages: Vec<ModRequest>,
+    operation_id: Option<String>,
+) -> Result<ModInstallResult, String> {
+    let requests = parse_requests(&packages)?;
+    let schema = app.state::<EcosystemStore>().schema().await?;
+    ensure_catalog(&app, &schema, &profile_id).await?;
+    prefetch_and_install(app, schema, profile_id, operation_id, requests).await
 }
 
 /// Installs the newest version of the game's mod loader into the profile.
@@ -697,38 +716,7 @@ pub async fn install_mod_loader(
         )
     })
     .await?;
-    let requests = [request];
-    prefetch_requests(
-        &app,
-        &profile_id,
-        operation_id.as_deref(),
-        &requests,
-        ResolveMode::Latest,
-    )
-    .await?;
-    run_modding(app, move |app, database, paths, locks| {
-        require_profile_not_running(app, database, paths, &profile_id)?;
-        with_game_rules(
-            database,
-            paths,
-            locks,
-            &schema,
-            &profile_id,
-            |ctx, community| {
-                install_from_catalog(
-                    app,
-                    ctx,
-                    community,
-                    &profile_id,
-                    operation_id.as_deref(),
-                    &requests,
-                    ResolveMode::Latest,
-                )
-                .map(ModInstallResult::from)
-            },
-        )
-    })
-    .await
+    prefetch_and_install(app, schema, profile_id, operation_id, vec![request]).await
 }
 
 #[tauri::command]
@@ -764,7 +752,6 @@ pub async fn update_profile_mods(
     let schema = app.state::<EcosystemStore>().schema().await?;
     ensure_catalog(&app, &schema, &profile_id).await?;
     let profile_for_plan = profile_id.clone();
-    let names_for_plan = full_names.clone();
     let requests = run_modding(app.clone(), move |app, database, paths, _| {
         require_profile_not_running(app, database, paths, &profile_for_plan)?;
         let (profile, _) = profile_with_directory(database, paths, &profile_for_plan)?;
@@ -772,62 +759,23 @@ pub async fn update_profile_mods(
             .game_modding(&profile.game_id)?
             .ok_or_else(|| "The game is not set up for mods".to_owned())?
             .ecosystem_game_id;
-        let wanted: Option<HashSet<String>> = names_for_plan
-            .as_deref()
-            .map(|names| names.iter().map(|name| name.to_lowercase()).collect());
-        find_updates(
+        update_requests(
             database,
             &app.state::<PackageCache>(),
             &community,
             &profile.id,
-        )?
-        .into_iter()
-        .filter(|update| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| wanted.contains(&update.full_name.to_lowercase()))
-        })
-        .map(|update| {
-            Ok(InstallRequest {
-                package: update.full_name.parse()?,
-                version: Some(update.latest_version.parse()?),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()
+            full_names.as_deref(),
+        )
     })
     .await?;
-    if !requests.is_empty() {
-        prefetch_requests(
-            &app,
-            &profile_id,
-            operation_id.as_deref(),
-            &requests,
-            ResolveMode::Latest,
-        )
-        .await?;
+    if requests.is_empty() {
+        return Ok(ModInstallResult {
+            installed: Vec::new(),
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        });
     }
-    run_modding(app, move |app, database, paths, locks| {
-        require_profile_not_running(app, database, paths, &profile_id)?;
-        with_game_rules(
-            database,
-            paths,
-            locks,
-            &schema,
-            &profile_id,
-            |ctx, community| {
-                update_from_catalog(
-                    app,
-                    ctx,
-                    community,
-                    &profile_id,
-                    full_names.as_deref(),
-                    operation_id.as_deref(),
-                )
-                .map(ModInstallResult::from)
-            },
-        )
-    })
-    .await
+    prefetch_and_install(app, schema, profile_id, operation_id, requests).await
 }
 
 /// Stops the downloads of the profile's running install.

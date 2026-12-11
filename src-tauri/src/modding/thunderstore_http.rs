@@ -184,16 +184,14 @@ impl ThunderstoreHttp {
                 .map_err(|error| local_failure("create the download folder", &error))?;
         }
         let mut log = self.diagnostics.request(Operation::Thunderstore);
+        let target = DownloadTarget {
+            url,
+            partial: &partial,
+            dest,
+            max_bytes,
+        };
         let result = self
-            .stream_to(
-                url,
-                &partial,
-                dest,
-                max_bytes,
-                &mut on_progress,
-                &mut cancel,
-                &mut log,
-            )
+            .stream_to(target, &mut on_progress, &mut cancel, &mut log)
             .await;
         let outcome = match result {
             Ok(()) => {
@@ -220,18 +218,14 @@ impl ThunderstoreHttp {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn stream_to(
         &self,
-        url: &str,
-        partial: &Path,
-        dest: &Path,
-        max_bytes: u64,
+        target: DownloadTarget<'_>,
         on_progress: &mut impl FnMut(u64, Option<u64>),
         cancel: &mut watch::Receiver<bool>,
         log: &mut crate::diagnostics::RequestLog<'_>,
     ) -> Result<(), Transfer> {
-        let mut response = until_cancelled(cancel, self.client.get(url).send())
+        let mut response = until_cancelled(cancel, self.client.get(target.url).send())
             .await?
             .map_err(|error| Transfer::Network(network_error(error)))?;
         log.set_status(response.status().as_u16());
@@ -241,10 +235,10 @@ impl ThunderstoreHttp {
             }));
         }
         let total = response.content_length();
-        if total.is_some_and(|length| length > max_bytes) {
+        if total.is_some_and(|length| length > target.max_bytes) {
             return Err(Transfer::Network(NetworkError::TooLarge));
         }
-        let mut file = tokio::fs::File::create(partial)
+        let mut file = tokio::fs::File::create(target.partial)
             .await
             .map_err(|error| Transfer::Local(describe_local("create the download file", &error)))?;
         let mut received = 0_u64;
@@ -254,7 +248,7 @@ impl ThunderstoreHttp {
             .map_err(|error| Transfer::Network(network_error(error)))?
         {
             received = received.saturating_add(chunk.len() as u64);
-            if received > max_bytes {
+            if received > target.max_bytes {
                 return Err(Transfer::Network(NetworkError::TooLarge));
             }
             file.write_all(&chunk)
@@ -275,10 +269,17 @@ impl ThunderstoreHttp {
         if *cancel.borrow() {
             return Err(Transfer::Cancelled);
         }
-        tokio::fs::rename(partial, dest)
+        tokio::fs::rename(target.partial, target.dest)
             .await
             .map_err(|error| Transfer::Local(describe_local("finish the download", &error)))
     }
+}
+
+struct DownloadTarget<'a> {
+    url: &'a str,
+    partial: &'a Path,
+    dest: &'a Path,
+    max_bytes: u64,
 }
 
 enum Transfer {

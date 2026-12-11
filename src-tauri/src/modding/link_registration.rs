@@ -53,13 +53,13 @@ pub(crate) fn set_registered(app: &AppHandle, enabled: bool) -> Result<(), Strin
                 None
             }
         };
-        register(app)?;
+        platform::register(app)?;
         if before != Some(LinkHandler::Legio) {
             application_log::state_change("mod_links_registered", "Legio opens ror2mm links");
         }
         return Ok(());
     }
-    if release(app)? {
+    if platform::release(app)? {
         application_log::state_change("mod_links_released", "Legio no longer opens ror2mm links");
     } else {
         application_log::state_change(
@@ -73,15 +73,6 @@ pub(crate) fn set_registered(app: &AppHandle, enabled: bool) -> Result<(), Strin
 /// Who opens `ror2mm://` links right now.
 pub(crate) fn handler(app: &AppHandle) -> Result<LinkHandler, String> {
     platform::handler(app)
-}
-
-fn register(app: &AppHandle) -> Result<(), String> {
-    platform::register(app)
-}
-
-/// Removes Legio's registration. Returns whether anything was removed.
-fn release(app: &AppHandle) -> Result<bool, String> {
-    platform::release(app)
 }
 
 #[tauri::command]

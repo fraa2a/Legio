@@ -17,7 +17,7 @@ use super::local_import::{self, LocalImportOutcome};
 use super::paths::ModdingPaths;
 use super::profiles::{
     DeleteProfileOutcome, ProfileLocks, create_profile, delete_profile, duplicate_profile,
-    profile_with_directory, set_active_profile,
+    profile_with_directory,
 };
 use crate::database::{Database, DatabaseState, GameModding, ModProfile, ProfileMod};
 
@@ -115,7 +115,7 @@ pub async fn set_active_mod_profile(
     run_modding(app, move |app, database, _, _| {
         app.state::<crate::game_lifecycle::GameLaunchManager>()
             .require_idle(&game_id)?;
-        set_active_profile(database, &game_id, profile_id.as_deref())
+        database.set_active_mod_profile(&game_id, profile_id.as_deref())
     })
     .await
 }

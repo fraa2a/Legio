@@ -474,7 +474,9 @@ fn copy_if_different(source: &Path, target: &Path) -> Result<(), String> {
     let source_metadata = fs::metadata(source).map_err(describe)?;
     if let Ok(target_metadata) = fs::metadata(target)
         && target_metadata.len() == source_metadata.len()
-        && target_metadata.modified().ok() == source_metadata.modified().ok()
+        && let (Ok(target_mod), Ok(source_mod)) =
+            (target_metadata.modified(), source_metadata.modified())
+        && target_mod == source_mod
     {
         return Ok(());
     }

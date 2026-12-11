@@ -116,7 +116,7 @@ impl ModExclusions {
     /// on it.
     pub(crate) async fn refresh(&self, http: &ThunderstoreHttp) {
         let inner = &self.inner;
-        if inner.is_fresh() || inner.recently_failed() {
+        if inner.is_fresh().await || inner.recently_failed() {
             return;
         }
         match inner.fetch(http).await {
@@ -135,8 +135,9 @@ impl ModExclusions {
 }
 
 impl Inner {
-    fn is_fresh(&self) -> bool {
-        std::fs::metadata(&self.cache_path)
+    async fn is_fresh(&self) -> bool {
+        tokio::fs::metadata(&self.cache_path)
+            .await
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
