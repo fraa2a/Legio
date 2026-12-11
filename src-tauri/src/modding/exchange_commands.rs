@@ -962,6 +962,7 @@ mod tests {
         std::fs::create_dir_all(&target_dir).unwrap();
         std::fs::create_dir_all(&built_dir).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
         std::fs::create_dir_all(&backup).unwrap();
         std::fs::write(backup.join("keep.txt"), "important").unwrap();
 
@@ -986,6 +987,7 @@ mod tests {
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
         std::fs::create_dir_all(&backup).unwrap();
         std::fs::write(backup.join("old.txt"), "old").unwrap();
         std::fs::create_dir_all(&built_dir).unwrap();
@@ -1017,6 +1019,7 @@ mod tests {
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
         std::fs::create_dir_all(&backup).unwrap();
         std::fs::write(backup.join("old.txt"), "old").unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
