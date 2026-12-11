@@ -2,9 +2,89 @@
 """Build the signed Tauri update manifest from release bundles."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import quote
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_build_manifest(
+    output_path: Path,
+    commit: str,
+    version: str,
+    channel: str,
+    asset_paths: list[Path],
+) -> dict:
+    digests = {}
+    for path in sorted(asset_paths, key=lambda item: item.name):
+        name = path.name.replace(" ", ".")
+        if name in digests:
+            raise ValueError(f"Duplicate asset name in build manifest: {name}")
+        digests[name] = sha256_file(path)
+    payload = {
+        "commit": commit,
+        "version": version,
+        "channel": channel,
+        "digests": digests,
+    }
+    output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
+def verify_original_provenance(
+    manifest_paths: list[Path],
+    expected_commit: str,
+    expected_version: str,
+    expected_channel: str,
+    staged_dir: Path,
+) -> None:
+    if not manifest_paths:
+        raise ValueError("Missing build provenance manifest(s) in downloaded artifacts")
+    expected_digests: dict[str, str] = {}
+    for manifest_path in sorted(manifest_paths):
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if data.get("commit") != expected_commit:
+            raise ValueError(
+                f"Provenance commit mismatch in {manifest_path.name}: "
+                f"expected {expected_commit}, got {data.get('commit')}"
+            )
+        if data.get("version") != expected_version:
+            raise ValueError(
+                f"Provenance version mismatch in {manifest_path.name}: "
+                f"expected {expected_version}, got {data.get('version')}"
+            )
+        if data.get("channel") != expected_channel:
+            raise ValueError(
+                f"Provenance channel mismatch in {manifest_path.name}: "
+                f"expected {expected_channel}, got {data.get('channel')}"
+            )
+        digests = data.get("digests")
+        if not isinstance(digests, dict) or not digests:
+            raise ValueError(f"Provenance manifest {manifest_path.name} has no asset digests")
+        for name, expected_hash in digests.items():
+            if name in expected_digests:
+                raise ValueError(f"Duplicate asset {name} across build manifests")
+            expected_digests[name] = expected_hash
+
+    staged_files = {path.name: path for path in staged_dir.iterdir() if path.is_file()}
+    if set(staged_files) != set(expected_digests):
+        missing = sorted(set(expected_digests) - set(staged_files))
+        extra = sorted(set(staged_files) - set(expected_digests))
+        raise ValueError(f"Staged asset mismatch (missing={missing}, extra={extra})")
+    for name, expected_hash in expected_digests.items():
+        actual_hash = sha256_file(staged_files[name])
+        if actual_hash != expected_hash:
+            raise ValueError(
+                f"Digest mismatch for {name}: expected {expected_hash}, got {actual_hash}"
+            )
 
 
 def release_manifest(assets: Path, version: str, repository: str, notes: str = "") -> dict:
@@ -35,13 +115,48 @@ def release_manifest(assets: Path, version: str, repository: str, notes: str = "
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("assets", type=Path)
-    parser.add_argument("version")
-    parser.add_argument("repository")
-    parser.add_argument("notes_file", type=Path, nargs="?")
-    args = parser.parse_args()
-    notes = args.notes_file.read_text(encoding="utf-8") if args.notes_file else ""
-    (args.assets / "latest.json").write_text(
-        json.dumps(release_manifest(args.assets, args.version, args.repository, notes), indent=2) + "\n",
-        encoding="utf-8",
-    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    manifest_parser = subparsers.add_parser("manifest")
+    manifest_parser.add_argument("assets", type=Path)
+    manifest_parser.add_argument("version")
+    manifest_parser.add_argument("repository")
+    manifest_parser.add_argument("notes_file", type=Path, nargs="?")
+
+    build_parser = subparsers.add_parser("build-manifest")
+    build_parser.add_argument("output", type=Path)
+    build_parser.add_argument("--commit", required=True)
+    build_parser.add_argument("--version", required=True)
+    build_parser.add_argument("--channel", required=True)
+    build_parser.add_argument("assets", type=Path, nargs="+")
+
+    verify_parser = subparsers.add_parser("verify-provenance")
+    verify_parser.add_argument("--commit", required=True)
+    verify_parser.add_argument("--version", required=True)
+    verify_parser.add_argument("--channel", required=True)
+    verify_parser.add_argument("--staged-dir", type=Path, required=True)
+    verify_parser.add_argument("manifests", type=Path, nargs="*")
+
+    args, remaining = parser.parse_known_args()
+    if args.command == "build-manifest":
+        write_build_manifest(args.output, args.commit, args.version, args.channel, args.assets)
+    elif args.command == "verify-provenance":
+        verify_original_provenance(
+            args.manifests, args.commit, args.version, args.channel, args.staged_dir
+        )
+    else:
+        legacy = argparse.ArgumentParser()
+        legacy.add_argument("assets", type=Path)
+        legacy.add_argument("version")
+        legacy.add_argument("repository")
+        legacy.add_argument("notes_file", type=Path, nargs="?")
+        legacy_args = legacy.parse_args()
+        notes = legacy_args.notes_file.read_text(encoding="utf-8") if legacy_args.notes_file else ""
+        (legacy_args.assets / "latest.json").write_text(
+            json.dumps(
+                release_manifest(legacy_args.assets, legacy_args.version, legacy_args.repository, notes),
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
