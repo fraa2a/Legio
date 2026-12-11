@@ -384,7 +384,7 @@ pub(super) fn update_progress(
         i64::try_from(bytes).map_err(|_| "Download exceeds local storage limits".to_owned())?;
     let speed = i64::try_from(speed).unwrap_or(i64::MAX);
     let remaining = remaining.and_then(|value| i64::try_from(value).ok());
-    database.with_connection(|connection| {
+    database.with_quiet_downloads_connection(|connection| {
         connection
             .execute(
                 "UPDATE downloads SET downloaded_bytes = ?2, speed_bps = ?3, eta_seconds = ?4,

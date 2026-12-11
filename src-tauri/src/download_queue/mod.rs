@@ -120,6 +120,15 @@ impl DownloadJob {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadProgressDelta {
+    pub id: String,
+    pub downloaded_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+}
+
 pub struct DownloadQueueState {
     directory: std::sync::Mutex<PathBuf>,
     client: reqwest::Client,
@@ -133,6 +142,7 @@ pub struct DownloadQueueState {
     wake: tokio::sync::Notify,
     limit_changed: tokio::sync::Notify,
     pub(crate) policy_changes: tokio::sync::watch::Sender<()>,
+    progress_changes: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
     pub(crate) staging: tokio::sync::Mutex<()>,
     defer_extraction: AtomicBool,
     staging_changed: tokio::sync::Notify,
@@ -176,11 +186,18 @@ impl DownloadQueueState {
             wake: tokio::sync::Notify::new(),
             limit_changed: tokio::sync::Notify::new(),
             policy_changes: tokio::sync::watch::channel(()).0,
+            progress_changes: tokio::sync::watch::channel(None).0,
             staging: tokio::sync::Mutex::new(()),
             defer_extraction: AtomicBool::new(false),
             staging_changed: tokio::sync::Notify::new(),
             processing: std::sync::Arc::default(),
         })
+    }
+
+    pub(crate) fn subscribe_progress(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<DownloadProgressDelta>> {
+        self.progress_changes.subscribe()
     }
 
     pub(crate) fn set_defer_extraction(&self, enabled: bool) {
@@ -526,6 +543,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
     let recorder = StoreRecorder {
         database,
         id: job.id.clone(),
+        progress: queue.progress_changes.clone(),
     };
     let context = TransferContext {
         client: &queue.client,
@@ -545,6 +563,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
 struct StoreRecorder {
     database: Arc<Database>,
     id: String,
+    progress: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
 }
 
 impl TransferRecorder for StoreRecorder {
@@ -606,6 +625,12 @@ impl TransferRecorder for StoreRecorder {
         .await
         .map_err(|error| TransferError::Local(format!("Progress task failed: {error}")))?
         .map_err(TransferError::Local)?;
+        self.progress.send_replace(Some(DownloadProgressDelta {
+            id: self.id.clone(),
+            downloaded_bytes: bytes,
+            speed_bps: speed,
+            eta_seconds: remaining_seconds,
+        }));
         Ok(())
     }
 }

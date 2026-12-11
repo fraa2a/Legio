@@ -1,5 +1,5 @@
 import { downloadState } from "../services/download-status";
-import { onDownloadListChanged } from "../services/download-events";
+import { onDownloadListChanged, onDownloadProgress, type DownloadProgressDelta } from "../services/download-events";
 import { gameUpdates } from "./game-updates";
 import { games } from "./games";
 import { windowVisible } from "./window-activity";
@@ -22,23 +22,56 @@ import {
   retryDownload,
   setDownloadBandwidthLimit,
   type DownloadJob,
+  type DownloadQueueSnapshot,
   type InstalledFolderInfo,
 } from "../services/downloads";
 import { toMessage } from "../utils/errors";
 import { createResource } from "./resource";
 
-const unfinishedWork = writable(false);
+const emptySnapshot: DownloadQueueSnapshot = { jobs: [], hasUnfinishedWork: false };
+
+const snapshot = createResource<DownloadQueueSnapshot>(
+  emptySnapshot,
+  listDownloads,
+  (state) => state.jobs.length === 0,
+);
 
 /** Whether any download can still progress or install, as the backend decides it. */
-export const hasUnfinishedDownloadWork = { subscribe: unfinishedWork.subscribe };
+export const hasUnfinishedDownloadWork = derived(snapshot, (state) => state.data.hasUnfinishedWork);
 
-async function loadDownloads(): Promise<DownloadJob[]> {
-  const snapshot = await listDownloads();
-  unfinishedWork.set(snapshot.hasUnfinishedWork);
-  return snapshot.jobs;
+const jobsState = derived(snapshot, (state) => ({
+  status: state.status,
+  data: state.data.jobs,
+  error: state.error,
+}));
+
+export const downloads = {
+  subscribe: jobsState.subscribe,
+  load: () => snapshot.load(),
+  reload: () => snapshot.reload(),
+  set: (jobs: DownloadJob[]) => {
+    snapshot.set({ jobs, hasUnfinishedWork: get(snapshot).data.hasUnfinishedWork });
+  },
+};
+
+function applyProgressDelta(delta: DownloadProgressDelta): void {
+  const current = get(snapshot);
+  if (current.status === "idle") return;
+  let changed = false;
+  const jobs = current.data.jobs.map((job) => {
+    if (job.id !== delta.id) return job;
+    changed = true;
+    return {
+      ...job,
+      downloadedBytes: delta.downloadedBytes,
+      speedBps: delta.speedBps,
+      etaSeconds: delta.etaSeconds,
+    };
+  });
+  if (changed) {
+    snapshot.set({ jobs, hasUnfinishedWork: current.data.hasUnfinishedWork });
+  }
 }
-
-export const downloads = createResource<DownloadJob[]>([], loadDownloads, (jobs) => jobs.length === 0);
 
 let installedRevision = "";
 downloads.subscribe(state => {
@@ -104,9 +137,14 @@ export function startDownloadProgressPolling(): void {
     syncProgressPolling(active ? get(activeDownloadCount) : 0);
   });
   activeDownloadCount.subscribe((count) => syncProgressPolling(get(windowVisible) ? count : 0));
-  onDownloadListChanged(() => {
-    if (get(windowVisible)) void downloads.load();
-  }).then(() => {
+  Promise.all([
+    onDownloadListChanged(() => {
+      if (get(windowVisible)) void downloads.load();
+    }),
+    onDownloadProgress((delta) => {
+      if (get(windowVisible)) applyProgressDelta(delta);
+    }),
+  ]).then(() => {
     eventsReady = true;
     syncProgressPolling(get(windowVisible) ? get(activeDownloadCount) : 0);
   }).catch((error: unknown) => {
