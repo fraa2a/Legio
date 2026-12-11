@@ -2032,15 +2032,7 @@ mod tests {
     fn preflight_blocks_empty_callback_when_download_is_queued() {
         let (directory, database, _) = installed_fixture();
         let default_root = directory.join("games");
-        let extra = directory.join("extra");
-        fs::create_dir_all(&extra).unwrap();
-        let added = add(
-            &database,
-            &extra,
-            &directory,
-            std::slice::from_ref(&default_root),
-        )
-        .unwrap();
+        let added = add_library(&database, &directory, "extra").unwrap();
         crate::download_queue::store::TestDownload::new(
             "queued-job",
             crate::download_queue::DownloadStatus::Queued,
