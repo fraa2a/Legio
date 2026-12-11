@@ -139,15 +139,26 @@ pub fn discover() -> RunnerDiscovery {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn first_installed_with<F>(
+    proton: Vec<InstalledRunner>,
+    discover_wine: F,
+) -> Option<InstalledRunner>
+where
+    F: FnOnce() -> Option<InstalledRunner>,
+{
+    proton.into_iter().next().or_else(discover_wine)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn first_installed_linux() -> Option<InstalledRunner> {
+    first_installed_with(discover_proton(), || discover_host_wine().0)
+}
+
 #[cfg(target_os = "linux")]
 fn discover_linux() -> RunnerDiscovery {
     let mut runners = discover_proton();
-    let (wine, mut diagnostics) = discover_wine_from(
-        std::env::split_paths(&crate::launch_environment::host_path(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )),
-        WINE_PROBE_TIMEOUT,
-    );
+    let (wine, mut diagnostics) = discover_host_wine();
     runners.extend(wine);
     if runners.iter().any(|runner| runner.kind != RunnerKind::Wine)
         && let Err(error) = umu_path()
@@ -248,6 +259,13 @@ fn read_proton_version(path: &Path, name: &str) -> String {
 const WINE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
+fn discover_host_wine() -> (Option<InstalledRunner>, Vec<String>) {
+    let search_path =
+        crate::launch_environment::host_path(&std::env::var_os("PATH").unwrap_or_default());
+    discover_wine_from(std::env::split_paths(&search_path), WINE_PROBE_TIMEOUT)
+}
+
+#[cfg(target_os = "linux")]
 fn discover_wine_from(
     directories: impl IntoIterator<Item = std::path::PathBuf>,
     timeout: Duration,
@@ -332,6 +350,50 @@ pub async fn list_compatibility_runners() -> Result<RunnerDiscovery, String> {
     tauri::async_runtime::spawn_blocking(discover)
         .await
         .map_err(|error| format!("Runner discovery task failed: {error}"))
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{InstalledRunner, RunnerKind, first_installed_with};
+
+    fn runner(kind: RunnerKind, name: &str) -> InstalledRunner {
+        InstalledRunner {
+            kind,
+            name: name.to_owned(),
+            version: "9.0".to_owned(),
+            path: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn proton_skips_wine() {
+        let first = runner(RunnerKind::GeProton, "GE-Proton");
+        let second = runner(RunnerKind::Proton, "Proton");
+        let mut called = 0;
+        let selected = first_installed_with(vec![first.clone(), second], || {
+            called += 1;
+            Some(runner(RunnerKind::Wine, "Wine"))
+        });
+        assert_eq!(called, 0);
+        assert_eq!(selected, Some(first));
+    }
+
+    #[test]
+    fn falls_back_to_wine() {
+        let wine = runner(RunnerKind::Wine, "Wine");
+        let mut called = 0;
+        let selected = first_installed_with(Vec::new(), || {
+            called += 1;
+            Some(wine.clone())
+        });
+        assert_eq!(called, 1);
+        assert_eq!(selected, Some(wine));
+    }
+
+    #[test]
+    fn no_runner() {
+        assert_eq!(first_installed_with(Vec::new(), || None), None);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
