@@ -343,7 +343,7 @@ fn run_application(
                 .state::<download_queue::DownloadQueueState>()
                 .subscribe_progress();
             app.manage(DownloadEvents(tauri::async_runtime::spawn(async move {
-                let mut progress_app = download_events_app.clone();
+                let progress_app = download_events_app.clone();
                 let progress_task = tauri::async_runtime::spawn(async move {
                     while progress_changes.changed().await.is_ok() {
                         let delta = progress_changes.borrow_and_update().clone();

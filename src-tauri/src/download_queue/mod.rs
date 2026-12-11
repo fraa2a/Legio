@@ -680,7 +680,9 @@ mod wakeup_tests {
 
     #[test]
     fn empty_probe_still_rechecks_after_clearing_running_flag() {
-        let running = AtomicBool::new(true);
+        let running = Arc::new(AtomicBool::new(true));
+        let running_probe = running.clone();
+        let running_recheck = running.clone();
         let queued = Arc::new(AtomicBool::new(false));
         let restarted = Arc::new(AtomicBool::new(false));
         let queued_after_probe = queued.clone();
@@ -691,15 +693,15 @@ mod wakeup_tests {
             &running,
             || async move {
                 // Simulate an enqueue arriving right after the empty probe while running is still true.
-                assert!(running.load(Ordering::Acquire));
+                assert!(running_probe.load(Ordering::Acquire));
                 queued_after_probe.store(true, Ordering::Release);
                 false
             },
             || async {
                 panic!("run should not execute when probe returns false");
             },
-            || async {
-                assert!(!running.load(Ordering::Acquire));
+            || async move {
+                assert!(!running_recheck.load(Ordering::Acquire));
                 Ok(queued_recheck.load(Ordering::Acquire))
             },
             || {
