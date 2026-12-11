@@ -944,5 +944,19 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
             )
             .map_err(database_error)?;
     }
+    if version < 44 {
+        transaction
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS mod_profile_swaps (
+                    target_profile_id TEXT PRIMARY KEY NOT NULL REFERENCES mod_profiles(id) ON DELETE CASCADE,
+                    game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                    built_profile_id TEXT NOT NULL,
+                    had_folder INTEGER NOT NULL CHECK (had_folder IN (0, 1)),
+                    phase TEXT NOT NULL CHECK (phase IN ('pending', 'committed'))
+                 );
+                 PRAGMA user_version = 44;",
+            )
+            .map_err(database_error)?;
+    }
     transaction.commit().map_err(database_error)
 }
