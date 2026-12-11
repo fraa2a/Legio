@@ -4,6 +4,7 @@ use super::{DownloadActions, DownloadJob, DownloadStatus, store};
 use crate::{
     database::{Database, now_seconds},
     download_selection::{self, MirrorPlan},
+    game_updates::{Origin, find_download_in, sources},
     legio_source::SourceEntry,
     link_check::LinkResults,
 };
@@ -38,13 +39,30 @@ impl DownloadOffer {
         source_id: Option<&str>,
         accept_unverified: bool,
     ) -> Result<Self, String> {
+        Self::resolve_in(
+            &sources(database)?,
+            app_id,
+            url,
+            version,
+            source_id,
+            accept_unverified,
+        )
+    }
+
+    pub(crate) fn resolve_in(
+        origins: &[Origin],
+        app_id: u32,
+        url: &str,
+        version: &str,
+        source_id: Option<&str>,
+        accept_unverified: bool,
+    ) -> Result<Self, String> {
         let (source_id, entry, verified) =
-            crate::game_updates::find_download(database, app_id, url, version, source_id)?;
+            find_download_in(origins, app_id, url, version, source_id)?;
         if !verified && !accept_unverified {
             return Err("Confirm the unverified source before downloading".to_owned());
         }
-        let sources = crate::legio_source_cache::cached_rows(database)?;
-        let source = sources
+        let source = origins
             .iter()
             .find(|source| source.id == source_id)
             .ok_or("Download source is unavailable")?;

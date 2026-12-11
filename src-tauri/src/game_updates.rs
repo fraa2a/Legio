@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::database::{Database, DatabaseState, database_error};
 use crate::legio_source::{Manifest, SourceEntry};
+use crate::source_catalog::SourceCatalog;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone)]
@@ -11,7 +12,7 @@ pub(crate) struct Origin {
     pub id: String,
     pub manifest: Arc<Manifest>,
     pub fresh: bool,
-    pub candidates: std::collections::BTreeMap<String, Vec<String>>,
+    pub catalog: Arc<SourceCatalog>,
 }
 
 pub(crate) fn sources(database: &Database) -> Result<Vec<Origin>, String> {
@@ -20,13 +21,14 @@ pub(crate) fn sources(database: &Database) -> Result<Vec<Origin>, String> {
         .iter()
         .map(|row| Origin {
             id: row.id.clone(),
-            manifest: row.manifest.clone(),
-            candidates: row.catalog.candidates.clone(),
+            manifest: Arc::clone(&row.manifest),
+            catalog: Arc::clone(&row.catalog),
             fresh: row.warning.is_none() && row.fetched_at >= now - 86400,
         })
         .collect())
 }
 
+#[cfg(test)]
 pub(crate) fn find_download(
     database: &Database,
     app_id: u32,
@@ -34,8 +36,18 @@ pub(crate) fn find_download(
     version: &str,
     source_id: Option<&str>,
 ) -> Result<(String, SourceEntry, bool), String> {
+    find_download_in(&sources(database)?, app_id, url, version, source_id)
+}
+
+pub(crate) fn find_download_in(
+    origins: &[Origin],
+    app_id: u32,
+    url: &str,
+    version: &str,
+    source_id: Option<&str>,
+) -> Result<(String, SourceEntry, bool), String> {
     let mut found = None;
-    for source in sources(database)? {
+    for source in origins {
         if source_id.is_some_and(|id| id != source.id) {
             continue;
         }
@@ -49,7 +61,7 @@ pub(crate) fn find_download(
                         || entry
                             .id
                             .as_ref()
-                            .and_then(|id| source.candidates.get(id))
+                            .and_then(|id| source.catalog.candidates.get(id))
                             .is_some_and(|uris| uris.iter().any(|candidate| candidate == url)))
                     && entry.release.version == version
                 {
@@ -96,14 +108,17 @@ pub(crate) struct GameUpdate {
 }
 
 pub(crate) fn list(database: &Database) -> Result<Vec<GameUpdate>, String> {
-    let origins = sources(database)?;
+    list_in(database, &sources(database)?)
+}
+
+fn list_in(database: &Database, origins: &[Origin]) -> Result<Vec<GameUpdate>, String> {
     let installs: Vec<(String, String, String, String, u32, bool)> = database.with_connection(|connection| {
         let mut query = connection.prepare("SELECT i.game_id, i.source_id, i.entry_id, i.installed_version, g.steam_app_id, i.accepted_unverified
             FROM game_source_installs i JOIN games g ON g.id = i.game_id WHERE i.entry_id IS NOT NULL AND g.steam_app_id IS NOT NULL AND g.steam_install_path IS NULL").map_err(database_error)?;
         query.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
     })?;
     let mut releases = HashMap::new();
-    for source in &origins {
+    for source in origins {
         if !source.manifest.support_game_updates {
             continue;
         }
@@ -174,17 +189,12 @@ pub(crate) fn enqueue(
     accept_unverified: bool,
     automatic: bool,
 ) -> Result<String, String> {
-    let update = list(database)?
+    let origins = sources(database)?;
+    let update = list_in(database, &origins)?
         .into_iter()
         .find(|entry| entry.game_id == game_id)
         .ok_or("No update is available for this game")?;
-    enqueue_update(
-        database,
-        &update,
-        &sources(database)?,
-        accept_unverified,
-        automatic,
-    )
+    enqueue_update(database, &update, &origins, accept_unverified, automatic)
 }
 
 fn enqueue_update(
@@ -216,8 +226,8 @@ fn enqueue_update(
         .chain(&origin.manifest.unverified)
         .find(|entry| entry.id.as_deref() == Some(&update.entry_id))
         .ok_or("Release is no longer available")?;
-    let offer = crate::download_queue::DownloadOffer::resolve(
-        database,
+    let offer = crate::download_queue::DownloadOffer::resolve_in(
+        origins,
         update.steam_app_id,
         &entry.download.url,
         &entry.release.version,
@@ -263,9 +273,9 @@ pub(crate) fn queue_automatic(database: &Database) -> Result<(), String> {
     if !database.settings()?.automatic_game_updates {
         return Ok(());
     }
-    backfill(database)?;
     let origins = sources(database)?;
-    for update in list(database)? {
+    backfill_in(database, &origins)?;
+    for update in list_in(database, &origins)? {
         if update.fresh && (update.verified || update.accepted_unverified) {
             enqueue_update(
                 database,
@@ -289,7 +299,10 @@ struct LegacyInstall {
 }
 
 pub(crate) fn backfill(database: &Database) -> Result<(), String> {
-    let origins = sources(database)?;
+    backfill_in(database, &sources(database)?)
+}
+
+fn backfill_in(database: &Database, origins: &[Origin]) -> Result<(), String> {
     let old: Vec<LegacyInstall> = database.with_connection(|connection| {
         let mut query = connection.prepare("SELECT g.id, d.steam_app_id, d.name, d.url, d.release_version, i.source_id FROM games g JOIN downloads d ON d.id = g.id LEFT JOIN game_source_installs i ON i.game_id = g.id WHERE d.status = ?1 AND i.entry_id IS NULL").map_err(database_error)?;
         query.query_map([crate::download_queue::DownloadStatus::Installed], |row| Ok(LegacyInstall { game:row.get(0)?, app_id:row.get(1)?, name:row.get(2)?, url:row.get(3)?, version:row.get(4)?, known_source:row.get(5)? })).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
@@ -304,7 +317,7 @@ pub(crate) fn backfill(database: &Database) -> Result<(), String> {
     } in old
     {
         let mut matches = Vec::new();
-        for origin in &origins {
+        for origin in origins {
             if known_source.as_ref().is_some_and(|id| id != &origin.id) {
                 continue;
             }
@@ -407,6 +420,195 @@ pub(crate) fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        download_queue::DownloadOffer,
+        legio_source::{Download, Release},
+    };
+
+    const PRIMARY: &str = "https://example.test/primary.zip";
+    const MIRROR: &str = "https://example.test/mirror.zip";
+    const OTHER: &str = "https://example.test/other.zip";
+    const AMBIGUOUS: &str = "Select the download source explicitly for this release";
+    const UNAVAILABLE: &str = "Download is unavailable from the selected source";
+
+    fn entry(id: &str, url: &str, mirrors: &[&str]) -> SourceEntry {
+        SourceEntry {
+            id: Some(id.into()),
+            source_id: None,
+            steam_app_id: 400,
+            name: "Portal".into(),
+            release: Release {
+                version: "2".into(),
+                published_at: Some("2026-10-14T00:00:00Z".into()),
+            },
+            download: Download {
+                url: url.into(),
+                mirrors: mirrors.iter().map(|&url| url.into()).collect(),
+                sha256: Some("0123456789abcdef".repeat(4)),
+                size_bytes: Some(100),
+            },
+        }
+    }
+
+    fn origin(id: &str, verified: Vec<SourceEntry>, unverified: Vec<SourceEntry>) -> Origin {
+        let catalog = SourceCatalog::native(Manifest {
+            schema_version: 2,
+            name: None,
+            support_game_updates: true,
+            generated_at: "2026-10-14T00:00:00Z".into(),
+            verified,
+            unverified,
+        });
+        Origin {
+            id: id.into(),
+            manifest: Arc::new(catalog.manifest.clone()),
+            catalog: Arc::new(catalog),
+            fresh: true,
+        }
+    }
+
+    #[test]
+    fn primary_url() {
+        let mut release = entry("portal", PRIMARY, &[]);
+        release.id = None;
+        let origins = [origin("source", vec![release.clone()], vec![])];
+        let (source, found, verified) =
+            find_download_in(&origins, 400, PRIMARY, "2", None).unwrap();
+        assert_eq!(source, "source");
+        assert_eq!(found, release);
+        assert!(verified);
+        assert_eq!(
+            find_download_in(&origins, 401, PRIMARY, "2", None).unwrap_err(),
+            UNAVAILABLE
+        );
+        assert_eq!(
+            find_download_in(&origins, 400, PRIMARY, "1", None).unwrap_err(),
+            UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn catalog_mirror() {
+        let mut source = origin("source", vec![entry("portal", PRIMARY, &[MIRROR])], vec![]);
+        // Some catalogs publish candidates only in the catalog, not on the projected entry.
+        Arc::make_mut(&mut source.manifest).verified[0]
+            .download
+            .mirrors
+            .clear();
+        let origins = [source];
+        let (_, found, verified) = find_download_in(&origins, 400, MIRROR, "2", None).unwrap();
+        assert_eq!(found.download.url, MIRROR);
+        assert_eq!(origins[0].manifest.verified[0].download.url, PRIMARY);
+        assert!(verified);
+    }
+
+    #[test]
+    fn explicit_source() {
+        let origins = [
+            origin("first", vec![entry("first-portal", PRIMARY, &[])], vec![]),
+            origin("second", vec![entry("second-portal", PRIMARY, &[])], vec![]),
+        ];
+        assert_eq!(
+            find_download_in(&origins, 400, PRIMARY, "2", None).unwrap_err(),
+            AMBIGUOUS
+        );
+        let (source, found, _) =
+            find_download_in(&origins, 400, PRIMARY, "2", Some("second")).unwrap();
+        assert_eq!(source, "second");
+        assert_eq!(found.id.as_deref(), Some("second-portal"));
+        assert_eq!(
+            find_download_in(&origins, 400, PRIMARY, "2", Some("missing")).unwrap_err(),
+            UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn same_version_fallbacks() {
+        let origins = [origin(
+            "source",
+            vec![],
+            vec![
+                entry("portal-a", PRIMARY, &[MIRROR]),
+                entry("portal-b", OTHER, &[MIRROR]),
+            ],
+        )];
+        for (url, id) in [(PRIMARY, "portal-a"), (OTHER, "portal-b")] {
+            let (_, found, verified) =
+                find_download_in(&origins, 400, url, "2", Some("source")).unwrap();
+            assert_eq!(found.id.as_deref(), Some(id));
+            assert!(!verified);
+        }
+        assert_eq!(
+            find_download_in(&origins, 400, MIRROR, "2", Some("source")).unwrap_err(),
+            AMBIGUOUS
+        );
+    }
+
+    #[test]
+    fn verification_stays_with_release() {
+        let verified = entry("trusted", PRIMARY, &[]);
+        let mut unverified = entry("fallback", OTHER, &[MIRROR]);
+        unverified.download.sha256 = None;
+        let origins = [origin("source", vec![verified], vec![unverified])];
+        let trusted = DownloadOffer::resolve_in(&origins, 400, PRIMARY, "2", None, false).unwrap();
+        assert!(trusted.sha256().is_some());
+        assert_eq!(trusted.links(), [PRIMARY]);
+        assert_eq!(
+            DownloadOffer::resolve_in(&origins, 400, MIRROR, "2", None, false)
+                .err()
+                .as_deref(),
+            Some("Confirm the unverified source before downloading"),
+        );
+        let fallback = DownloadOffer::resolve_in(&origins, 400, MIRROR, "2", None, true).unwrap();
+        assert!(fallback.sha256().is_none());
+        assert_eq!(fallback.links(), [OTHER, MIRROR]);
+    }
+
+    #[test]
+    fn snapshot_survives_refresh() {
+        let root =
+            std::env::temp_dir().join(format!("legio-update-origin-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&root).unwrap();
+        let old = origin("source", vec![entry("portal", PRIMARY, &[MIRROR])], vec![]);
+        database.with_connection(|c| {
+            c.execute("INSERT INTO download_sources (id,url,manifest,fetched_at) VALUES ('source','https://example.test/source.json',?1,strftime('%s','now'))", [serde_json::to_vec(&*old.manifest).unwrap()]).map_err(database_error)
+        }).unwrap();
+        let origins = sources(&database).unwrap();
+        let snapshot = origins.as_slice();
+        {
+            let rows = crate::legio_source_cache::cached_rows(&database).unwrap();
+            assert!(Arc::ptr_eq(&snapshot[0].catalog, &rows[0].catalog));
+            assert!(Arc::ptr_eq(&snapshot[0].manifest, &rows[0].manifest));
+        }
+        assert!(snapshot[0].fresh);
+        assert!(find_download_in(snapshot, 400, MIRROR, "2", None).is_ok());
+
+        let mut new_release = entry("portal", PRIMARY, &[OTHER]);
+        new_release.release.version = "3".into();
+        let new = origin("source", vec![new_release], vec![]);
+        {
+            let mut cache = database.source_cache.lock().unwrap();
+            database.with_connection(|c| {
+                c.execute("UPDATE download_sources SET manifest=?1, warning='Refresh warning' WHERE id='source'", [serde_json::to_vec(&*new.manifest).unwrap()]).map_err(database_error)
+            }).unwrap();
+            *cache = None;
+        }
+        let current = sources(&database).unwrap();
+        assert!(!current[0].fresh);
+        assert!(snapshot[0].fresh);
+        assert_eq!(
+            find_download(&database, 400, MIRROR, "2", None).unwrap_err(),
+            UNAVAILABLE
+        );
+        let current_offer =
+            DownloadOffer::resolve(&database, 400, OTHER, "3", None, false).unwrap();
+        assert_eq!(current_offer.links(), [PRIMARY, OTHER]);
+        let held_offer =
+            DownloadOffer::resolve_in(snapshot, 400, MIRROR, "2", None, false).unwrap();
+        assert_eq!(held_offer.links(), [PRIMARY, MIRROR]);
+        drop(database);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn variant_updates_keep_provenance_without_download_history() {
