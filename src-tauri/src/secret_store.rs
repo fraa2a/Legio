@@ -35,11 +35,7 @@ pub(crate) struct SystemKeychain {
 }
 
 impl SystemKeychain {
-    pub(crate) fn for_app(
-        identifier: &str,
-        migrate_legacy: bool,
-        account: &'static str,
-    ) -> Self {
+    pub(crate) fn for_app(identifier: &str, migrate_legacy: bool, account: &'static str) -> Self {
         Self {
             service: format!("Legio:{identifier}"),
             legacy_service: migrate_legacy.then_some("Legio"),
