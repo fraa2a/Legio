@@ -46,6 +46,8 @@
 
   const lightPalette = themePresets.find((preset) => preset.id === "light");
   const darkPalette = themePresets.find((preset) => preset.id === "dark");
+  const baseAppearance = defaultAppearance();
+  const baseDither = defaultDither();
   const initial = untrack(() => preview ?? get(settings).data);
   let theme: Theme = $state(initial.theme);
   let draft: Appearance = $state(structuredClone(initial.appearance));
@@ -150,7 +152,10 @@
       void loadBackground(id).then((loaded) => {
         if (cancelled) URL.revokeObjectURL(loaded);
         else backgroundUrl = url = loaded;
-      }).catch((reason) => console.error("Could not load the background preview", reason));
+      }).catch((reason: unknown) => {
+        console.error("Could not load the background preview", reason);
+        if (!cancelled) showToast(toMessage(reason), "error");
+      });
     }
     return () => {
       cancelled = true;
@@ -232,7 +237,7 @@
     busy = true;
     error = null;
     try {
-      if (await exportAppearance(theme, $state.snapshot(draft))) showToast(t("Aspetto esportato.", get(language)), "success");
+      if (await exportAppearance(theme, $state.snapshot(draft))) showToast(t("Aspetto esportato.", $language), "success");
     } catch (reason) {
       error = toMessage(reason);
     } finally {
@@ -266,7 +271,7 @@
     try {
       const code = await createThemeCode(theme, $state.snapshot(draft));
       await copyToClipboard(asLink ? "legio://theme?code=" + code : code);
-      showToast(asLink ? t("Collegamento copiato.", get(language)) : t("Codice copiato.", get(language)), "success");
+      showToast(asLink ? t("Collegamento copiato.", $language) : t("Codice copiato.", $language), "success");
     } catch (reason) {
       error = toMessage(reason);
     } finally {
@@ -330,14 +335,22 @@
   </SettingsGroup>
 
   <SettingsGroup title={t("Sfondo e animazioni", $language)} icon="image" collapsible>
-    <div role="button" tabindex="0" aria-label={t("Scegli uno sfondo", $language)} class="flex cursor-pointer flex-wrap items-center gap-4 rounded-card border border-dashed border-legio-line legio-glass p-3" onclick={(event) => { if (!busy && !saving && !(event.target as Element).closest("button")) void selectBackground(); }} onkeydown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if (!busy && !saving) void selectBackground(); } }}>
-      <span class="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-control bg-legio-fill text-legio-fg-subtle" aria-hidden="true">
-        {#if backgroundUrl !== null}<img src={backgroundUrl} alt="" class="size-full object-cover" />{:else}<Icon name="image" />{/if}
-      </span>
-      <div class="min-w-0 flex-1">
-        <p class="text-sm font-medium text-legio-fg">{draft.background === null ? t("Nessuno sfondo", $language) : t("Immagine personalizzata", $language)}</p>
-        <p class="mt-0.5 text-xs text-legio-fg-subtle">{t("PNG, JPEG o WebP, fino a 16 MiB e 16 megapixel.", $language)}</p>
-      </div>
+    <div class="flex flex-wrap items-center gap-4 rounded-card border border-dashed border-legio-line legio-glass p-3">
+      <button
+        type="button"
+        disabled={busy || saving}
+        aria-label={t("Scegli uno sfondo", $language)}
+        class="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-control text-left disabled:cursor-not-allowed disabled:opacity-50"
+        onclick={() => void selectBackground()}
+      >
+        <span class="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-control bg-legio-fill text-legio-fg-subtle" aria-hidden="true">
+          {#if backgroundUrl !== null}<img src={backgroundUrl} alt="" class="size-full object-cover" />{:else}<Icon name="image" />{/if}
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium text-legio-fg">{draft.background === null ? t("Nessuno sfondo", $language) : t("Immagine personalizzata", $language)}</span>
+          <span class="mt-0.5 block text-xs text-legio-fg-subtle">{t("PNG, JPEG o WebP, fino a 16 MiB e 16 megapixel.", $language)}</span>
+        </span>
+      </button>
       <div class="flex flex-wrap gap-2">
         <Button variant="secondary" label={draft.background === null ? t("Scegli uno sfondo", $language) : t("Sostituisci", $language)} disabled={busy || saving} onClick={() => void selectBackground()} />
         {#if draft.background !== null}<Button variant="danger-soft" label={t("Rimuovi sfondo", $language)} disabled={busy} onClick={() => { draft.background = null; }} />{/if}
@@ -346,14 +359,14 @@
     {#if draft.background !== null}
       <div class="grid gap-3 sm:grid-cols-2">
         {#each backgroundEffects as effect (effect.key)}
-          <AppearanceSlider id={"theme-" + effect.key} label={effect.label} value={draft[effect.key]} min={effect.min} max={effect.max} unit={effect.unit} resetValue={defaultAppearance()[effect.key]} disabled={busy} onChange={(value) => { draft[effect.key] = value; }} />
+          <AppearanceSlider id={"theme-" + effect.key} label={effect.label} value={draft[effect.key]} min={effect.min} max={effect.max} unit={effect.unit} resetValue={baseAppearance[effect.key]} disabled={busy} onChange={(value) => { draft[effect.key] = value; }} />
         {/each}
       </div>
     {/if}
     <SelectField id="theme-animated-background" label={t("Effetto di sfondo animato", $language)} options={animatedOptions.map((option) => ({ value: option.id, label: option.label }))} value={draft.animatedBackground} disabled={busy} onChange={(value) => { draft.animatedBackground = value; }} />
     {#if draft.animatedBackground !== "none"}
       <ResetSetting label={t("Ripristina sfondo animato", $language)} disabled={busy} onClick={() => { draft.animatedBackground = "none"; }} />
-      <AppearanceSlider id="theme-animatedOpacity" label={t("Opacità dello sfondo animato", $language)} value={draft.animatedOpacity} min={percent.min} max={percent.max} unit="%" resetValue={defaultAppearance().animatedOpacity} disabled={busy} onChange={(value) => { draft.animatedOpacity = value; }} />
+      <AppearanceSlider id="theme-animatedOpacity" label={t("Opacità dello sfondo animato", $language)} value={draft.animatedOpacity} min={percent.min} max={percent.max} unit="%" resetValue={baseAppearance.animatedOpacity} disabled={busy} onChange={(value) => { draft.animatedOpacity = value; }} />
     {/if}
     {#if draft.animatedBackground === "ambient"}
       <p class="text-xs text-legio-fg-subtle">{t("Prende i colori dalla copertina del gioco aperto o, nella Home, dell'ultimo giocato.", $language)}</p>
@@ -362,12 +375,12 @@
     {:else if draft.animatedBackground === "seasonal"}
       <SegmentedControl name="season" label={t("Stagione", $language)} options={seasonOptions} value={draft.season} disabled={busy} onChange={(value) => { draft.season = value; }} />
     {/if}
-    <AppearanceSlider id="theme-grain" label={t("Grana", $language)} value={draft.grain} min={percent.min} max={percent.max} unit="%" resetValue={defaultAppearance().grain} disabled={busy} onChange={(value) => { draft.grain = value; }} />
+    <AppearanceSlider id="theme-grain" label={t("Grana", $language)} value={draft.grain} min={percent.min} max={percent.max} unit="%" resetValue={baseAppearance.grain} disabled={busy} onChange={(value) => { draft.grain = value; }} />
     {#if draft.animatedBackground === "dither" || draft.animatedBackground === "scanlines"}
       <fieldset disabled={busy} class="grid gap-3 sm:grid-cols-2">
         <legend class="mb-2 text-sm font-medium text-legio-fg">{t("Impostazioni dither", $language)}</legend>
         {#each ditherEffects as effect (effect.key)}
-          <AppearanceSlider id={"theme-dither-" + effect.key} label={effect.label} value={draft.dither[effect.key]} min={effect.min} max={effect.max} step={effect.step} unit="" resetValue={defaultDither()[effect.key]} disabled={busy} onChange={(value) => setDitherValue(effect.key, value, effect.decimals)} />
+          <AppearanceSlider id={"theme-dither-" + effect.key} label={effect.label} value={draft.dither[effect.key]} min={effect.min} max={effect.max} step={effect.step} unit="" resetValue={baseDither[effect.key]} disabled={busy} onChange={(value) => setDitherValue(effect.key, value, effect.decimals)} />
         {/each}
         <div class="flex items-center gap-1">
           <label for="theme-dither-waveColor" class="flex min-w-0 flex-1 items-center justify-between gap-2 text-sm text-legio-fg"><span>{t("Colore dell'onda", $language)}</span><input id="theme-dither-waveColor" type="color" value={draft.dither.waveColor ?? accent} class="h-control-md w-12 cursor-pointer rounded-control border border-legio-line bg-transparent" oninput={(event) => { draft.dither.waveColor = event.currentTarget.value; }} /></label>
@@ -375,10 +388,10 @@
         </div>
         <div class="flex items-center gap-1">
           <label for="theme-dither-backgroundColor" class="flex min-w-0 flex-1 items-center justify-between gap-2 text-sm text-legio-fg"><span>{t("Colore di fondo", $language)}</span><input id="theme-dither-backgroundColor" type="color" value={draft.dither.backgroundColor} class="h-control-md w-12 cursor-pointer rounded-control border border-legio-line bg-transparent" oninput={(event) => { draft.dither.backgroundColor = event.currentTarget.value; }} /></label>
-          <ResetSetting label={t("Ripristina {0}", $language, [t("Colore di fondo", $language)])} disabled={busy || draft.dither.backgroundColor === defaultDither().backgroundColor} onClick={() => { draft.dither.backgroundColor = defaultDither().backgroundColor; }} />
+          <ResetSetting label={t("Ripristina {0}", $language, [t("Colore di fondo", $language)])} disabled={busy || draft.dither.backgroundColor === baseDither.backgroundColor} onClick={() => { draft.dither.backgroundColor = baseDither.backgroundColor; }} />
         </div>
         {#each ditherToggles as toggle (toggle.key)}
-          <div class="flex items-center gap-2"><div class="min-w-0 flex-1"><Toggle label={toggle.label} checked={draft.dither[toggle.key]} disabled={busy} onChange={(checked) => { draft.dither[toggle.key] = checked; }} /></div><ResetSetting label={t("Ripristina {0}", $language, [toggle.label])} disabled={busy || draft.dither[toggle.key] === defaultDither()[toggle.key]} onClick={() => { draft.dither[toggle.key] = defaultDither()[toggle.key]; }} /></div>
+          <div class="flex items-center gap-2"><div class="min-w-0 flex-1"><Toggle label={toggle.label} checked={draft.dither[toggle.key]} disabled={busy} onChange={(checked) => { draft.dither[toggle.key] = checked; }} /></div><ResetSetting label={t("Ripristina {0}", $language, [toggle.label])} disabled={busy || draft.dither[toggle.key] === baseDither[toggle.key]} onClick={() => { draft.dither[toggle.key] = baseDither[toggle.key]; }} /></div>
         {/each}
       </fieldset>
     {/if}
@@ -388,7 +401,7 @@
     <SegmentedControl name="panel-style" label={t("Stile dei pannelli", $language)} options={panelStyleOptions} value={panelStyle} disabled={busy} onChange={selectPanelStyle} />
     <div class="grid gap-3 sm:grid-cols-2">
       {#each surfaceEffects as effect (effect.key)}
-        <AppearanceSlider id={"theme-" + effect.key} label={effect.label} value={draft[effect.key]} min={effect.min} max={effect.max} unit={effect.unit} resetValue={defaultAppearance()[effect.key]} disabled={busy} onChange={(value) => setPanelValue(effect.key, value)} />
+        <AppearanceSlider id={"theme-" + effect.key} label={effect.label} value={draft[effect.key]} min={effect.min} max={effect.max} unit={effect.unit} resetValue={baseAppearance[effect.key]} disabled={busy} onChange={(value) => setPanelValue(effect.key, value)} />
       {/each}
     </div>
   </SettingsGroup>
@@ -396,7 +409,7 @@
   <SettingsGroup title={t("Interfaccia", $language)} icon="sliders" collapsible>
     <SegmentedControl name="density" label={t("Densità", $language)} options={densityOptions} value={draft.density} disabled={busy} onChange={(value) => { draft.density = value; }} />
     <SegmentedControl name="corners" label={t("Angoli", $language)} options={cornerOptions} value={draft.corners} disabled={busy} onChange={(value) => { draft.corners = value; }} />
-    <AppearanceSlider id="theme-textScale" label={t("Dimensione del testo", $language)} value={draft.textScale} min={textScale.min} max={textScale.max} step={5} unit="%" resetValue={defaultAppearance().textScale} disabled={busy} onChange={(value) => { draft.textScale = value; }} />
+    <AppearanceSlider id="theme-textScale" label={t("Dimensione del testo", $language)} value={draft.textScale} min={textScale.min} max={textScale.max} step={5} unit="%" resetValue={baseAppearance.textScale} disabled={busy} onChange={(value) => { draft.textScale = value; }} />
   </SettingsGroup>
 
   {#if hyprland}

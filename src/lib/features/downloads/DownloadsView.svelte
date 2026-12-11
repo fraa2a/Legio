@@ -258,7 +258,3 @@
   onConfirm={() => void confirmRemove()}
   onClose={() => (removeTarget = null)}
 />
-
-
-
-
