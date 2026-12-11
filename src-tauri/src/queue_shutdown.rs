@@ -20,6 +20,10 @@ enum Phase {
     Off,
     Waiting,
     Countdown { ends_at: Instant },
+    /// Countdown expired; waiting for the final lock-checked busy/cancel handoff.
+    Firing,
+    /// Point of no return: the power-off command is running and cannot be cancelled.
+    Committed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,9 +49,18 @@ impl Schedule {
         Ok(())
     }
 
+    fn disarm(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Committed {
+            return Err("Automatic shutdown is already in progress".to_owned());
+        }
+        self.phase = Phase::Off;
+        self.error = None;
+        Ok(())
+    }
+
     fn tick(&mut self, busy: bool, now: Instant) -> Step {
         match (self.phase, busy) {
-            (Phase::Off, _) => Step::Idle,
+            (Phase::Off | Phase::Firing | Phase::Committed, _) => Step::Idle,
             (Phase::Waiting, true) => Step::Idle,
             (Phase::Waiting, false) => {
                 self.phase = Phase::Countdown {
@@ -60,7 +73,7 @@ impl Schedule {
                 Step::Interrupted
             }
             (Phase::Countdown { ends_at }, false) if now >= ends_at => {
-                self.phase = Phase::Off;
+                self.phase = Phase::Firing;
                 Step::Fire
             }
             (Phase::Countdown { .. }, false) => Step::Idle,
@@ -113,6 +126,11 @@ impl QueueShutdownState {
                 remaining_seconds: Some(
                     ends_at.saturating_duration_since(now).as_secs_f64().ceil() as u64,
                 ),
+                error: None,
+            },
+            Phase::Firing | Phase::Committed => QueueShutdownStatus {
+                phase: "countdown",
+                remaining_seconds: Some(0),
                 error: None,
             },
         })
@@ -192,6 +210,12 @@ fn run(request: &mut Command) -> Result<std::process::Output, String> {
 }
 
 fn power_off() -> Result<(), String> {
+    power_off_with(run)
+}
+
+fn power_off_with(
+    mut runner: impl FnMut(&mut Command) -> Result<std::process::Output, String>,
+) -> Result<(), String> {
     let mut last = "No shutdown command is available".to_owned();
     for command in POWER_OFF_COMMANDS {
         let Some((program, arguments)) = command.split_first() else {
@@ -199,7 +223,7 @@ fn power_off() -> Result<(), String> {
         };
         let mut request = Command::new(program);
         request.args(arguments);
-        match run(&mut request) {
+        match runner(&mut request) {
             Ok(output) if output.status.success() => return Ok(()),
             Ok(output) => {
                 last = format!(
@@ -212,6 +236,38 @@ fn power_off() -> Result<(), String> {
         }
     }
     Err(last)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FireOutcome {
+    Cancelled,
+    Interrupted,
+    Fired,
+}
+
+fn commit_power_off(
+    state: &QueueShutdownState,
+    check_busy: impl FnOnce() -> bool,
+    execute: impl FnOnce() -> Result<(), String>,
+) -> Result<FireOutcome, String> {
+    {
+        let mut schedule = state.lock()?;
+        if schedule.phase != Phase::Firing {
+            return Ok(FireOutcome::Cancelled);
+        }
+        if check_busy() {
+            schedule.phase = Phase::Waiting;
+            return Ok(FireOutcome::Interrupted);
+        }
+        schedule.phase = Phase::Committed;
+    }
+    let result = execute();
+    let mut schedule = state.lock()?;
+    schedule.phase = Phase::Off;
+    if let Err(error) = result {
+        schedule.error = Some(error);
+    }
+    Ok(FireOutcome::Fired)
 }
 
 /// One evaluation under the schedule lock, so a concurrent disable or enable is
@@ -248,17 +304,48 @@ async fn evaluate(app: &AppHandle) {
             publish(app);
         }
         Ok(Ok(Step::Fire)) => {
-            crate::application_log::state_change("queue_shutdown", "powering off");
-            let result = tauri::async_runtime::spawn_blocking(power_off)
-                .await
-                .unwrap_or_else(|error| Err(format!("Shutdown task failed: {error}")));
-            if let Err(error) = result {
-                crate::application_log::failure("queue_shutdown_power_off", &error);
-                if let Ok(mut schedule) = app.state::<QueueShutdownState>().lock() {
-                    schedule.error = Some(error);
+            let worker = app.clone();
+            let outcome = tauri::async_runtime::spawn_blocking(move || {
+                commit_power_off(
+                    &worker.state::<QueueShutdownState>(),
+                    || {
+                        is_busy(&worker).unwrap_or_else(|error| {
+                            crate::application_log::failure("check_queue_shutdown", error);
+                            true
+                        })
+                    },
+                    || {
+                        crate::application_log::state_change("queue_shutdown", "powering off");
+                        power_off()
+                    },
+                )
+            })
+            .await;
+            match outcome {
+                Ok(Ok(FireOutcome::Cancelled)) => {
+                    crate::application_log::state_change(
+                        "queue_shutdown",
+                        "shutdown cancelled before power off",
+                    );
                 }
+                Ok(Ok(FireOutcome::Interrupted)) => {
+                    crate::application_log::state_change(
+                        "queue_shutdown",
+                        "countdown interrupted by new work",
+                    );
+                    publish(app);
+                }
+                Ok(Ok(FireOutcome::Fired)) => {
+                    if let Ok(status) = app.state::<QueueShutdownState>().status()
+                        && let Some(error) = status.error
+                    {
+                        crate::application_log::failure("queue_shutdown_power_off", &error);
+                    }
+                    publish(app);
+                }
+                Ok(Err(error)) => crate::application_log::failure("queue_shutdown", error),
+                Err(error) => crate::application_log::failure("queue_shutdown", error),
             }
-            publish(app);
         }
         Ok(Err(error)) => crate::application_log::failure("queue_shutdown", error),
         Err(error) => crate::application_log::failure("queue_shutdown", error),
@@ -291,8 +378,7 @@ pub async fn set_queue_shutdown(
         if enabled {
             schedule.arm(is_busy(&worker)?)?;
         } else {
-            schedule.phase = Phase::Off;
-            schedule.error = None;
+            schedule.disarm()?;
         }
         drop(schedule);
         state.status()
@@ -345,7 +431,7 @@ mod tests {
             Step::Idle
         );
         assert_eq!(schedule.tick(false, start + COUNTDOWN), Step::Fire);
-        assert_eq!(schedule.phase, Phase::Off);
+        assert_eq!(schedule.phase, Phase::Firing);
         assert_eq!(schedule.tick(false, start + COUNTDOWN * 2), Step::Idle);
     }
 
@@ -363,5 +449,84 @@ mod tests {
         assert_eq!(schedule.tick(false, resumed), Step::Started);
         assert_eq!(schedule.tick(false, start + COUNTDOWN), Step::Idle);
         assert_eq!(schedule.tick(false, resumed + COUNTDOWN), Step::Fire);
+    }
+
+    #[test]
+    fn disarm_before_commit_prevents_power_off() {
+        let state = QueueShutdownState(Mutex::new(Schedule {
+            phase: Phase::Firing,
+            error: None,
+        }));
+        state.lock().unwrap().disarm().unwrap();
+        let mut ran = false;
+        let outcome = commit_power_off(
+            &state,
+            || false,
+            || {
+                ran = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, FireOutcome::Cancelled);
+        assert!(!ran);
+        assert_eq!(state.lock().unwrap().phase, Phase::Off);
+    }
+
+    #[test]
+    fn new_work_at_handoff_aborts_power_off_and_resumes_waiting() {
+        let state = QueueShutdownState(Mutex::new(Schedule {
+            phase: Phase::Firing,
+            error: None,
+        }));
+        let mut ran = false;
+        let outcome = commit_power_off(
+            &state,
+            || true,
+            || {
+                ran = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, FireOutcome::Interrupted);
+        assert!(!ran);
+        assert_eq!(state.lock().unwrap().phase, Phase::Waiting);
+    }
+
+    #[test]
+    fn disarm_is_rejected_after_point_of_no_return() {
+        let state = QueueShutdownState(Mutex::new(Schedule {
+            phase: Phase::Firing,
+            error: None,
+        }));
+        let mut observed_committed = false;
+        let mut disarm_rejected = false;
+        let outcome = commit_power_off(
+            &state,
+            || false,
+            || {
+                let mut schedule = state.lock().unwrap();
+                observed_committed = schedule.phase == Phase::Committed;
+                disarm_rejected = schedule.disarm().is_err();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, FireOutcome::Fired);
+        assert!(observed_committed);
+        assert!(disarm_rejected);
+        assert_eq!(state.lock().unwrap().phase, Phase::Off);
+    }
+
+    #[test]
+    fn power_off_uses_fake_command_runner_without_shutting_down() {
+        let mut programs = Vec::new();
+        let result = power_off_with(|command| {
+            programs.push(command.get_program().to_string_lossy().into_owned());
+            Err("simulated runner failure".to_owned())
+        });
+        assert!(result.is_err());
+        assert!(!programs.is_empty());
     }
 }
