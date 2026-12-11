@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import ts from "typescript";
 import { get, writable } from "svelte/store";
 import { artworkPacket, createModuleLoader } from "./test_module_loader.mjs";
@@ -640,4 +641,63 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     globalThis.clearTimeout = originalClearTimeout;
     delete globalThis.legioBootstrapRetry;
   }
+});
+
+async function loaderFixture(t, filename) {
+  const directory = await mkdtemp(new URL("./loader-cache-", import.meta.url));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return {
+    path: `scripts/${basename(directory)}/${filename}`,
+    write: (source) => writeFile(join(directory, filename), source),
+  };
+}
+
+test("loader cache isolates mocks and state", async (t) => {
+  const fixture = await loaderFixture(t, "state.ts");
+  await fixture.write(`
+    import { value } from "fixture-dependency";
+    export { value };
+    export let count: number = 0;
+    export const increment = () => ++count;
+  `);
+  const load = (value) => createModuleLoader({
+    "fixture-dependency": dataModule(`export const value = ${value};`),
+  }).load(fixture.path);
+
+  const firstUrl = await load(1);
+  const first = await import(firstUrl);
+  first.increment();
+  const secondUrl = await load(2);
+  const second = await import(secondUrl);
+  assert.notEqual(new URL(".", firstUrl).href, new URL(".", secondUrl).href);
+  assert.equal(first.value, 1);
+  assert.equal(second.value, 2);
+  assert.equal(first.count, 1);
+  assert.equal(second.count, 0);
+});
+
+test("loader cache invalidates edited sources", async (t) => {
+  const fixture = await loaderFixture(t, "value.svelte.ts");
+  const load = async () => import(await createModuleLoader({}).load(fixture.path));
+  await fixture.write("export const value: number = 1;");
+  assert.equal((await load()).value, 1);
+  await fixture.write("export const value: number = 2;");
+  assert.equal((await load()).value, 2);
+});
+
+test("loader cache recovers from compile errors", async (t) => {
+  const fixture = await loaderFixture(t, "Broken.svelte");
+  const load = () => createModuleLoader({}).load(fixture.path);
+  await fixture.write("<p></div>");
+  await assert.rejects(load(), { name: "CompileError" });
+  await fixture.write("<p>Fixed</p>");
+  assert.equal(typeof (await import(await load())).default, "function");
+});
+
+test("loader cache leaves package modules shared", async () => {
+  const path = "node_modules/@lucide/svelte/dist/icons/check.js";
+  const first = await createModuleLoader({}).load(path);
+  const second = await createModuleLoader({}).load(path);
+  assert.equal(second, first);
+  assert.equal(typeof (await import(second)).default, "function");
 });
