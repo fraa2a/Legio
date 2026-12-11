@@ -31,9 +31,9 @@ export const queueShutdownCountdown = derived([state, clock], ([value, now]) =>
   value.deadline === null ? null : Math.max(0, Math.ceil((value.deadline - now) / 1000)),
 );
 
-export async function startQueueShutdown(): Promise<void> {
+export async function startQueueShutdown(): Promise<() => void> {
   state.set(snapshot(await getQueueShutdown()));
-  await listenQueueShutdownChanged((status) => state.set(snapshot(status)));
+  return listenQueueShutdownChanged((status) => state.set(snapshot(status)));
 }
 
 export async function enableQueueShutdown(enabled: boolean): Promise<void> {

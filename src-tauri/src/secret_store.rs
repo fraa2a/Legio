@@ -29,19 +29,35 @@ pub(crate) trait SecretStore: Send + Sync {
 }
 
 pub(crate) struct SystemKeychain {
+    service: String,
+    legacy_service: Option<&'static str>,
     account: &'static str,
 }
 
 impl SystemKeychain {
-    pub(crate) const fn new(account: &'static str) -> Self {
-        Self { account }
+    pub(crate) fn for_app(
+        identifier: &str,
+        migrate_legacy: bool,
+        account: &'static str,
+    ) -> Self {
+        Self {
+            service: format!("Legio:{identifier}"),
+            legacy_service: migrate_legacy.then_some("Legio"),
+            account,
+        }
     }
 }
 
 #[cfg(any(target_os = "linux", windows))]
 impl SystemKeychain {
     fn entry(&self) -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new("Legio", self.account).map_err(map_error)
+        keyring::Entry::new(&self.service, self.account).map_err(map_error)
+    }
+
+    fn legacy_entry(&self) -> Result<Option<keyring::Entry>, SecretError> {
+        self.legacy_service
+            .map(|service| keyring::Entry::new(service, self.account).map_err(map_error))
+            .transpose()
     }
 }
 
@@ -60,7 +76,19 @@ impl SecretStore for SystemKeychain {
     fn get(&self) -> Result<Option<String>, SecretError> {
         match self.entry()?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring::Error::NoEntry) => {
+                let Some(legacy) = self.legacy_entry()? else {
+                    return Ok(None);
+                };
+                match legacy.get_password() {
+                    Ok(value) => {
+                        self.entry()?.set_password(&value).map_err(map_error)?;
+                        Ok(Some(value))
+                    }
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(error) => Err(map_error(error)),
+                }
+            }
             Err(error) => Err(map_error(error)),
         }
     }
@@ -71,9 +99,16 @@ impl SecretStore for SystemKeychain {
 
     fn clear(&self) -> Result<(), SecretError> {
         match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(map_error(error)),
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => return Err(map_error(error)),
         }
+        if let Some(legacy) = self.legacy_entry()? {
+            match legacy.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(error) => return Err(map_error(error)),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -89,7 +124,7 @@ impl SecretStore for SystemKeychain {
     }
 
     fn clear(&self) -> Result<(), SecretError> {
-        let _ = self.account;
+        let _ = (&self.service, self.legacy_service, self.account);
         Err(SecretError::Unavailable)
     }
 }
