@@ -426,6 +426,7 @@ fn run_application(
             app.manage(diagnostics);
             app.manage(identification_control::IdentificationControl::default());
             app.manage(queue_shutdown::QueueShutdownState::default());
+            app.manage(game_library::LibraryReservations::default());
             app.manage(modding::profiles::ProfileLocks::default());
             app.manage(modding::install_commands::InstallCancellations::default());
             queue_shutdown::start(app.handle().clone());

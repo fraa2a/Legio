@@ -481,3 +481,163 @@ test("missing updater platform is unavailable, not current, and invalidates a pr
     await updater.checkForAppUpdate();assert.match(get(updater.updateState).error,/Network unavailable/);assert.equal(get(updater.updateState).unavailable,false);
   } finally { delete globalThis.legioUpdaterCheck; }
 });
+
+test("download progress delta does not discard in-flight authoritative list reload", async () => {
+  let resolveReload;
+  let notifyReloadStarted;
+  const reloadStarted = new Promise((resolve) => {
+    notifyReloadStarted = resolve;
+  });
+  let calls = 0;
+  let progressHandler;
+  globalThis.legioDeltaRace = {
+    windowVisible: writable(false),
+    invoke: async (command) => {
+      assert.equal(command, "list_downloads");
+      calls += 1;
+      if (calls === 1) {
+        return {
+          jobs: [{ id: "job-a", status: "downloading", downloadedBytes: 100, speedBps: 10, etaSeconds: 5 }],
+          hasUnfinishedWork: true,
+        };
+      }
+      return new Promise((resolve) => {
+        resolveReload = resolve;
+        notifyReloadStarted();
+      });
+    },
+    listenProgress: async (handler) => {
+      progressHandler = handler;
+      return () => {};
+    },
+  };
+  const { load } = createModuleLoader({
+    "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioDeltaRace.invoke(...args);"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = (handler) => globalThis.legioDeltaRace.listenProgress(handler);"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/window-activity": dataModule("export const windowVisible = globalThis.legioDeltaRace.windowVisible;"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const intervals = [];
+  globalThis.setInterval = () => {
+    const handle = { cleared: false };
+    intervals.push(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    if (handle) handle.cleared = true;
+  };
+  try {
+    const store = await import(await load("src/lib/stores/downloads.ts"));
+    await store.downloads.load();
+    store.startDownloadProgressPolling();
+    globalThis.legioDeltaRace.windowVisible.set(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    await reloadStarted;
+    progressHandler({ id: "job-a", downloadedBytes: 250, speedBps: 20, etaSeconds: 3 });
+    resolveReload({
+      jobs: [
+        { id: "job-a", status: "downloading", downloadedBytes: 250, speedBps: 20, etaSeconds: 3 },
+        { id: "job-b", status: "queued", downloadedBytes: 0, speedBps: 0, etaSeconds: null },
+      ],
+      hasUnfinishedWork: true,
+    });
+    await store.downloads.load();
+
+    const current = get(store.downloads);
+    assert.deepEqual(current.data.map((job) => job.id), ["job-a", "job-b"]);
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    delete globalThis.legioDeltaRace;
+  }
+});
+
+test("bootstrap keeps successful listeners and retries only the failed subscription", async () => {
+  let updatesAttempts = 0;
+  const unsubscribed = [];
+  const timeouts = [];
+  globalThis.legioBootstrapRetry = {
+    databaseFailure: writable({ data: null }),
+    appInfo: Object.assign(writable({ status: "ready", data: { startupLaunchGameId: null, startupLaunchError: null, startupWarnings: [] } }), { load: async () => {} }),
+    settings: Object.assign(writable({ status: "ready", data: { launchInLibrary: false, syncSteamGames: false, steamLibraryPollMinutes: 30 } }), { load: async () => {} }),
+    games: { load: async () => {} },
+    downloads: { load: async () => {}, reload: async () => {} },
+    bandwidthLimit: { load: async () => {} },
+    installedFolder: { load: async () => {} },
+    source: { load: async () => {}, reload: async () => {} },
+    gameUpdates: { load: async () => {}, reload: async () => {} },
+    network: { load: async () => {} },
+    playtime: { load: async () => {} },
+    hasPendingLaunch: writable(false),
+    launchError: writable(null),
+    launchStates: { load: async () => {} },
+    activeSection: writable("home"),
+    subscriptions: [],
+    startQueueShutdown: async () => {
+      globalThis.legioBootstrapRetry.subscriptions.push("queue");
+      return () => unsubscribed.push("queue");
+    },
+    listenDownloadsChanged: async () => {
+      globalThis.legioBootstrapRetry.subscriptions.push("downloads");
+      return () => unsubscribed.push("downloads");
+    },
+    listenGameUpdatesChanged: async () => {
+      updatesAttempts += 1;
+      if (updatesAttempts === 1) throw new Error("transient ipc failure");
+      globalThis.legioBootstrapRetry.subscriptions.push("updates");
+      return () => unsubscribed.push("updates");
+    },
+  };
+  const { load } = createModuleLoader({
+    "src/lib/stores/database-recovery": dataModule("export const databaseFailure = Object.assign(globalThis.legioBootstrapRetry.databaseFailure, { load: async () => {} });"),
+    "src/lib/stores/app-info": dataModule("export const appInfo = globalThis.legioBootstrapRetry.appInfo;"),
+    "src/lib/stores/settings": dataModule("export const settings = globalThis.legioBootstrapRetry.settings;"),
+    "src/lib/stores/games": dataModule("export const games = globalThis.legioBootstrapRetry.games;"),
+    "src/lib/stores/downloads": dataModule("export const downloads = globalThis.legioBootstrapRetry.downloads; export const bandwidthLimit = globalThis.legioBootstrapRetry.bandwidthLimit; export const installedFolder = globalThis.legioBootstrapRetry.installedFolder; export const startDownloadProgressPolling = () => {};"),
+    "src/lib/stores/queue-shutdown": dataModule("export const startQueueShutdown = () => globalThis.legioBootstrapRetry.startQueueShutdown();"),
+    "src/lib/services/game-updates": dataModule("export const listenDownloadsChanged = () => globalThis.legioBootstrapRetry.listenDownloadsChanged(); export const listenGameUpdatesChanged = () => globalThis.legioBootstrapRetry.listenGameUpdatesChanged();"),
+    "src/lib/stores/source-links": dataModule("export const startSourceLinks = async () => {};"),
+    "src/lib/stores/mod-links": dataModule("export const startModLinks = async () => {};"),
+    "src/lib/stores/source": dataModule("export const source = globalThis.legioBootstrapRetry.source; export const refreshSource = async () => {};"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = globalThis.legioBootstrapRetry.gameUpdates;"),
+    "src/lib/stores/changelog": dataModule("export const loadChangelog = async () => {};"),
+    "src/lib/services/app-updater": dataModule("export const checkForAppUpdate = async () => {};"),
+    "src/lib/stores/network": dataModule("export const network = globalThis.legioBootstrapRetry.network; export const checkConnectivity = async () => {};"),
+    "src/lib/stores/launch": dataModule("export const hasPendingLaunch = globalThis.legioBootstrapRetry.hasPendingLaunch; export const launchError = globalThis.legioBootstrapRetry.launchError; export const launchStates = globalThis.legioBootstrapRetry.launchStates; export const startLaunchEvents = async () => {};"),
+    "src/lib/stores/playtime": dataModule("export const playtime = globalThis.legioBootstrapRetry.playtime;"),
+    "src/lib/stores/steam-library": dataModule("export const importSteamLibrary = async () => {};"),
+    "src/lib/stores/navigation": dataModule("export const activeSection = globalThis.legioBootstrapRetry.activeSection; export const openGame = () => {};"),
+    "src/lib/stores/toast": dataModule("export const showToast = () => {};"),
+    "src/lib/stores/update-notes": dataModule("export const MAX_NOTES_CHARS = 100; export const rememberPendingNotes = async () => {}; export const announceInstalledVersion = async () => {};"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn) => {
+    const handle = { cleared: false, fn };
+    timeouts.push(handle);
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => {
+    if (handle) handle.cleared = true;
+  };
+  try {
+    const { hydrateApp } = await import(await load("src/lib/stores/bootstrap.ts"));
+    await hydrateApp();
+    assert.deepEqual(globalThis.legioBootstrapRetry.subscriptions, ["queue", "downloads"]);
+    assert.deepEqual(unsubscribed, []);
+    assert.equal(timeouts.length, 1);
+
+    await timeouts[0].fn();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(globalThis.legioBootstrapRetry.subscriptions, ["queue", "downloads", "updates"]);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    delete globalThis.legioBootstrapRetry;
+  }
+});

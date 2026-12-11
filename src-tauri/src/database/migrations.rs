@@ -958,5 +958,14 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
             )
             .map_err(database_error)?;
     }
+    if version < 45 {
+        transaction
+            .execute_batch(
+                "ALTER TABLE mod_profiles
+                 ADD COLUMN is_staging INTEGER NOT NULL DEFAULT 0 CHECK (is_staging IN (0, 1));
+                 PRAGMA user_version = 45;",
+            )
+            .map_err(database_error)?;
+    }
     transaction.commit().map_err(database_error)
 }

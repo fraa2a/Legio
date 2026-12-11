@@ -94,26 +94,34 @@ pub async fn queue_download(
     }
     let worker_app = app.clone();
     let job = tauri::async_runtime::spawn_blocking(move || {
-        app.state::<DownloadQueueState>().directory()?;
-        if let Some(library) = library_id.as_deref() {
-            crate::game_library::library_root(app.state::<DatabaseState>().database()?, library)?;
-        }
-        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-        let _operation = manager.operation()?;
-        let job = enqueue(
-            app.state::<DatabaseState>().database()?,
-            NewDownload {
-                offer,
-                update: None,
-                library_id: library_id.as_deref(),
-            },
-        )?;
-        crate::download_policy::manual_start(
-            app.state::<DatabaseState>().database()?,
-            &manager,
-            job.id(),
-        )?;
-        Ok::<_, String>(job)
+        app.state::<crate::queue_shutdown::QueueShutdownState>()
+            .admit_work(|| {
+                app.state::<DownloadQueueState>().directory()?;
+                if let Some(library) = library_id.as_deref() {
+                    app.state::<crate::game_library::LibraryReservations>()
+                        .ensure_available(library)?;
+                    crate::game_library::library_root(
+                        app.state::<DatabaseState>().database()?,
+                        library,
+                    )?;
+                }
+                let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+                let _operation = manager.operation()?;
+                let job = enqueue(
+                    app.state::<DatabaseState>().database()?,
+                    NewDownload {
+                        offer,
+                        update: None,
+                        library_id: library_id.as_deref(),
+                    },
+                )?;
+                crate::download_policy::manual_start(
+                    app.state::<DatabaseState>().database()?,
+                    &manager,
+                    job.id(),
+                )?;
+                Ok(job)
+            })
     })
     .await
     .map_err(|error| format!("Queue task failed: {error}"))??;
@@ -137,13 +145,16 @@ fn pause_job(app: &AppHandle, id: &str) -> Result<(), String> {
 }
 
 fn resume_job(app: &AppHandle, id: &str) -> Result<(), String> {
-    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-    let _operation = manager.operation()?;
-    let database_state = app.state::<DatabaseState>();
-    let database = database_state.database()?;
-    crate::download_policy::require_resumable(database, &manager, id)?;
-    store::resume_manual(database, id, &RESUMABLE)?;
-    Ok(())
+    app.state::<crate::queue_shutdown::QueueShutdownState>()
+        .admit_work(|| {
+            let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+            let _operation = manager.operation()?;
+            let database_state = app.state::<DatabaseState>();
+            let database = database_state.database()?;
+            crate::download_policy::require_resumable(database, &manager, id)?;
+            store::resume_manual(database, id, &RESUMABLE)?;
+            Ok(())
+        })
 }
 
 #[tauri::command]

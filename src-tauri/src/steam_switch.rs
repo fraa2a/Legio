@@ -67,7 +67,7 @@ pub(crate) fn launch<R: Runtime>(
     saved_account_name(&steam_root, target_id)?;
     let steam_running = steam_process::is_running()?;
     let current_id = if steam_running {
-        steam_process::active_account_id(&steam_root)?
+        steam_process::confirmed_active_account_id(&steam_root)?
     } else {
         None
     };
@@ -130,7 +130,7 @@ fn inspect_game(game: &Game) -> Result<LaunchInspection, String> {
         .ok_or_else(|| "The selected Steam account is no longer saved locally".to_owned())?;
     let target_account_name = target_account.persona_name.clone();
     let current_id = if steam_running {
-        steam_process::active_account_id(&steam_root)?
+        steam_process::confirmed_active_account_id(&steam_root)?
     } else {
         None
     };

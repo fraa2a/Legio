@@ -149,7 +149,31 @@ pub(crate) fn create_profile(
     game_id: &str,
     name: &str,
 ) -> Result<ModProfile, String> {
-    let profile = database.create_mod_profile(game_id, name, now_milliseconds()?)?;
+    create_profile_inner(database, paths, game_id, name, false)
+}
+
+pub(crate) fn create_staging_profile(
+    database: &Database,
+    paths: &ModdingPaths,
+    game_id: &str,
+    name: &str,
+) -> Result<ModProfile, String> {
+    create_profile_inner(database, paths, game_id, name, true)
+}
+
+fn create_profile_inner(
+    database: &Database,
+    paths: &ModdingPaths,
+    game_id: &str,
+    name: &str,
+    staging: bool,
+) -> Result<ModProfile, String> {
+    let now = now_milliseconds()?;
+    let profile = if staging {
+        database.create_staging_mod_profile(game_id, name, now)?
+    } else {
+        database.create_mod_profile(game_id, name, now)?
+    };
     let created = paths
         .profile_dir(&profile.game_id, &profile.id)
         .and_then(|directory| {

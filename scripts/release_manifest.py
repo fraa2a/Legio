@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -113,9 +114,22 @@ def release_manifest(assets: Path, version: str, repository: str, notes: str = "
     return manifest
 
 
+def write_release_manifest(
+    assets: Path,
+    version: str,
+    repository: str,
+    notes_file: Path | None,
+) -> None:
+    notes = notes_file.read_text(encoding="utf-8") if notes_file else ""
+    (assets / "latest.json").write_text(
+        json.dumps(release_manifest(assets, version, repository, notes), indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
+    subparsers = parser.add_subparsers(dest="command", required=True)
 
     manifest_parser = subparsers.add_parser("manifest")
     manifest_parser.add_argument("assets", type=Path)
@@ -137,13 +151,16 @@ if __name__ == "__main__":
     verify_parser.add_argument("--staged-dir", type=Path, required=True)
     verify_parser.add_argument("manifests", type=Path, nargs="*")
 
-    args, remaining = parser.parse_known_args()
-    if args.command == "build-manifest":
-        write_build_manifest(args.output, args.commit, args.version, args.channel, args.assets)
-    elif args.command == "verify-provenance":
-        verify_original_provenance(
-            args.manifests, args.commit, args.version, args.channel, args.staged_dir
-        )
+    if len(sys.argv) > 1 and sys.argv[1] in {"manifest", "build-manifest", "verify-provenance", "-h", "--help"}:
+        args = parser.parse_args()
+        if args.command == "build-manifest":
+            write_build_manifest(args.output, args.commit, args.version, args.channel, args.assets)
+        elif args.command == "verify-provenance":
+            verify_original_provenance(
+                args.manifests, args.commit, args.version, args.channel, args.staged_dir
+            )
+        elif args.command == "manifest":
+            write_release_manifest(args.assets, args.version, args.repository, args.notes_file)
     else:
         legacy = argparse.ArgumentParser()
         legacy.add_argument("assets", type=Path)
@@ -151,12 +168,9 @@ if __name__ == "__main__":
         legacy.add_argument("repository")
         legacy.add_argument("notes_file", type=Path, nargs="?")
         legacy_args = legacy.parse_args()
-        notes = legacy_args.notes_file.read_text(encoding="utf-8") if legacy_args.notes_file else ""
-        (legacy_args.assets / "latest.json").write_text(
-            json.dumps(
-                release_manifest(legacy_args.assets, legacy_args.version, legacy_args.repository, notes),
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+        write_release_manifest(
+            legacy_args.assets,
+            legacy_args.version,
+            legacy_args.repository,
+            legacy_args.notes_file,
         )

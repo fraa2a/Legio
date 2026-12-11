@@ -135,7 +135,8 @@ impl Database {
             let mut statement = connection
                 .prepare(
                     "SELECT id, game_id, name, created_at FROM mod_profiles
-                     WHERE game_id = ?1 ORDER BY created_at, name COLLATE NOCASE, id",
+                     WHERE game_id = ?1 AND is_staging = 0
+                     ORDER BY created_at, name COLLATE NOCASE, id",
                 )
                 .map_err(database_error)?;
             statement
@@ -157,16 +158,38 @@ impl Database {
         name: &str,
         now: i64,
     ) -> Result<ModProfile, String> {
+        self.insert_mod_profile(game_id, name, now, false)
+    }
+
+    pub(crate) fn create_staging_mod_profile(
+        &self,
+        game_id: &str,
+        name: &str,
+        now: i64,
+    ) -> Result<ModProfile, String> {
+        self.insert_mod_profile(game_id, name, now, true)
+    }
+
+    fn insert_mod_profile(
+        &self,
+        game_id: &str,
+        name: &str,
+        now: i64,
+        is_staging: bool,
+    ) -> Result<ModProfile, String> {
         let game_id = parse_game_id(game_id)?;
         let name = validate_profile_name(name)?;
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
             require_game(&tx, &game_id)?;
-            ensure_unique_profile_name(&tx, &game_id, &name, None)?;
+            if !is_staging {
+                ensure_unique_profile_name(&tx, &game_id, &name, None)?;
+            }
             let id = Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO mod_profiles (id, game_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![id, game_id, name, now],
+                "INSERT INTO mod_profiles (id, game_id, name, created_at, is_staging)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, game_id, name, now, is_staging],
             )
             .map_err(database_error)?;
             tx.commit().map_err(database_error)?;
@@ -176,6 +199,23 @@ impl Database {
                 name,
                 created_at: now,
             })
+        })
+    }
+
+    pub(crate) fn orphaned_staging_profiles(&self) -> Result<Vec<ModProfile>, String> {
+        self.with_connection(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT id, game_id, name, created_at FROM mod_profiles
+                     WHERE is_staging = 1
+                       AND id NOT IN (SELECT built_profile_id FROM mod_profile_swaps)",
+                )
+                .map_err(database_error)?;
+            statement
+                .query_map([], profile_from_row)
+                .map_err(database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(database_error)
         })
     }
 
@@ -697,7 +737,8 @@ fn ensure_unique_profile_name(
     let taken: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM mod_profiles
-                 WHERE game_id = ?1 AND name = ?2 COLLATE NOCASE AND id IS NOT ?3)",
+                 WHERE game_id = ?1 AND is_staging = 0
+                   AND name = ?2 COLLATE NOCASE AND id IS NOT ?3)",
             params![game_id, name, except_id],
             |row| row.get(0),
         )

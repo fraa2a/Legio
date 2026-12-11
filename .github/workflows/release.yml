@@ -80,11 +80,25 @@ jobs:
           corepack pnpm install --frozen-lockfile
           corepack pnpm sbom --sbom-format cyclonedx --prod --lockfile-only --out sbom/legio-npm.cdx.json
 
+      - name: Write SBOM provenance manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          channel="stable"
+          if [[ "$PRERELEASE" == "true" ]]; then
+            channel="preview"
+          fi
+          python3 scripts/release_manifest.py build-manifest "sbom/build-manifest-legio-sbom.json" \
+            --commit "$GITHUB_SHA" --version "$VERSION" --channel "$channel" sbom/*.cdx.json
+
       - name: Upload SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legio-sbom
-          path: sbom/*.cdx.json
+          path: |
+            sbom/*.cdx.json
+            sbom/build-manifest-legio-sbom.json
           if-no-files-found: error
 
   build:
@@ -339,7 +353,7 @@ jobs:
           gh api "repos/$REPOSITORY/releases/generate-notes" \
             -f tag_name="$TAG" -f target_commitish="$TARGET_SHA" --jq .body > release-notes.md
 
-          python scripts/release_manifest.py release-publish "$VERSION" "$REPOSITORY" release-notes.md
+          python scripts/release_manifest.py manifest release-publish "$VERSION" "$REPOSITORY" release-notes.md
 
           (
             cd release-publish

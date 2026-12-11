@@ -211,6 +211,8 @@ pub async fn remove_game_library(
 ) -> Result<crate::game_library::LibraryRemovalOutcome, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Library", move || {
+        let reservations = app.state::<crate::game_library::LibraryReservations>();
+        let _reservation = reservations.try_reserve(&id)?;
         preflight_removal(&app, &id)?;
         let outcome = crate::game_library::empty(&app, &id, &removal)?;
         if outcome.failure.is_none() {

@@ -1,4 +1,5 @@
 use crate::background_process::command;
+use crate::steam_local::{SteamInstallKind, install_kind};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -9,15 +10,68 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(windows)]
 const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
+const FLATPAK_APP_ID: &str = "com.valvesoftware.Steam";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SteamCommandSpec {
+    program: PathBuf,
+    prefix_args: Vec<&'static str>,
+}
+
+impl SteamCommandSpec {
+    fn into_command(self) -> std::process::Command {
+        let mut cmd = steam_command(self.program);
+        cmd.args(self.prefix_args);
+        cmd
+    }
+}
 
 pub(crate) fn steam_executable(steam_root: &Path) -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    if let Some(launcher) = linux_steam_launcher(std::env::var_os("PATH").as_deref()) {
-        return Ok(launcher);
+    steam_command_spec(steam_root).map(|spec| spec.program)
+}
+
+fn steam_command_spec(steam_root: &Path) -> Result<SteamCommandSpec, String> {
+    select_steam_command(
+        steam_root,
+        install_kind(steam_root),
+        std::env::var_os("PATH").as_deref(),
+        cfg!(windows),
+    )
+}
+
+fn select_steam_command(
+    steam_root: &Path,
+    kind: SteamInstallKind,
+    path_env: Option<&std::ffi::OsStr>,
+    windows: bool,
+) -> Result<SteamCommandSpec, String> {
+    if !windows && kind == SteamInstallKind::Flatpak {
+        if let Some(flatpak) = find_executable_in_path(path_env, "flatpak", windows) {
+            return Ok(SteamCommandSpec {
+                program: flatpak,
+                prefix_args: vec!["run", FLATPAK_APP_ID],
+            });
+        }
+        return Err(format!(
+            "Flatpak Steam installation at {} requires `flatpak` in PATH",
+            steam_root.display()
+        ));
     }
-    executable_candidates(steam_root, cfg!(windows))
+
+    if !windows && let Some(launcher) = find_executable_in_path(path_env, "steam", windows) {
+        return Ok(SteamCommandSpec {
+            program: launcher,
+            prefix_args: Vec::new(),
+        });
+    }
+
+    executable_candidates(steam_root, windows)
         .into_iter()
         .find(|path| path.is_file())
+        .map(|program| SteamCommandSpec {
+            program,
+            prefix_args: Vec::new(),
+        })
         .ok_or_else(|| {
             format!(
                 "Steam executable was not found under {}",
@@ -26,20 +80,31 @@ pub(crate) fn steam_executable(steam_root: &Path) -> Result<PathBuf, String> {
         })
 }
 
-#[cfg(target_os = "linux")]
-fn linux_steam_launcher(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-
+fn find_executable_in_path(
+    path: Option<&std::ffi::OsStr>,
+    name: &str,
+    windows: bool,
+) -> Option<PathBuf> {
     std::env::split_paths(path?).find_map(|directory| {
         if !directory.is_absolute() {
             return None;
         }
-        let launcher = directory.join("steam");
-        launcher
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .then_some(launcher)
+        let launcher = directory.join(name);
+        is_executable_file(&launcher, windows).then_some(launcher)
     })
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path, _windows: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path, _windows: bool) -> bool {
+    path.is_file()
 }
 
 /// Steam must not inherit the AppImage's bundled libraries, which break its shell launcher.
@@ -83,10 +148,11 @@ pub(crate) fn ensure_running(
     let request = if processes.client {
         None
     } else {
-        let executable = steam_executable(steam_root)?;
+        let command_spec = steam_command_spec(steam_root)?;
         check_cancelled(cancel)?;
         Some(
-            steam_command(executable)
+            command_spec
+                .into_command()
                 .spawn()
                 .map_err(|error| format!("Could not start Steam: {error}"))?,
         )
@@ -382,9 +448,10 @@ pub(crate) fn request_game_launch(
         return Err("Steam App ID is invalid".to_owned());
     }
     check_cancelled(cancel)?;
-    let executable = steam_executable(steam_root)?;
+    let command_spec = steam_command_spec(steam_root)?;
     check_cancelled(cancel)?;
-    steam_command(executable)
+    command_spec
+        .into_command()
         .arg("-applaunch")
         .arg(app_id.to_string())
         .args(arguments)
@@ -404,10 +471,11 @@ pub(crate) fn request_shutdown_and_wait(
         return Ok(());
     }
 
-    let executable = steam_executable(steam_root)?;
+    let command_spec = steam_command_spec(steam_root)?;
     check_cancelled(cancel)?;
     let start = Instant::now();
-    let mut request = steam_command(executable)
+    let mut request = command_spec
+        .into_command()
         .arg("-shutdown")
         .spawn()
         .map_err(|error| format!("Could not request Steam shutdown: {error}"))?;
@@ -430,6 +498,57 @@ pub(crate) fn request_shutdown_and_wait(
     wait_until_stopped(timeout.saturating_sub(start.elapsed()), cancel)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AccountSessionState {
+    /// Authenticated running session account is positively observed.
+    Confirmed(String),
+    /// Steam has a launch preference, but the authenticated session account is not
+    /// positively observable (e.g. Linux `loginusers.vdf` only).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    PreferredUnconfirmed(String),
+    /// Neither a confirmed account nor a single launch preference is known.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountReadiness {
+    Waiting,
+    Ready,
+    UnconfirmedReady,
+}
+
+fn evaluate_account_readiness(
+    processes: SteamProcesses,
+    signed_in: ActiveAccount,
+    session: &AccountSessionState,
+    expected_account_id: &str,
+) -> Result<AccountReadiness, String> {
+    if !processes.is_ready() || signed_in != ActiveAccount::SignedIn {
+        return Ok(AccountReadiness::Waiting);
+    }
+    match session {
+        AccountSessionState::Confirmed(id) => {
+            if id == expected_account_id {
+                Ok(AccountReadiness::Ready)
+            } else {
+                Err(format!(
+                    "Steam started with account {id}, expected {expected_account_id}"
+                ))
+            }
+        }
+        AccountSessionState::PreferredUnconfirmed(id) => {
+            if id == expected_account_id {
+                Ok(AccountReadiness::UnconfirmedReady)
+            } else {
+                Err(format!(
+                    "Steam started with account {id}, expected {expected_account_id}"
+                ))
+            }
+        }
+        AccountSessionState::Unknown => Ok(AccountReadiness::Waiting),
+    }
+}
+
 pub(crate) fn launch_and_wait_selected_account(
     steam_root: &Path,
     expected_account_id: &str,
@@ -442,25 +561,25 @@ pub(crate) fn launch_and_wait_selected_account(
             "Steam is already running. Close it before selecting another account.".to_owned(),
         );
     }
-    let executable = steam_executable(steam_root)?;
+    let command_spec = steam_command_spec(steam_root)?;
     check_cancelled(cancel)?;
-    steam_command(executable)
+    command_spec
+        .into_command()
         .spawn()
         .map_err(|error| format!("Could not start Steam: {error}"))?;
 
     let start = Instant::now();
     loop {
         check_cancelled(cancel)?;
-        if client_is_running()?
-            && let Some(selected_id) = active_account_id(steam_root)?
-        {
-            if selected_id == expected_account_id {
+        let processes = running_processes_for(install_kind(steam_root))?;
+        let signed_in = active_account(steam_root)?;
+        let session = account_session_state(steam_root)?;
+        match evaluate_account_readiness(processes, signed_in, &session, expected_account_id)? {
+            AccountReadiness::Ready | AccountReadiness::UnconfirmedReady => {
                 check_cancelled(cancel)?;
                 return Ok(());
             }
-            return Err(format!(
-                "Steam started with account {selected_id}, expected {expected_account_id}"
-            ));
+            AccountReadiness::Waiting => {}
         }
         if start.elapsed() >= timeout {
             return Err(
@@ -471,15 +590,30 @@ pub(crate) fn launch_and_wait_selected_account(
     }
 }
 
-pub(crate) fn active_account_id(steam_root: &Path) -> Result<Option<String>, String> {
+/// Returns the positively confirmed authenticated account ID for the running
+/// Steam session, or `None` when the platform does not expose it.
+pub(crate) fn confirmed_active_account_id(steam_root: &Path) -> Result<Option<String>, String> {
+    match account_session_state(steam_root)? {
+        AccountSessionState::Confirmed(id) => Ok(Some(id)),
+        AccountSessionState::PreferredUnconfirmed(_) | AccountSessionState::Unknown => Ok(None),
+    }
+}
+
+fn account_session_state(steam_root: &Path) -> Result<AccountSessionState, String> {
     #[cfg(windows)]
     {
         let _ = steam_root;
-        windows_active_account_id()
+        Ok(match windows_active_account_id()? {
+            Some(id) => AccountSessionState::Confirmed(id),
+            None => AccountSessionState::Unknown,
+        })
     }
     #[cfg(target_os = "linux")]
     {
-        linux_selected_account_id(steam_root)
+        Ok(match linux_selected_account_id(steam_root)? {
+            Some(id) => AccountSessionState::PreferredUnconfirmed(id),
+            None => AccountSessionState::Unknown,
+        })
     }
 }
 
@@ -584,6 +718,23 @@ fn running_processes() -> Result<SteamProcesses, String> {
 
 #[cfg(target_os = "linux")]
 fn running_processes() -> Result<SteamProcesses, String> {
+    running_processes_matching(None)
+}
+
+fn running_processes_for(kind: SteamInstallKind) -> Result<SteamProcesses, String> {
+    #[cfg(windows)]
+    {
+        let _ = kind;
+        running_processes()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        running_processes_matching(Some(kind))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn running_processes_matching(kind: Option<SteamInstallKind>) -> Result<SteamProcesses, String> {
     let entries = std::fs::read_dir("/proc")
         .map_err(|error| format!("Could not inspect running processes: {error}"))?;
     let mut processes = SteamProcesses::default();
@@ -604,7 +755,20 @@ fn running_processes() -> Result<SteamProcesses, String> {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(format!("Could not inspect a running process: {error}")),
         };
-        match comm.trim() {
+        let role = match comm.trim() {
+            "steam" => "steam",
+            "steamwebhelper" => "steamwebhelper",
+            _ => continue,
+        };
+        if let Some(expected_kind) = kind {
+            let is_flatpak_proc = std::fs::read_to_string(entry.path().join("cgroup"))
+                .is_ok_and(|cgroup| cgroup.contains(FLATPAK_APP_ID));
+            match (expected_kind, is_flatpak_proc) {
+                (SteamInstallKind::Flatpak, false) | (SteamInstallKind::Native, true) => continue,
+                _ => {}
+            }
+        }
+        match role {
             "steam" => processes.client = true,
             "steamwebhelper" => processes.web_helper = true,
             _ => {}
@@ -995,6 +1159,121 @@ mod tests {
         assert_eq!(
             request_game_launch(Path::new("/missing-steam"), 0, &[], &cancel).unwrap_err(),
             "Steam App ID is invalid"
+        );
+    }
+
+    #[test]
+    fn command_selection_keeps_native_and_flatpak_identities_separate() {
+        let root = std::env::temp_dir().join(format!("legio-steam-cmd-{}", uuid::Uuid::new_v4()));
+        let native_bin = root.join("native-bin");
+        let flatpak_bin = root.join("flatpak-bin");
+        let native_root = root.join("native-steam");
+        let flatpak_root = root.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        std::fs::create_dir_all(&native_bin).unwrap();
+        std::fs::create_dir_all(&flatpak_bin).unwrap();
+        std::fs::create_dir_all(&native_root).unwrap();
+        std::fs::create_dir_all(&flatpak_root).unwrap();
+
+        let native_steam = native_bin.join("steam");
+        std::fs::write(&native_steam, "").unwrap();
+        let flatpak_cli = flatpak_bin.join("flatpak");
+        std::fs::write(&flatpak_cli, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&native_steam, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            std::fs::set_permissions(&flatpak_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let both_path = std::env::join_paths([&native_bin, &flatpak_bin]).unwrap();
+        let native_only_path = std::env::join_paths([&native_bin]).unwrap();
+        let flatpak_only_path = std::env::join_paths([&flatpak_bin]).unwrap();
+
+        let native_spec = select_steam_command(
+            &native_root,
+            SteamInstallKind::Native,
+            Some(&native_only_path),
+            false,
+        )
+        .unwrap();
+        assert_eq!(native_spec.program, native_steam);
+        assert!(native_spec.prefix_args.is_empty());
+
+        let flatpak_spec = select_steam_command(
+            &flatpak_root,
+            SteamInstallKind::Flatpak,
+            Some(&flatpak_only_path),
+            false,
+        )
+        .unwrap();
+        assert_eq!(flatpak_spec.program, flatpak_cli);
+        assert_eq!(flatpak_spec.prefix_args, vec!["run", FLATPAK_APP_ID]);
+
+        // Dual installation: Flatpak root must not pick native `steam` from PATH.
+        let dual_flatpak = select_steam_command(
+            &flatpak_root,
+            SteamInstallKind::Flatpak,
+            Some(&both_path),
+            false,
+        )
+        .unwrap();
+        assert_eq!(dual_flatpak.program, flatpak_cli);
+        assert_eq!(dual_flatpak.prefix_args, vec!["run", FLATPAK_APP_ID]);
+
+        // Unsupported Flatpak without `flatpak` in PATH reports clearly.
+        let missing_flatpak = select_steam_command(
+            &flatpak_root,
+            SteamInstallKind::Flatpak,
+            Some(&native_only_path),
+            false,
+        )
+        .unwrap_err();
+        assert!(missing_flatpak.contains("flatpak"), "{missing_flatpak}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn account_readiness_waits_when_process_and_preference_exist_but_login_not_ready() {
+        let processes_starting = SteamProcesses {
+            client: true,
+            web_helper: false,
+        };
+        let processes_ready = SteamProcesses {
+            client: true,
+            web_helper: true,
+        };
+        let preferred = AccountSessionState::PreferredUnconfirmed("76561198000000001".to_owned());
+
+        assert_eq!(
+            evaluate_account_readiness(
+                processes_starting,
+                ActiveAccount::SignedOut,
+                &preferred,
+                "76561198000000001",
+            )
+            .unwrap(),
+            AccountReadiness::Waiting
+        );
+        assert_eq!(
+            evaluate_account_readiness(
+                processes_ready,
+                ActiveAccount::SignedOut,
+                &preferred,
+                "76561198000000001",
+            )
+            .unwrap(),
+            AccountReadiness::Waiting
+        );
+        assert_eq!(
+            evaluate_account_readiness(
+                processes_ready,
+                ActiveAccount::SignedIn,
+                &preferred,
+                "76561198000000001",
+            )
+            .unwrap(),
+            AccountReadiness::UnconfirmedReady
         );
     }
 }

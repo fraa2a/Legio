@@ -281,6 +281,8 @@ fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<Transfer
         return Err("Transfer source must be a directory".to_owned());
     }
     let relative = relative.to_path_buf();
+    app.state::<crate::game_library::LibraryReservations>()
+        .ensure_available(library_id)?;
     let parent = crate::game_library::library_root(database.database()?, library_id)?;
     let parent = dunce::canonicalize(&parent)
         .map_err(|error| format!("Could not inspect destination library: {error}"))?;
