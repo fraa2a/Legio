@@ -339,7 +339,21 @@ fn store(
             }
         }
         transaction.execute("INSERT INTO catalog_cache (provider, query, fetched_at, remote_count) VALUES ('hydra', ?1, ?2, ?3) ON CONFLICT (provider) DO UPDATE SET query = excluded.query, fetched_at = excluded.fetched_at, remote_count = excluded.remote_count", params![query, fetched_at, page.remote_count]).map_err(sql_error)?;
-        transaction.execute("DELETE FROM catalog_games WHERE steam_app_id IN (SELECT steam_app_id FROM catalog_games ORDER BY fetched_at DESC, steam_app_id LIMIT -1 OFFSET ?1)", [CACHE_LIMIT]).map_err(sql_error)?;
+        let count: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM catalog_games", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        let excess = count - i64::from(CACHE_LIMIT);
+        if excess > 0 {
+            transaction
+                .execute(
+                    "DELETE FROM catalog_games WHERE steam_app_id IN (
+                        SELECT steam_app_id FROM catalog_games
+                        ORDER BY fetched_at ASC, steam_app_id DESC LIMIT ?1
+                    )",
+                    [excess],
+                )
+                .map_err(sql_error)?;
+        }
         transaction.commit().map_err(sql_error)
     }).map_err(CatalogError::database)
 }
@@ -1059,24 +1073,96 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    fn game_page(ids: std::ops::RangeInclusive<u32>) -> CatalogPage {
+        let games: Vec<_> = ids
+            .map(|id| CatalogGame {
+                steam_app_id: id,
+                name: format!("Game {id:05}"),
+                availability: SourceAvailability::Unknown,
+            })
+            .collect();
+        CatalogPage {
+            remote_count: games.len() as u32,
+            fetched_count: games.len(),
+            games,
+        }
+    }
+
+    #[test]
+    fn keeps_rows_below_cap() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let state = DatabaseState::new(Ok(directory.clone()));
+        let database = state.database().unwrap();
+        store(database, "first", &game_page(1..=2), 100).unwrap();
+        store(database, "second", &game_page(3..=4), 200).unwrap();
+        assert_eq!(
+            search(database, "", 201).unwrap().games,
+            game_page(1..=4).games
+        );
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_prune_rolls_back() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let state = DatabaseState::new(Ok(directory.clone()));
+        let database = state.database().unwrap();
+        let original = game_page(1..=CACHE_LIMIT);
+        store(database, "original", &original, 100).unwrap();
+        database
+            .with_connection(|connection| {
+                // FAIL does not undo the deletion itself; the transaction must roll it back.
+                connection
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER fail_prune AFTER DELETE ON catalog_games
+                         BEGIN SELECT RAISE(FAIL, 'prune blocked'); END;",
+                    )
+                    .map_err(sql_error)
+            })
+            .unwrap();
+        let new_id = CACHE_LIMIT + 1;
+        let error = store(database, "new", &game_page(new_id..=new_id), 200).unwrap_err();
+        assert_eq!(error.kind, CatalogErrorKind::Database);
+        assert!(error.message.contains("prune blocked"));
+        let result = search_with_limit(database, "", 201, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(result.games, original.games);
+        let cache: (String, i64, u32) = database
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT query, fetched_at, remote_count FROM catalog_cache
+                         WHERE provider = 'hydra'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(sql_error)
+            })
+            .unwrap();
+        assert_eq!(cache, ("original".into(), 100, CACHE_LIMIT));
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn bounds_disk_index_and_local_results_without_hiding_match_count() {
         let directory =
             std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
         let state = DatabaseState::new(Ok(directory.clone()));
         let database = state.database().unwrap();
-        let page = CatalogPage {
-            games: (1..=CACHE_LIMIT + 1)
-                .map(|id| CatalogGame {
-                    steam_app_id: id,
-                    name: format!("Game {id:05}"),
-                    availability: SourceAvailability::Unknown,
-                })
-                .collect(),
-            remote_count: CACHE_LIMIT + 1,
-            fetched_count: (CACHE_LIMIT + 1) as usize,
-        };
-        store(database, "", &page, 100).unwrap();
+        let page = game_page(1..=CACHE_LIMIT + 1);
+        store(database, "", &page, -100).unwrap();
+        let expected = &page.games[..CACHE_LIMIT as usize];
+        let tied = search_with_limit(database, "", 0, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(tied.games, expected);
+
+        let overlap = game_page(1..=2);
+        store(database, "overlap", &overlap, -75).unwrap();
+        let overlapped = search_with_limit(database, "", 0, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(overlapped.games, expected);
+        assert_eq!(search(database, "00001", 0).unwrap().cached_at, Some(-75));
         let newer = CatalogPage {
             games: vec![CatalogGame {
                 steam_app_id: CACHE_LIMIT + 2,
@@ -1086,21 +1172,18 @@ mod tests {
             remote_count: 1,
             fetched_count: 1,
         };
-        store(database, "newest", &newer, 200).unwrap();
-        let result = search(database, "", 201).unwrap();
+        store(database, "newest", &newer, -50).unwrap();
+        let result = search(database, "", 0).unwrap();
         assert_eq!(result.total, CACHE_LIMIT);
         assert_eq!(result.games.len(), LOCAL_LIMIT as usize);
         assert_eq!(
-            search_with_limit(database, "", 201, 120)
-                .unwrap()
-                .games
-                .len(),
+            search_with_limit(database, "", 0, 120).unwrap().games.len(),
             120
         );
-        let ranked = search(database, "Game 19999", 201).unwrap();
+        let ranked = search(database, "Game 19999", 0).unwrap();
         assert_eq!(ranked.games[0].name, "Game 19999");
-        assert_eq!(search(database, "newest", 201).unwrap().games, newer.games);
-        assert_eq!(result.cached_at, Some(100));
+        assert_eq!(search(database, "newest", 0).unwrap().games, newer.games);
+        assert_eq!(result.cached_at, Some(-100));
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
     }
