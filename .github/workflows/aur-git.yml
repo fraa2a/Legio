@@ -66,6 +66,7 @@ jobs:
     name: Publish AUR recipe
     needs: package
     if: github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+    environment: aur-git
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -77,11 +78,11 @@ jobs:
 
       - name: Create or update AUR package base
         env:
-          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          AUR_KNOWN_HOSTS: ${{ vars.AUR_KNOWN_HOSTS }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_GIT_SSH_PRIVATE_KEY }}
+          AUR_KNOWN_HOSTS: ${{ vars.AUR_GIT_KNOWN_HOSTS }}
         run: |
-          test -n "$AUR_SSH_PRIVATE_KEY" || { echo "Missing AUR_SSH_PRIVATE_KEY"; exit 1; }
-          test -n "$AUR_KNOWN_HOSTS" || { echo "Missing verified AUR_KNOWN_HOSTS"; exit 1; }
+          test -n "$AUR_SSH_PRIVATE_KEY" || { echo "Missing AUR_GIT_SSH_PRIVATE_KEY in aur-git environment"; exit 1; }
+          test -n "$AUR_KNOWN_HOSTS" || { echo "Missing verified AUR_GIT_KNOWN_HOSTS in aur-git environment"; exit 1; }
           install -d -m 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
