@@ -348,8 +348,7 @@ fn run_application(
                     while progress_changes.changed().await.is_ok() {
                         let delta = progress_changes.borrow_and_update().clone();
                         if let Some(delta) = delta
-                            && let Err(error) =
-                                progress_app.emit("legio:download-progress", delta)
+                            && let Err(error) = progress_app.emit("legio:download-progress", delta)
                         {
                             application_log::failure("publish_download_progress", error);
                         }

@@ -393,7 +393,7 @@ test("download UI polling stops while hidden and catches completed work on resto
     "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioDownloadVisibility.invoke(...args);"),
     "src/lib/i18n": localeUrl,
     "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
-    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async (callback) => { globalThis.legioDownloadVisibility.emit = callback; return () => {}; };"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async (callback) => { globalThis.legioDownloadVisibility.emit = callback; return () => {}; }; export const onDownloadProgress = async (callback) => { globalThis.legioDownloadVisibility.emitProgress = callback; return () => {}; };"),
     "src/lib/stores/window-activity": dataModule("export const windowVisible = globalThis.legioDownloadVisibility.active;"),
   });
   const timers = new Set();
