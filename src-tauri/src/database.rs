@@ -532,6 +532,7 @@ pub struct Database {
     pub(crate) source_cache: Mutex<Option<crate::legio_source_cache::CachedSource>>,
     downloads_changed: tokio::sync::watch::Sender<()>,
     library_changed: tokio::sync::watch::Sender<()>,
+    suppress_download_events: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Database {
@@ -556,6 +557,7 @@ impl Database {
             source_cache: Mutex::new(None),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,
+            suppress_download_events: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -583,6 +585,8 @@ impl Database {
         let downloads_changed = tokio::sync::watch::channel(()).0;
         // Covers every write to the table, whichever code path performs it.
         let notifier = downloads_changed.clone();
+        let suppress_download_events = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let suppress_hook = Arc::clone(&suppress_download_events);
         let settings_cache = Arc::new(Mutex::new(None));
         let settings_cache_hook = Arc::clone(&settings_cache);
         let library_changed = tokio::sync::watch::channel(()).0;
@@ -591,7 +595,9 @@ impl Database {
             .update_hook(Some(
                 move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| match table {
                     "downloads" => {
-                        notifier.send_replace(());
+                        if !suppress_hook.load(std::sync::atomic::Ordering::Acquire) {
+                            notifier.send_replace(());
+                        }
                     }
                     "settings" => {
                         *settings_cache_hook
@@ -613,6 +619,7 @@ impl Database {
             source_cache: Mutex::new(None),
             downloads_changed,
             library_changed,
+            suppress_download_events,
         };
         database.recover_open_game_sessions(now_milliseconds()?)?;
         Ok(database)
@@ -623,6 +630,24 @@ impl Database {
         operation: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
         let connection = self.lock_connection()?;
+        operation(&connection)
+    }
+
+    /// Runs a download-progress write without triggering a full-list reload notification.
+    pub(crate) fn with_quiet_downloads_connection<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        struct SuppressGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for SuppressGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let connection = self.lock_connection()?;
+        self.suppress_download_events
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _guard = SuppressGuard(&self.suppress_download_events);
         operation(&connection)
     }
 
@@ -1488,6 +1513,7 @@ mod tests {
             source_cache: Mutex::new(None),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,
+            suppress_download_events: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         assert_eq!(database.settings().unwrap().theme, Theme::Dark);
         assert_eq!(

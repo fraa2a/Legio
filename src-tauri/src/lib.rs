@@ -339,17 +339,34 @@ fn run_application(
                 }
             })));
             let download_events_app = app.handle().clone();
+            let mut progress_changes = app
+                .state::<download_queue::DownloadQueueState>()
+                .subscribe_progress();
             app.manage(DownloadEvents(tauri::async_runtime::spawn(async move {
+                let progress_app = download_events_app.clone();
+                let progress_task = tauri::async_runtime::spawn(async move {
+                    while progress_changes.changed().await.is_ok() {
+                        let delta = progress_changes.borrow_and_update().clone();
+                        if let Some(delta) = delta
+                            && let Err(error) = progress_app.emit("legio:download-progress", delta)
+                        {
+                            application_log::failure("publish_download_progress", error);
+                        }
+                        // Progress is persisted twice a second; one event per second matches the UI.
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                });
                 let Some(mut download_changes) = download_changes else {
+                    let _ = progress_task.await;
                     return;
                 };
                 while download_changes.changed().await.is_ok() {
                     if let Err(error) = download_events_app.emit("legio:downloads-changed", ()) {
                         application_log::failure("publish_download_changes", error);
                     }
-                    // Progress is persisted twice a second; one event per second matches the UI.
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 }
+                progress_task.abort();
             })));
             app.state::<download_queue::DownloadQueueState>()
                 .set_defer_extraction(initial_settings.defer_extraction_while_playing);

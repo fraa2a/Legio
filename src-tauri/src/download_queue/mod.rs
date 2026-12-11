@@ -120,6 +120,15 @@ impl DownloadJob {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadProgressDelta {
+    pub id: String,
+    pub downloaded_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+}
+
 pub struct DownloadQueueState {
     directory: std::sync::Mutex<PathBuf>,
     client: reqwest::Client,
@@ -133,6 +142,7 @@ pub struct DownloadQueueState {
     wake: tokio::sync::Notify,
     limit_changed: tokio::sync::Notify,
     pub(crate) policy_changes: tokio::sync::watch::Sender<()>,
+    progress_changes: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
     pub(crate) staging: tokio::sync::Mutex<()>,
     defer_extraction: AtomicBool,
     staging_changed: tokio::sync::Notify,
@@ -176,11 +186,18 @@ impl DownloadQueueState {
             wake: tokio::sync::Notify::new(),
             limit_changed: tokio::sync::Notify::new(),
             policy_changes: tokio::sync::watch::channel(()).0,
+            progress_changes: tokio::sync::watch::channel(None).0,
             staging: tokio::sync::Mutex::new(()),
             defer_extraction: AtomicBool::new(false),
             staging_changed: tokio::sync::Notify::new(),
             processing: std::sync::Arc::default(),
         })
+    }
+
+    pub(crate) fn subscribe_progress(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<DownloadProgressDelta>> {
+        self.progress_changes.subscribe()
     }
 
     pub(crate) fn set_defer_extraction(&self, enabled: bool) {
@@ -296,6 +313,39 @@ pub(crate) fn notify<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+async fn run_worker_cycle<P, PFut, R, RFut, C, CFut>(
+    running: &AtomicBool,
+    probe: P,
+    run: R,
+    recheck: C,
+    on_restart: impl FnOnce(),
+) where
+    P: FnOnce() -> PFut,
+    PFut: std::future::Future<Output = bool>,
+    R: FnOnce() -> RFut,
+    RFut: std::future::Future<Output = ()>,
+    C: FnOnce() -> CFut,
+    CFut: std::future::Future<Output = Result<bool, String>>,
+{
+    struct RunningGuard<'a>(&'a AtomicBool);
+    impl Drop for RunningGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let guard = RunningGuard(running);
+    if probe().await {
+        run().await;
+    }
+    drop(guard);
+    // A command may enqueue after the last claim or empty probe and before the flag is cleared.
+    match recheck().await {
+        Ok(true) => on_restart(),
+        Ok(false) => {}
+        Err(error) => crate::application_log::failure("restart_download_queue", error),
+    }
+}
+
 pub(crate) fn kick<R: Runtime>(app: AppHandle<R>) {
     let queue = app.state::<DownloadQueueState>();
     if queue.starting.load(Ordering::Acquire) {
@@ -307,58 +357,50 @@ pub(crate) fn kick<R: Runtime>(app: AppHandle<R>) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        struct RunningGuard<R: Runtime>(AppHandle<R>);
-        impl<R: Runtime> Drop for RunningGuard<R> {
-            fn drop(&mut self) {
-                self.0
-                    .state::<DownloadQueueState>()
-                    .running
-                    .store(false, Ordering::Release);
-            }
-        }
-        let guard = RunningGuard(app.clone());
-        let has_work = match app.state::<DatabaseState>().shared_database() {
-            Ok(database) => tauri::async_runtime::spawn_blocking(move || {
-                Ok::<_, String>(
-                    has_status(&database, DownloadStatus::Queued)?
-                        || has_status(&database, DownloadStatus::Waiting)?,
-                )
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result)
-            .unwrap_or_else(|error| {
-                crate::application_log::failure("check_download_queue", error);
-                false
-            }),
-            Err(error) => {
-                crate::application_log::failure("check_download_queue", error);
-                false
-            }
-        };
-        if !has_work {
-            return;
-        }
-        notify(&app);
-        if let Err(error) = run_queue(&app).await {
-            crate::application_log::failure("download_queue_stopped", error);
-        }
-        drop(guard);
-        // A command may enqueue after the last claim and before the flag is cleared.
-        let queued = match app.state::<DatabaseState>().shared_database() {
-            Ok(database) => tauri::async_runtime::spawn_blocking(move || {
-                has_status(&database, DownloadStatus::Queued)
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result),
-            Err(error) => Err(error),
-        };
-        match queued {
-            Ok(true) => kick(app),
-            Ok(false) => {}
-            Err(error) => crate::application_log::failure("restart_download_queue", error),
-        }
+        let running = &app.state::<DownloadQueueState>().running;
+        run_worker_cycle(
+            running,
+            || async {
+                match app.state::<DatabaseState>().shared_database() {
+                    Ok(database) => tauri::async_runtime::spawn_blocking(move || {
+                        Ok::<_, String>(
+                            has_status(&database, DownloadStatus::Queued)?
+                                || has_status(&database, DownloadStatus::Waiting)?,
+                        )
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result)
+                    .unwrap_or_else(|error| {
+                        crate::application_log::failure("check_download_queue", error);
+                        false
+                    }),
+                    Err(error) => {
+                        crate::application_log::failure("check_download_queue", error);
+                        false
+                    }
+                }
+            },
+            || async {
+                notify(&app);
+                if let Err(error) = run_queue(&app).await {
+                    crate::application_log::failure("download_queue_stopped", error);
+                }
+            },
+            || async {
+                match app.state::<DatabaseState>().shared_database() {
+                    Ok(database) => tauri::async_runtime::spawn_blocking(move || {
+                        has_status(&database, DownloadStatus::Queued)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result),
+                    Err(error) => Err(error),
+                }
+            },
+            || kick(app.clone()),
+        )
+        .await;
     });
 }
 
@@ -501,6 +543,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
     let recorder = StoreRecorder {
         database,
         id: job.id.clone(),
+        progress: queue.progress_changes.clone(),
     };
     let context = TransferContext {
         client: &queue.client,
@@ -520,6 +563,7 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
 struct StoreRecorder {
     database: Arc<Database>,
     id: String,
+    progress: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
 }
 
 impl TransferRecorder for StoreRecorder {
@@ -581,6 +625,12 @@ impl TransferRecorder for StoreRecorder {
         .await
         .map_err(|error| TransferError::Local(format!("Progress task failed: {error}")))?
         .map_err(TransferError::Local)?;
+        self.progress.send_replace(Some(DownloadProgressDelta {
+            id: self.id.clone(),
+            downloaded_bytes: bytes,
+            speed_bps: speed,
+            eta_seconds: remaining_seconds,
+        }));
         Ok(())
     }
 }
@@ -621,4 +671,45 @@ pub fn start(app: AppHandle) -> Result<(), String> {
     schedule_installations(&app);
     crate::download_policy::start(app);
     recovered
+}
+
+#[cfg(test)]
+mod wakeup_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn empty_probe_still_rechecks_after_clearing_running_flag() {
+        let running = Arc::new(AtomicBool::new(true));
+        let running_probe = running.clone();
+        let running_recheck = running.clone();
+        let queued = Arc::new(AtomicBool::new(false));
+        let restarted = Arc::new(AtomicBool::new(false));
+        let queued_after_probe = queued.clone();
+        let queued_recheck = queued.clone();
+        let restarted_flag = restarted.clone();
+
+        tauri::async_runtime::block_on(run_worker_cycle(
+            &running,
+            || async move {
+                // Simulate an enqueue arriving right after the empty probe while running is still true.
+                assert!(running_probe.load(Ordering::Acquire));
+                queued_after_probe.store(true, Ordering::Release);
+                false
+            },
+            || async {
+                panic!("run should not execute when probe returns false");
+            },
+            || async move {
+                assert!(!running_recheck.load(Ordering::Acquire));
+                Ok(queued_recheck.load(Ordering::Acquire))
+            },
+            || {
+                restarted_flag.store(true, Ordering::Release);
+            },
+        ));
+
+        assert!(!running.load(Ordering::Acquire));
+        assert!(restarted.load(Ordering::Acquire));
+    }
 }
