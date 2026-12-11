@@ -4,9 +4,56 @@ use crate::library_manifest::{self as manifest, Entry, FILE, Installation, Libra
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
+
+/// Coordinates per-library removal so new downloads or transfers cannot be
+/// admitted into a library while it is being emptied and removed.
+#[derive(Default)]
+pub(crate) struct LibraryReservations(Mutex<HashSet<String>>);
+
+pub(crate) struct LibraryRemovalGuard<'a> {
+    reservations: &'a LibraryReservations,
+    library_id: String,
+}
+
+impl Drop for LibraryRemovalGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.reservations.0.lock() {
+            active.remove(&self.library_id);
+        }
+    }
+}
+
+impl LibraryReservations {
+    pub(crate) fn try_reserve(&self, library_id: &str) -> Result<LibraryRemovalGuard<'_>, String> {
+        let mut active = self
+            .0
+            .lock()
+            .map_err(|_| "Library reservation state is unavailable".to_owned())?;
+        if !active.insert(library_id.to_owned()) {
+            return Err("This library is already being removed".to_owned());
+        }
+        Ok(LibraryRemovalGuard {
+            reservations: self,
+            library_id: library_id.to_owned(),
+        })
+    }
+
+    pub(crate) fn ensure_available(&self, library_id: &str) -> Result<(), String> {
+        let active = self
+            .0
+            .lock()
+            .map_err(|_| "Library reservation state is unavailable".to_owned())?;
+        if active.contains(library_id) {
+            return Err("This library is being removed and cannot accept new games".to_owned());
+        }
+        Ok(())
+    }
+}
 
 pub(crate) fn game_root(executable: &Path) -> Result<PathBuf, String> {
     let parent = executable
@@ -669,6 +716,8 @@ pub(crate) fn remove_from_app(
     removal: &LibraryRemoval,
 ) -> Result<LibraryRemovalOutcome, String> {
     use tauri::Manager;
+    let reservations = app.state::<LibraryReservations>();
+    let _reservation = reservations.try_reserve(id)?;
     {
         let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
         let _operation = manager.operation()?;
@@ -2120,5 +2169,30 @@ mod tests {
         assert!(!uninstall_called);
         drop(database);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reservation_blocks_concurrent_admission_until_guard_drops() {
+        let reservations = std::sync::Arc::new(LibraryReservations::default());
+        let guard = reservations.try_reserve("lib-1").unwrap();
+        assert!(reservations.try_reserve("lib-1").is_err());
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let shared = std::sync::Arc::clone(&reservations);
+        let handle = std::thread::spawn(move || {
+            let result = shared.ensure_available("lib-1");
+            entered_tx.send(result).unwrap();
+            release_rx.recv().unwrap();
+        });
+
+        let blocked = entered_rx.recv().unwrap();
+        assert!(blocked.is_err());
+        assert!(reservations.ensure_available("lib-2").is_ok());
+
+        drop(guard);
+        assert!(reservations.ensure_available("lib-1").is_ok());
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
     }
 }

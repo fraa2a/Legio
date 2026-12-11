@@ -8,6 +8,9 @@
   import { logApplicationEvent } from "../../services/application-log";
 
   import { animateForeground, type ForegroundAnimation } from "../../utils/foreground-transition";
+  import { t } from "../../i18n";
+  import { toMessage } from "../../utils/errors";
+  import type { Component } from "svelte";
 
   const gamePrefix = "library:";
   const modsPrefix = "mods:";
@@ -78,6 +81,41 @@
   });
 
 
+  let routeAttempt = $state(0);
+
+  type LoadedRoute =
+    | { component: Component<Record<string, never>>; props: Record<string, never> }
+    | { component: Component<{ gameId: string }>; props: { gameId: string } };
+
+  async function loadLazyRoute(routeTarget: string): Promise<LoadedRoute> {
+    if (routeTarget === recapTarget) {
+      const { default: component } = await import("../../features/recap/PlaytimeRecapView.svelte");
+      return { component, props: {} };
+    }
+    if (routeTarget.startsWith(gamePrefix)) {
+      const { default: component } = await import("../../features/library/LibraryGameDetail.svelte");
+      return { component, props: { gameId: routeTarget.slice(gamePrefix.length) } };
+    }
+    if (routeTarget === "store") {
+      const { default: component } = await import("../../features/store/StoreView.svelte");
+      return { component, props: {} };
+    }
+    if (routeTarget === "mods") {
+      const { default: component } = await import("../../features/modding/ModdingPage.svelte");
+      return { component, props: {} };
+    }
+    if (routeTarget.startsWith(modsPrefix)) {
+      const { default: component } = await import("../../features/modding/GameModsView.svelte");
+      return { component, props: { gameId: routeTarget.slice(modsPrefix.length) } };
+    }
+    const { default: component } = await import("../../features/downloads/DownloadsView.svelte");
+    return { component, props: {} };
+  }
+
+  function retryLazyRoute(): void {
+    routeAttempt += 1;
+  }
+
 </script>
 
 <main
@@ -92,32 +130,37 @@
       >
         {#if displayedTarget === "home"}
           <HomeView />
-        {:else if displayedTarget === recapTarget}
-          {#await import("../../features/recap/PlaytimeRecapView.svelte") then { default: PlaytimeRecapView }}
-            <PlaytimeRecapView />
-          {/await}
         {:else if displayedTarget === "library"}
           <LibraryView />
-        {:else if displayedTarget.startsWith(gamePrefix)}
-          {#await import("../../features/library/LibraryGameDetail.svelte") then { default: LibraryGameDetail }}
-            <LibraryGameDetail gameId={displayedTarget.slice(gamePrefix.length)} />
-          {/await}
-        {:else if displayedTarget === "store"}
-          {#await import("../../features/store/StoreView.svelte") then { default: StoreView }}
-            <StoreView />
-          {/await}
-        {:else if displayedTarget === "mods"}
-          {#await import("../../features/modding/ModdingPage.svelte") then { default: ModdingPage }}
-            <ModdingPage />
-          {/await}
-        {:else if displayedTarget.startsWith(modsPrefix)}
-          {#await import("../../features/modding/GameModsView.svelte") then { default: GameModsView }}
-            <GameModsView gameId={displayedTarget.slice(modsPrefix.length)} />
-          {/await}
         {:else}
-          {#await import("../../features/downloads/DownloadsView.svelte") then { default: DownloadsView }}
-            <DownloadsView />
-          {/await}
+          {#key routeAttempt}
+            {#await loadLazyRoute(displayedTarget)}
+              <div
+                class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-text-secondary"
+                role="status"
+                aria-live="polite"
+              >
+                {t("Caricamento...")}
+              </div>
+            {:then loaded}
+              {@const RouteComponent = loaded.component as Component<Record<string, unknown>>}
+              <RouteComponent {...loaded.props} />
+            {:catch error}
+              <div
+                class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
+                role="alert"
+              >
+                <p class="text-sm text-text-secondary">{toMessage(error)}</p>
+                <button
+                  type="button"
+                  class="rounded-control border border-border-default bg-surface-elevated px-4 py-2 text-sm font-medium text-text-primary transition-colors hover:bg-surface-hover"
+                  onclick={retryLazyRoute}
+                >
+                  {t("Riprova")}
+                </button>
+              </div>
+            {/await}
+          {/key}
         {/if}
       </div>
     </ArtworkScope>

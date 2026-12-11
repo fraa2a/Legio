@@ -63,7 +63,7 @@ test("compositor cancellation restores opacity and settles the transition", asyn
 test("navigation removes previous page content before the new page enters", async () => {
   frames.clear();
   const emptyView = dataModule("export default () => {};");
-  const mocks = {};
+  const mocks = { "src/lib/i18n": dataModule("export const t = (v) => v;") };
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
     mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   }
@@ -128,7 +128,7 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
   const previousStart = document.startViewTransition;
   document.startViewTransition = () => { throw new Error("whole document snapshots must not be used"); };
   frames.clear();
-  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {});') };
+  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {});'), "src/lib/i18n": dataModule("export const t = (v) => v;") };
   const emptyView = dataModule("export default () => {};");
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   const { load } = createModuleLoader(mocks);
@@ -154,4 +154,61 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
     assert.equal(target.querySelector("aside"), sidebar); assert.equal(target.querySelector("canvas"), canvas);
     assert.equal(sidebar.style.opacity, ""); assert.equal(canvas.style.opacity, "");
   } finally { await unmount(instance); target.remove(); document.startViewTransition = previousStart; animations.clear(); }
+});
+
+test("lazy route shows accessible loading state and error retry when module import fails", async () => {
+  const mocks = {
+    "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {}; export const logNavigationCheckpoint = () => {};"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  };
+  const emptyView = dataModule("export default () => {};");
+  for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
+    mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
+  }
+  let resolveMods;
+  globalThis.legioLazyRouteGate = {
+    failStore: () => Promise.reject(new Error("Chunk load failed")),
+    pendMods: () => new Promise((resolve) => {
+      resolveMods = () => resolve({ default: () => {} });
+    }),
+  };
+  mocks["src/lib/features/store/StoreView.svelte"] = dataModule(
+    "const mod = await globalThis.legioLazyRouteGate.failStore(); export default mod.default;",
+  );
+  mocks["src/lib/features/modding/ModdingPage.svelte"] = dataModule(
+    "const mod = await globalThis.legioLazyRouteGate.pendMods(); export default mod.default;",
+  );
+  const { load } = createModuleLoader(mocks);
+  const navigation = await import(await load("src/lib/stores/navigation.ts"));
+  navigation.selectedGameId.set(null);
+  navigation.activeSection.set("store");
+  const MainContainer = (await import(await load("src/lib/components/layout/MainContainer.svelte"))).default;
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(MainContainer, { target });
+  const settle = async () => { flushSync(); await new Promise(resolve => setImmediate(resolve)); flushSync(); };
+  try {
+    await settle();
+    const alert = target.querySelector('[role="alert"]');
+    assert.ok(alert, "failed lazy route renders accessible alert");
+    assert.match(alert.textContent, /Chunk load failed/);
+    const retryButton = alert.querySelector("button");
+    assert.ok(retryButton, "failed lazy route provides retry button");
+    retryButton.click();
+    await settle();
+
+    navigation.activeSection.set("mods");
+    await settle();
+    advanceFrames(200);
+    await settle();
+    const status = target.querySelector('[role="status"]');
+    assert.ok(status, "pending lazy route renders accessible loading status");
+    resolveMods();
+    await settle();
+    assert.equal(target.querySelector('[role="status"]'), null, "loading status clears after import resolves");
+  } finally {
+    await unmount(instance);
+    target.remove();
+    delete globalThis.legioLazyRouteGate;
+  }
 });

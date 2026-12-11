@@ -35,20 +35,63 @@ export function configureSteamScanInterval(minutes: number): void {
 }
 
 let appEvents: Promise<void> | null = null;
+let appEventsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let appEventsRetryAttempt = 0;
+const MAX_EVENT_RETRY_ATTEMPTS = 5;
+const EVENT_RETRY_BASE_MS = 1000;
 
-// Registered once per session. A failed attempt rolls back partial listeners so a retry stays clean.
+interface EventSubscription {
+  subscribe: () => Promise<() => void>;
+  unlisten: (() => void) | null;
+}
+
+const eventSubscriptions: EventSubscription[] = [
+  { subscribe: startQueueShutdown, unlisten: null },
+  { subscribe: () => listenDownloadsChanged(() => { void downloads.reload(); }), unlisten: null },
+  {
+    subscribe: () =>
+      listenGameUpdatesChanged(() => {
+        void gameUpdates.reload();
+        void source.reload();
+      }),
+    unlisten: null,
+  },
+];
+
+function scheduleAppEventsRetry(): void {
+  if (appEventsRetryTimer !== null || appEventsRetryAttempt >= MAX_EVENT_RETRY_ATTEMPTS) return;
+  const delay = EVENT_RETRY_BASE_MS * 2 ** appEventsRetryAttempt;
+  appEventsRetryAttempt += 1;
+  appEventsRetryTimer = setTimeout(() => {
+    appEventsRetryTimer = null;
+    void startAppEvents().catch((error: unknown) => {
+      console.warn("Retrying startup event subscriptions failed", error);
+    });
+  }, delay);
+}
+
+// Keeps already-registered listeners active and retries only failed ones with backoff.
 function startAppEvents(): Promise<void> {
   appEvents ??= (async () => {
-    const unlisteners: Array<() => void> = [];
-    try {
-      unlisteners.push(await startQueueShutdown());
-      unlisteners.push(await listenDownloadsChanged(() => { void downloads.reload(); }));
-      unlisteners.push(await listenGameUpdatesChanged(() => { void gameUpdates.reload(); void source.reload(); }));
-    } catch (error: unknown) {
-      for (const unlisten of unlisteners) unlisten();
-      appEvents = null;
-      throw error;
+    let firstError: unknown = null;
+    for (const entry of eventSubscriptions) {
+      if (entry.unlisten !== null) continue;
+      try {
+        entry.unlisten = await entry.subscribe();
+      } catch (error: unknown) {
+        firstError ??= error;
+      }
     }
+    if (firstError !== null) {
+      appEvents = null;
+      scheduleAppEventsRetry();
+      throw firstError;
+    }
+    if (appEventsRetryTimer !== null) {
+      clearTimeout(appEventsRetryTimer);
+      appEventsRetryTimer = null;
+    }
+    appEventsRetryAttempt = 0;
   })();
   return appEvents;
 }

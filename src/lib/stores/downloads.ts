@@ -36,20 +36,35 @@ const snapshot = createResource<DownloadQueueSnapshot>(
   (state) => state.jobs.length === 0,
 );
 
+const progressById = writable<Record<string, DownloadProgressDelta>>({});
+
 /** Whether any download can still progress or install, as the backend decides it. */
 export const hasUnfinishedDownloadWork = derived(snapshot, (state) => state.data.hasUnfinishedWork);
 
-const jobsState = derived(snapshot, (state) => ({
-  status: state.status,
-  data: state.data.jobs,
-  error: state.error,
-}));
+const jobsState = derived([snapshot, progressById], ([state, progress]) => {
+  const jobs = state.data.jobs.map((job) => {
+    const delta = progress[job.id];
+    if (!delta || !isActiveDownloadStatus(job.status)) return job;
+    return {
+      ...job,
+      downloadedBytes: Math.max(job.downloadedBytes, delta.downloadedBytes),
+      speedBps: delta.speedBps,
+      etaSeconds: delta.etaSeconds,
+    };
+  });
+  return {
+    status: state.status,
+    data: jobs,
+    error: state.error,
+  };
+});
 
 export const downloads = {
   subscribe: jobsState.subscribe,
   load: () => snapshot.load(),
   reload: () => snapshot.reload(),
   set: (jobs: DownloadJob[]) => {
+    progressById.set({});
     snapshot.set({ jobs, hasUnfinishedWork: get(snapshot).data.hasUnfinishedWork });
   },
 };
@@ -57,20 +72,12 @@ export const downloads = {
 function applyProgressDelta(delta: DownloadProgressDelta): void {
   const current = get(snapshot);
   if (current.status === "idle") return;
-  let changed = false;
-  const jobs = current.data.jobs.map((job) => {
-    if (job.id !== delta.id) return job;
-    changed = true;
-    return {
-      ...job,
-      downloadedBytes: delta.downloadedBytes,
-      speedBps: delta.speedBps,
-      etaSeconds: delta.etaSeconds,
-    };
-  });
-  if (changed) {
-    snapshot.set({ jobs, hasUnfinishedWork: current.data.hasUnfinishedWork });
-  }
+  const target = current.data.jobs.find((job) => job.id === delta.id);
+  if (target && !isActiveDownloadStatus(target.status)) return;
+  progressById.update((currentProgress) => ({
+    ...currentProgress,
+    [delta.id]: delta,
+  }));
 }
 
 let installedRevision = "";

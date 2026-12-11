@@ -452,6 +452,14 @@ const MIGRATIONS: &[(i64, Migration)] = &[
              );",
         ),
     ),
+    (
+        45,
+        Migration::AddColumn(
+            "mod_profiles",
+            "is_staging",
+            "INTEGER NOT NULL DEFAULT 0 CHECK (is_staging IN (0, 1))",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {

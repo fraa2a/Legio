@@ -109,6 +109,23 @@ impl QueueShutdownState {
             .map_err(|_| "Shutdown schedule lock was poisoned".to_owned())
     }
 
+    /// Coordinates admitting new download work with the power-off commit
+    /// barrier so a download cannot be accepted once shutdown has committed.
+    pub(crate) fn admit_work<T>(
+        &self,
+        admit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut schedule = self.lock()?;
+        if schedule.phase == Phase::Committed {
+            return Err("Automatic shutdown is already in progress".to_owned());
+        }
+        let result = admit()?;
+        if matches!(schedule.phase, Phase::Countdown { .. } | Phase::Firing) {
+            schedule.phase = Phase::Waiting;
+        }
+        Ok(result)
+    }
+
     fn status(&self) -> Result<QueueShutdownStatus, String> {
         let schedule = self.lock()?;
         let now = Instant::now();
@@ -530,5 +547,34 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(!programs.is_empty());
+    }
+
+    #[test]
+    fn admission_coordinates_with_committed_shutdown() {
+        let state = QueueShutdownState::default();
+        {
+            let mut schedule = state.lock().unwrap();
+            schedule.phase = Phase::Firing;
+        }
+
+        let committed_outcome = commit_power_off(
+            &state,
+            || false,
+            || {
+                let err = state.admit_work(|| Ok(())).unwrap_err();
+                assert!(err.contains("shutdown"), "{err}");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(committed_outcome, FireOutcome::Fired);
+
+        {
+            let mut schedule = state.lock().unwrap();
+            schedule.phase = Phase::Firing;
+        }
+        let admitted = state.admit_work(|| Ok(42)).unwrap();
+        assert_eq!(admitted, 42);
+        assert_eq!(state.lock().unwrap().phase, Phase::Waiting);
     }
 }

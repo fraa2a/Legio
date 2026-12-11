@@ -718,26 +718,37 @@ pub(crate) fn find_steam_root_for_game(game: &crate::database::Game) -> Result<P
     Err("Could not match the game's install path to a Steam installation".to_owned())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SteamInstallKind {
+    Native,
+    Flatpak,
+}
+
+pub(crate) fn install_kind(steam_root: &Path) -> SteamInstallKind {
+    if cfg!(not(windows))
+        && steam_root
+            .components()
+            .any(|component| component.as_os_str() == "com.valvesoftware.Steam")
+    {
+        return SteamInstallKind::Flatpak;
+    }
+    SteamInstallKind::Native
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn steam_registry_path(steam_root: &Path) -> Result<PathBuf, String> {
     let home = env::var_os("HOME").ok_or_else(|| MISSING_STEAM_ROOTS.to_owned())?;
     let home = PathBuf::from(home);
     let flatpak_root = home.join(".var/app/com.valvesoftware.Steam");
-    let candidates = if steam_root.starts_with(&flatpak_root) {
-        vec![
-            flatpak_root.join(".steam/registry.vdf"),
-            home.join(".steam/registry.vdf"),
-        ]
-    } else {
-        vec![
-            home.join(".steam/registry.vdf"),
-            flatpak_root.join(".steam/registry.vdf"),
-        ]
+    let candidate = match install_kind(steam_root) {
+        SteamInstallKind::Flatpak => flatpak_root.join(".steam/registry.vdf"),
+        SteamInstallKind::Native => home.join(".steam/registry.vdf"),
     };
-    candidates
-        .into_iter()
-        .find(|path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
-        .ok_or_else(|| "Steam registry.vdf was not found".to_owned())
+    if fs::symlink_metadata(&candidate).is_ok_and(|metadata| metadata.is_file()) {
+        Ok(candidate)
+    } else {
+        Err("Steam registry.vdf was not found".to_owned())
+    }
 }
 
 pub fn scan_default_installations() -> SteamScan {

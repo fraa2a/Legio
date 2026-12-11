@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -80,6 +81,73 @@ class ReleaseProvenanceTests(unittest.TestCase):
                 expected_channel="stable",
                 staged_dir=self.staged,
             )
+
+    def test_staging_with_sbom_manifest_succeeds_and_rejects_extra(self) -> None:
+        rust_sbom = self.staged / "legio-rust.cdx.json"
+        rust_sbom.write_text('{"bomFormat": "CycloneDX"}', encoding="utf-8")
+        npm_sbom = self.staged / "legio-npm.cdx.json"
+        npm_sbom.write_text('{"bomFormat": "CycloneDX"}', encoding="utf-8")
+        sbom_manifest = self.root / "build-manifest-legio-sbom.json"
+        write_build_manifest(
+            sbom_manifest,
+            commit="abc123",
+            version="1.0.6",
+            channel="stable",
+            asset_paths=[rust_sbom, npm_sbom],
+        )
+
+        verify_original_provenance(
+            [self.manifest, sbom_manifest],
+            expected_commit="abc123",
+            expected_version="1.0.6",
+            expected_channel="stable",
+            staged_dir=self.staged,
+        )
+
+        extraneous = self.staged / "unexpected.txt"
+        extraneous.write_text("rogue", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Staged asset mismatch"):
+            verify_original_provenance(
+                [self.manifest, sbom_manifest],
+                expected_commit="abc123",
+                expected_version="1.0.6",
+                expected_channel="stable",
+                staged_dir=self.staged,
+            )
+
+    def test_manifest_subcommand_cli_writes_latest_json(self) -> None:
+        for name in (
+            "Legio_1.0.6_amd64.deb",
+            "Legio-1.0.6-1.x86_64.rpm",
+            "Legio_1.0.6_x64-setup.exe",
+        ):
+            (self.staged / name).write_bytes(b"bundle")
+            (self.staged / f"{name}.sig").write_text("sig", encoding="utf-8")
+
+        notes = self.root / "release-notes.md"
+        notes.write_text("Release notes body\n", encoding="utf-8")
+        script = Path(__file__).resolve().parent / "release_manifest.py"
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "manifest",
+                str(self.staged),
+                "1.0.6",
+                "fraa2a/Legio",
+                str(notes),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        latest = json.loads((self.staged / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(latest["version"], "1.0.6")
+        self.assertEqual(latest["notes"], "Release notes body")
+        self.assertIn("linux-x86_64-appimage", latest["platforms"])
+        self.assertIn("windows-x86_64-nsis", latest["platforms"])
 
 
 if __name__ == "__main__":
