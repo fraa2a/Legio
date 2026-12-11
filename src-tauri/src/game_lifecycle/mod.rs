@@ -1861,6 +1861,7 @@ mod tests {
     ) -> Result<String, String> {
         let target = manager
             .lock()?
+            .entries
             .get(game_id)
             .map(|entry| entry.process_target.clone())
             .ok_or_else(|| "Running game process target is unavailable".to_owned())?;
