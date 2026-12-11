@@ -1,5 +1,6 @@
 use super::{Database, PlaytimeSummary, database_error, parse_game_id};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RunningGamePresence {
@@ -67,6 +68,29 @@ impl Database {
             let adjustment = total.checked_sub(recorded).ok_or("Playtime exceeds the supported range")?;
             tx.execute("UPDATE games SET playtime_adjustment=?2 WHERE id=?1",params![id,adjustment]).map_err(database_error)?;
             tx.commit().map_err(database_error)
+        })
+    }
+
+    pub(crate) fn last_played_by_game(&self) -> Result<HashMap<String, i64>, String> {
+        self.with_connection(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT g.id, (SELECT MAX(s.started_at)
+                                   FROM game_sessions s WHERE s.game_id = g.id) AS last_played_at
+                     FROM games g ORDER BY g.id",
+                )
+                .map_err(database_error)?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?)))
+                .map_err(database_error)?;
+            let mut last_played = HashMap::new();
+            for row in rows {
+                let (id, started_at) = row.map_err(database_error)?;
+                if let Some(at) = started_at {
+                    last_played.insert(id, at);
+                }
+            }
+            Ok(last_played)
         })
     }
 

@@ -1,7 +1,7 @@
 use crate::application_log;
-use crate::database::{self, Database, DatabaseState, Game, PlaytimeSummary};
+use crate::database::{Database, DatabaseState, Game};
 use crate::locale::LanguagePreference;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Manager};
@@ -64,16 +64,13 @@ fn truncate_name(name: &str) -> String {
 
 /// Played games, most recent first. Installations of the same Steam game are
 /// listed once, by their most recent session. Shared with the home page.
-pub(crate) fn recent_games<'a>(games: &'a [Game], summaries: &[PlaytimeSummary]) -> Vec<&'a Game> {
+pub(crate) fn recent_games<'a>(
+    games: &'a [Game],
+    last_played: &HashMap<String, i64>,
+) -> Vec<&'a Game> {
     let mut played: Vec<(i64, &Game)> = games
         .iter()
-        .filter_map(|game| {
-            summaries
-                .iter()
-                .find(|summary| summary.game_id == game.id)
-                .and_then(|summary| summary.last_played_at)
-                .map(|at| (at, game))
-        })
+        .filter_map(|game| last_played.get(&game.id).copied().map(|at| (at, game)))
         .collect();
     played.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let mut seen = HashSet::new();
@@ -89,8 +86,8 @@ pub(crate) fn recent_games<'a>(games: &'a [Game], summaries: &[PlaytimeSummary])
         .collect()
 }
 
-fn recent_entries(games: &[Game], summaries: &[PlaytimeSummary]) -> Vec<RecentEntry> {
-    recent_games(games, summaries)
+fn recent_entries(games: &[Game], last_played: &HashMap<String, i64>) -> Vec<RecentEntry> {
+    recent_games(games, last_played)
         .into_iter()
         .take(RECENT_LIMIT)
         .map(|game| RecentEntry {
@@ -113,11 +110,11 @@ fn downloads_action(active: bool, user_paused: bool) -> Option<DownloadsAction> 
 fn load_model(database: &Database) -> Result<TrayMenuModel, String> {
     let settings = database.settings()?;
     let games = database.visible_games()?;
-    let summaries = database.playtime_summaries(database::now_milliseconds()?)?;
+    let last_played = database.last_played_by_game()?;
     let (active, user_paused) = crate::download_queue::pause_overview(database)?;
     Ok(TrayMenuModel {
         language: settings.language,
-        recents: recent_entries(&games, &summaries),
+        recents: recent_entries(&games, &last_played),
         downloads: downloads_action(active, user_paused),
     })
 }
@@ -281,44 +278,40 @@ mod tests {
         }
     }
 
-    fn summary(id: &str, last_played_at: Option<i64>) -> PlaytimeSummary {
-        PlaytimeSummary {
-            game_id: id.to_owned(),
-            total_milliseconds: 0,
-            active_sessions: 0,
-            last_played_at,
-        }
-    }
-
     #[test]
-    fn recents_are_newest_first_and_capped() {
-        let games: Vec<Game> = (0..7)
-            .map(|n| game(&format!("g{n}"), "Game", None))
+    fn recents_dedup_before_limit() {
+        let games: Vec<_> = (0..7)
+            .map(|n| game(&format!("g{n}"), "Game", (n >= 5).then_some(10)))
             .collect();
-        let summaries: Vec<_> = (0..7).map(|n| summary(&format!("g{n}"), Some(n))).collect();
-        let ids: Vec<_> = recent_entries(&games, &summaries)
+        let last_played = (0..7).map(|n| (format!("g{n}"), n)).collect();
+        let ids: Vec<_> = recent_entries(&games, &last_played)
             .into_iter()
             .map(|entry| entry.id)
             .collect();
-        assert_eq!(ids, ["g6", "g5", "g4", "g3", "g2"]);
+        assert_eq!(ids, ["g6", "g4", "g3", "g2", "g1"]);
     }
 
     #[test]
     fn recents_skip_unplayed_games() {
         let games = [game("a", "A", None), game("b", "B", None)];
-        let summaries = [summary("a", None), summary("b", Some(1))];
-        let entries = recent_entries(&games, &summaries);
+        let last_played = HashMap::from([("b".to_owned(), 0)]);
+        let entries = recent_entries(&games, &last_played);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "b");
     }
 
     #[test]
-    fn recents_list_a_steam_game_once() {
-        let games = [game("a", "A", Some(10)), game("b", "A", Some(10))];
-        let summaries = [summary("a", Some(1)), summary("b", Some(2))];
-        let entries = recent_entries(&games, &summaries);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "b");
+    fn recents_preserve_tie_order() {
+        let games = [
+            game("z", "First", None),
+            game("a", "Second", None),
+            game("b", "Third", None),
+        ];
+        let last_played = HashMap::from([("a".into(), -1), ("b".into(), 0), ("z".into(), -1)]);
+        assert_eq!(
+            recent_games(&games, &last_played),
+            [&games[2], &games[0], &games[1]]
+        );
     }
 
     #[test]

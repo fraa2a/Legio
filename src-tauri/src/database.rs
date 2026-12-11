@@ -739,6 +739,7 @@ pub(crate) fn database_error(error: rusqlite::Error) -> String {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use std::collections::HashMap;
 
     #[test]
     fn library_cover_scale_is_validated_on_save() {
@@ -2036,6 +2037,43 @@ mod tests {
     }
 
     #[test]
+    fn last_played_matches_playtime_summaries() {
+        let directory = TempDir::new();
+        let database = Database::open(&directory).unwrap();
+        let create = |name: &str| {
+            database
+                .create_game(CreateGameInput {
+                    name: name.to_owned(),
+                    steam_app_id: None,
+                })
+                .unwrap()
+        };
+        let active = create("Active");
+        let finished = create("Finished");
+        let unplayed = create("Unplayed");
+        database.start_game_session(&active.id, -10).unwrap();
+        database.end_game_session(&active.id, -5).unwrap();
+        database.start_game_session(&active.id, 0).unwrap();
+        database.heartbeat_game_session(&active.id, 5).unwrap();
+        database.start_game_session(&finished.id, -4).unwrap();
+        database.end_game_session(&finished.id, 2).unwrap();
+        database.set_playtime(&unplayed.id, 100, 10).unwrap();
+
+        let last_played = database.last_played_by_game().unwrap();
+        assert_eq!(
+            last_played,
+            HashMap::from([(active.id, 0), (finished.id, -4)])
+        );
+        let from_summaries: HashMap<_, _> = database
+            .playtime_summaries(10)
+            .unwrap()
+            .into_iter()
+            .filter_map(|summary| summary.last_played_at.map(|at| (summary.game_id, at)))
+            .collect();
+        assert_eq!(last_played, from_summaries);
+    }
+
+    #[test]
     fn reopening_recovers_open_sessions_at_the_last_heartbeat() {
         let directory = TempDir::new();
         let database = Database::open(&directory).unwrap();
@@ -2620,8 +2658,17 @@ mod tests {
             })
             .unwrap();
         assert!(database.set_game_hidden(&manual.id, true).is_err());
+        database.start_game_session(&manual.id, 1_000).unwrap();
+        database.start_game_session(&steam.id, 2_000).unwrap();
         database.set_game_hidden(&steam.id, true).unwrap();
-        assert_eq!(database.visible_games().unwrap(), vec![manual.clone()]);
+        let visible = database.visible_games().unwrap();
+        assert_eq!(visible, vec![manual.clone()]);
+        let last_played = database.last_played_by_game().unwrap();
+        assert_eq!(last_played.get(&steam.id), Some(&2_000));
+        assert_eq!(
+            crate::tray_menu::recent_games(&visible, &last_played),
+            [&manual]
+        );
         assert_eq!(
             database.games().unwrap(),
             vec![manual.clone(), steam.clone()]

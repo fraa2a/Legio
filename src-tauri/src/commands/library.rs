@@ -207,8 +207,8 @@ pub async fn get_recent_game_ids(app: AppHandle) -> Result<Vec<String>, String> 
         let state = app.state::<DatabaseState>();
         let database = state.database()?;
         let games = database.visible_games()?;
-        let summaries = database.playtime_summaries(database::now_milliseconds()?)?;
-        Ok(crate::tray_menu::recent_games(&games, &summaries)
+        let last_played = database.last_played_by_game()?;
+        Ok(crate::tray_menu::recent_games(&games, &last_played)
             .into_iter()
             .map(|game| game.id.clone())
             .collect())
