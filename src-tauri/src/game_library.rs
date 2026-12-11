@@ -2034,10 +2034,11 @@ mod tests {
         let default_root = directory.join("games");
         let extra = directory.join("extra");
         fs::create_dir_all(&extra).unwrap();
-        let added = add(&database, &extra, &directory, &[default_root.clone()])
-            .unwrap()
-            .id;
-        crate::download_queue::store::TestDownload::new("queued-job", "queued")
+        let added = add(&database, &extra, &directory, &[default_root.clone()]).unwrap();
+        crate::download_queue::store::TestDownload::new(
+            "queued-job",
+            crate::download_queue::DownloadStatus::Queued,
+        )
             .size(4)
             .library(&added)
             .insert(&database)
