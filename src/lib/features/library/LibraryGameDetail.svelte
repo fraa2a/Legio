@@ -12,7 +12,7 @@
     playGame,
     stopGameProcess,
   } from "../../stores/launch";
-  import { closeGame, openGame, selectedGameId } from "../../stores/navigation";
+  import { activeSection, closeGame, openGame, selectedGameId } from "../../stores/navigation";
   import { playtime } from "../../stores/playtime";
   import { steamDetails } from "../../stores/steam-details";
   import Button from "../../components/ui/Button.svelte";
@@ -103,6 +103,7 @@
   });
 
   async function selectVersion(id: string): Promise<void> {
+    const originGameId = gameId;
     const target = parseInstanceOptionId(id);
     if (changesProfile(target, modStates.get(target.gameId))) {
       switchingVersion = true;
@@ -115,7 +116,9 @@
         switchingVersion = false;
       }
     }
-    openGame(target.gameId);
+    if ($activeSection === "library" && $selectedGameId === originGameId) {
+      openGame(target.gameId);
+    }
   }
 </script>
 

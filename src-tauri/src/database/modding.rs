@@ -43,6 +43,21 @@ pub struct ProfileMod {
     pub local_cache_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwapPhase {
+    Pending,
+    Committed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModProfileSwap {
+    pub target_profile_id: String,
+    pub game_id: String,
+    pub built_profile_id: String,
+    pub had_folder: bool,
+    pub phase: SwapPhase,
+}
+
 impl Database {
     pub(crate) fn game_modding(&self, game_id: &str) -> Result<Option<GameModding>, String> {
         let game_id = parse_game_id(game_id)?;
@@ -226,7 +241,82 @@ impl Database {
             }
             tx.execute("DELETE FROM mod_profiles WHERE id = ?1", [&from])
                 .map_err(database_error)?;
+            tx.execute(
+                "UPDATE mod_profile_swaps SET phase = 'committed' WHERE target_profile_id = ?1",
+                [&into],
+            )
+            .map_err(database_error)?;
             tx.commit().map_err(database_error)
+        })
+    }
+
+    pub(crate) fn insert_profile_swap(
+        &self,
+        target_profile_id: &str,
+        game_id: &str,
+        built_profile_id: &str,
+        had_folder: bool,
+    ) -> Result<(), String> {
+        let target_profile_id = parse_profile_id(target_profile_id)?;
+        let built_profile_id = parse_profile_id(built_profile_id)?;
+        self.with_connection(|connection| {
+            connection
+                .execute(
+                    "INSERT INTO mod_profile_swaps (target_profile_id, game_id, built_profile_id, had_folder, phase)
+                     VALUES (?1, ?2, ?3, ?4, 'pending')",
+                    params![target_profile_id, game_id, built_profile_id, had_folder],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn list_profile_swaps(&self) -> Result<Vec<ModProfileSwap>, String> {
+        self.with_connection(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT target_profile_id, game_id, built_profile_id, had_folder, phase
+                     FROM mod_profile_swaps",
+                )
+                .map_err(database_error)?;
+            statement
+                .query_map([], |row| {
+                    let phase: String = row.get(4)?;
+                    let phase = match phase.as_str() {
+                        "pending" => SwapPhase::Pending,
+                        "committed" => SwapPhase::Committed,
+                        other => {
+                            return Err(rusqlite::Error::FromSqlConversionFailure(
+                                4,
+                                rusqlite::types::Type::Text,
+                                format!("invalid swap phase: {other}").into(),
+                            ));
+                        }
+                    };
+                    Ok(ModProfileSwap {
+                        target_profile_id: row.get(0)?,
+                        game_id: row.get(1)?,
+                        built_profile_id: row.get(2)?,
+                        had_folder: row.get(3)?,
+                        phase,
+                    })
+                })
+                .map_err(database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(database_error)
+        })
+    }
+
+    pub(crate) fn delete_profile_swap(&self, target_profile_id: &str) -> Result<(), String> {
+        let target_profile_id = parse_profile_id(target_profile_id)?;
+        self.with_connection(|connection| {
+            connection
+                .execute(
+                    "DELETE FROM mod_profile_swaps WHERE target_profile_id = ?1",
+                    [&target_profile_id],
+                )
+                .map_err(database_error)?;
+            Ok(())
         })
     }
 

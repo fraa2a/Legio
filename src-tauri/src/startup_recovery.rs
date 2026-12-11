@@ -94,6 +94,17 @@ fn recover(app: &AppHandle) -> Result<Vec<String>, String> {
     );
     record(
         &mut warnings,
+        "Mod profile swap recovery",
+        app.path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())
+            .and_then(|data| {
+                let paths = crate::modding::paths::ModdingPaths::new(&data);
+                crate::modding::exchange_commands::recover_profile_swaps(database, &paths)
+            }),
+    );
+    record(
+        &mut warnings,
         "Game folder adoption",
         crate::game_library::adopt_existing(database),
     );

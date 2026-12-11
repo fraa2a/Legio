@@ -447,24 +447,39 @@ fn swap_in_built_profile(
     let target_dir = ctx.paths.profile_dir(&target.game_id, &target.id)?;
     let built_dir = ctx.paths.profile_dir(&built.game_id, &built.id)?;
     let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
-    match fs::remove_dir_all(&backup) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Cannot clear {}: {error}", backup.display())),
+    if backup
+        .try_exists()
+        .map_err(|error| format!("Cannot inspect {}: {error}", backup.display()))?
+    {
+        return Err(format!(
+            "Cannot replace the profile while an unreconciled backup exists at {}",
+            backup.display()
+        ));
     }
 
-    let had_folder = match fs::rename(&target_dir, &backup) {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(format!(
-                "Cannot replace the profile folder {}: {error}",
-                target_dir.display()
-            ));
+    let had_folder = target_dir
+        .try_exists()
+        .map_err(|error| format!("Cannot inspect {}: {error}", target_dir.display()))?;
+    ctx.database
+        .insert_profile_swap(&target.id, &target.game_id, &built.id, had_folder)?;
+
+    let moved_target = if had_folder {
+        match fs::rename(&target_dir, &backup) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => {
+                let _ = ctx.database.delete_profile_swap(&target.id);
+                return Err(format!(
+                    "Cannot replace the profile folder {}: {error}",
+                    target_dir.display()
+                ));
+            }
         }
+    } else {
+        false
     };
     let restore_backup = || {
-        if had_folder {
+        if moved_target {
             fs::rename(&backup, &target_dir)
         } else {
             Ok(())
@@ -472,6 +487,9 @@ fn swap_in_built_profile(
     };
     if let Err(error) = fs::rename(&built_dir, &target_dir) {
         let restored = restore_backup();
+        if restored.is_ok() {
+            let _ = ctx.database.delete_profile_swap(&target.id);
+        }
         return Err(with_restore_error(
             format!(
                 "Cannot replace the profile folder {}: {error}",
@@ -482,19 +500,79 @@ fn swap_in_built_profile(
     }
     if let Err(error) = ctx.database.replace_profile_contents(&built.id, &target.id) {
         let restored = fs::rename(&target_dir, &built_dir).and_then(|()| restore_backup());
+        if restored.is_ok() {
+            let _ = ctx.database.delete_profile_swap(&target.id);
+        }
         return Err(with_restore_error(error, restored));
     }
-    if !had_folder {
+    if !moved_target {
+        ctx.database.delete_profile_swap(&target.id)?;
         return Ok(None);
     }
-    Ok(fs::remove_dir_all(&backup).err().map(|error| {
-        let message = format!(
-            "The previous profile folder could not be removed ({}): {error}",
-            backup.display()
-        );
-        crate::application_log::failure("remove_replaced_profile_directory", &message);
-        message
-    }))
+    match fs::remove_dir_all(&backup) {
+        Ok(()) => {
+            ctx.database.delete_profile_swap(&target.id)?;
+            Ok(None)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            ctx.database.delete_profile_swap(&target.id)?;
+            Ok(None)
+        }
+        Err(error) => {
+            let message = format!(
+                "The previous profile folder could not be removed ({}): {error}",
+                backup.display()
+            );
+            crate::application_log::failure("remove_replaced_profile_directory", &message);
+            Ok(Some(message))
+        }
+    }
+}
+
+/// Reconciles any mod profile swap interrupted by a crash or shutdown.
+pub(crate) fn recover_profile_swaps(
+    database: &crate::database::Database,
+    paths: &super::paths::ModdingPaths,
+) -> Result<(), String> {
+    let swaps = database.list_profile_swaps()?;
+    for swap in swaps {
+        let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
+        let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
+        let backup = target_dir.with_file_name(format!("{}.replaced", swap.target_profile_id));
+        match swap.phase {
+            crate::database::SwapPhase::Pending => {
+                if target_dir.exists() && !built_dir.exists() {
+                    fs::rename(&target_dir, &built_dir).map_err(|error| {
+                        format!(
+                            "Cannot restore staging profile folder {}: {error}",
+                            built_dir.display()
+                        )
+                    })?;
+                }
+                if swap.had_folder && backup.exists() && !target_dir.exists() {
+                    fs::rename(&backup, &target_dir).map_err(|error| {
+                        format!(
+                            "Cannot restore previous profile folder {}: {error}",
+                            target_dir.display()
+                        )
+                    })?;
+                }
+                database.delete_profile_swap(&swap.target_profile_id)?;
+            }
+            crate::database::SwapPhase::Committed => {
+                if backup.exists() {
+                    fs::remove_dir_all(&backup).map_err(|error| {
+                        format!(
+                            "Cannot remove replaced profile folder {}: {error}",
+                            backup.display()
+                        )
+                    })?;
+                }
+                database.delete_profile_swap(&swap.target_profile_id)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn with_restore_error(error: String, restored: io::Result<()>) -> String {
@@ -864,5 +942,128 @@ mod tests {
         let name = unused_profile_name(&existing, &long);
         assert_eq!(name.chars().count(), MAX_PROFILE_NAME_CHARS);
         assert!(name.ends_with(" (2)"));
+    }
+
+    #[test]
+    fn refuses_swap_when_unreconciled_backup_exists() {
+        let env = Env::new();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
+        let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&built_dir).unwrap();
+        let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("keep.txt"), "important").unwrap();
+
+        let error = swap_in_built_profile(&env.ctx(), &target, &built).unwrap_err();
+        assert!(error.contains("unreconciled backup"), "{error}");
+        assert!(backup.join("keep.txt").is_file());
+    }
+
+    #[test]
+    fn recovers_interrupted_swap_after_first_rename() {
+        let env = Env::new();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
+        let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
+        let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("old.txt"), "old").unwrap();
+        std::fs::create_dir_all(&built_dir).unwrap();
+        std::fs::write(built_dir.join("new.txt"), "new").unwrap();
+        env.database
+            .insert_profile_swap(&target.id, &env.game_id, &built.id, true)
+            .unwrap();
+
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+        assert!(target_dir.join("old.txt").is_file());
+        assert!(built_dir.join("new.txt").is_file());
+        assert!(!backup.exists());
+        assert!(env.database.list_profile_swaps().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recovers_interrupted_swap_after_second_rename() {
+        let env = Env::new();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
+        let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
+        let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        let _ = std::fs::remove_dir_all(&target_dir);
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("old.txt"), "old").unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(target_dir.join("new.txt"), "new").unwrap();
+        env.database
+            .insert_profile_swap(&target.id, &env.game_id, &built.id, true)
+            .unwrap();
+
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+        assert!(target_dir.join("old.txt").is_file());
+        assert!(built_dir.join("new.txt").is_file());
+        assert!(!backup.exists());
+        assert!(env.database.list_profile_swaps().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleans_up_backup_when_restarting_after_commit() {
+        let env = Env::new();
+        let target = env
+            .database
+            .mod_profiles(&env.game_id)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let built = env
+            .database
+            .create_mod_profile(&env.game_id, "Staging", 0)
+            .unwrap();
+        let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let backup = target_dir.with_file_name(format!("{}.replaced", target.id));
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(target_dir.join("new.txt"), "new").unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("old.txt"), "old").unwrap();
+        env.database
+            .insert_profile_swap(&target.id, &env.game_id, &built.id, true)
+            .unwrap();
+        env.database
+            .replace_profile_contents(&built.id, &target.id)
+            .unwrap();
+
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+        assert!(target_dir.join("new.txt").is_file());
+        assert!(!backup.exists());
+        assert!(env.database.list_profile_swaps().unwrap().is_empty());
     }
 }

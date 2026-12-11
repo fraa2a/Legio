@@ -11,7 +11,7 @@ pub(crate) use games::{GAME_COLUMNS, game_from_row, required_name};
 pub(crate) use launch_profiles::{LaunchOverrides, LaunchProfiles};
 pub(crate) use library_organization::{LibraryOrganization, PlayStatus};
 use migrations::migrate;
-pub(crate) use modding::{GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ProfileMod};
+pub(crate) use modding::{GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ProfileMod, SwapPhase};
 #[cfg(test)]
 pub(crate) use sessions::RunningGamePresence;
 
@@ -32,7 +32,7 @@ const DOWNLOAD_BANDWIDTH_LIMIT_KEY: &str = "download_bandwidth_limit_bytes_per_s
 const DEFAULT_STEAM_LIBRARY_POLL_MINUTES: u32 = 30;
 const MIN_STEAM_LIBRARY_POLL_MINUTES: u32 = 5;
 const MAX_STEAM_LIBRARY_POLL_MINUTES: u32 = 120;
-pub(crate) const SCHEMA_VERSION: i64 = 43;
+pub(crate) const SCHEMA_VERSION: i64 = 44;
 pub(crate) const DATABASE_FILE_NAME: &str = "legio.sqlite3";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
