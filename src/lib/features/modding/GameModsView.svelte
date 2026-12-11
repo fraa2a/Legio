@@ -16,6 +16,7 @@
   import { launchStateByGame } from "../../stores/launch";
   import { activeSection, selectedModGame } from "../../stores/navigation";
   import {
+    bindGame,
     busyProfiles,
     cancelInstall,
     catalogFor,
@@ -62,7 +63,7 @@
   type Tab = "installed" | "browse" | "config";
   type NameDialog = { kind: "create" | "rename" | "duplicate" };
 
-  const lifecycle = createGameModsLifecycle(gameId, {
+  const lifecycle = createGameModsLifecycle(() => gameId, {
     isDirty: () => configDirty,
     onDiscardRequest: (proceed) => { discardAction = proceed; },
     onBindError: (message) => { actionError = message; },

@@ -33,7 +33,7 @@ export function trackProfileSize(
 
 /** Coordinates moddable-game loading, leave guard, auto-binding, and catalog/profile sync. */
 export function createGameModsLifecycle(
-  gameId: string,
+  getGameId: () => string,
   options: {
     isDirty: () => boolean;
     onDiscardRequest: (proceed: () => void) => void;
@@ -60,13 +60,14 @@ export function createGameModsLifecycle(
       return;
     }
     autoBindAttempted = true;
-    bindGame(gameId, ecosystemGameId).catch((error: unknown) => {
+    bindGame(getGameId(), ecosystemGameId).catch((error: unknown) => {
       options.onBindError(toMessage(error));
     });
   }
 
   function syncGameResources(hasBinding: boolean): void {
     if (!hasBinding) return;
+    const gameId = getGameId();
     loadOnce(modProfiles(gameId));
     void modLaunchStatus(gameId).load();
   }
