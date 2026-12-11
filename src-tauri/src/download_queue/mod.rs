@@ -674,7 +674,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod wakeup_tests {
     use super::*;
     use std::sync::Arc;
 
