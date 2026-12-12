@@ -54,7 +54,7 @@
             <h2 class="min-w-0 truncate text-lg font-semibold text-legio-fg">
               {job.name}
             </h2>
-            <Badge tone={statusTone(job.status)} title={statusBadge(job.status, $language)} />
+            <span role="status"><Badge tone={statusTone(job.status)} title={statusBadge(job.status, $language)} /></span>
           </div>
           <p class="mt-1 flex items-center gap-2 text-sm text-legio-fg-muted">
             {#if busyPhase}

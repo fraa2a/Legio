@@ -33,7 +33,7 @@
   aria-valuenow={percent === null ? undefined : Math.round(percent)}
 >
   <span
-    class="block h-full transition-[width] duration-(--legio-motion-slow) motion-reduce:transition-none {variant === 'default' ? 'rounded-full' : ''} {fillClass} {percent === null ? 'opacity-60 motion-safe:animate-pulse' : ''}"
+    class="block h-full transition-[width] duration-(--legio-motion-slow) motion-reduce:transition-none {variant === 'default' ? 'rounded-full' : ''} {percent === null ? 'legio-progress-unknown text-legio-fg motion-safe:animate-pulse' : fillClass}"
     style:width={percent === null ? "100%" : `${percent}%`}
   ></span>
 </span>
