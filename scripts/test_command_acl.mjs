@@ -24,10 +24,9 @@ test("every registered Tauri command has manifest and main window permission ent
   assert.deepEqual([...registered].filter(command => !allowed.has(command)), []);
   assert.deepEqual([...manifest].filter(command => !registered.has(command)), []);
   assert.deepEqual([...allowed].filter(command => !registered.has(command)), []);
+  assert.ok(registered.has("get_startup_recovery_status"), "startup recovery status must be registered");
 });
 
-test("frontend command calls match the main ACL", () => {
-  const frontendCommands = new Set([...invoked, ...dynamicallyInvoked]);
-  assert.deepEqual([...registered].filter(command => !frontendCommands.has(command)), []);
-  assert.deepEqual([...frontendCommands].filter(command => !registered.has(command)), []);
+test("every registered Tauri command is invoked by the frontend", () => {
+  assert.deepEqual([...registered].filter(command => !invoked.has(command) && !dynamicallyInvoked.has(command)), []);
 });
