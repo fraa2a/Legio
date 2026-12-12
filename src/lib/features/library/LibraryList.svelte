@@ -85,7 +85,7 @@
             </IconButton>
           </td>
           <th scope="row" class="max-w-0 px-2 py-1 font-medium">
-            <button type="button" class="block w-full truncate rounded-control px-2 py-1 text-left text-legio-fg hover:underline" onclick={() => onOpen(entry)}>
+            <button type="button" data-game-id={entry.game.id} class="block w-full truncate rounded-control px-2 py-1 text-left text-legio-fg hover:underline" onclick={() => onOpen(entry)}>
               {entry.game.name}
             </button>
           </th>

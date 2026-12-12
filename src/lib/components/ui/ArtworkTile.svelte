@@ -7,14 +7,14 @@
 
   let {
     steamAppId,
-    monogram,
+    fallbackTitle,
     portrait = false,
     asset: assetOverride = null,
     class: className = "",
     children,
   }: {
     steamAppId: number | null;
-    monogram: string;
+    fallbackTitle?: string;
     portrait?: boolean;
     asset?: SteamAssetKind | null;
     class?: string;
@@ -67,7 +67,9 @@
     class="flex size-full items-center justify-center bg-gradient-to-br from-zinc-700/70 to-zinc-900 light:from-zinc-300 light:to-zinc-100"
     aria-hidden="true"
   >
-    <span class="text-4xl font-semibold text-zinc-400/80 light:text-zinc-500">{monogram}</span>
+    {#if fallbackTitle}
+      <span class="line-clamp-2 px-3 text-center font-medium text-white [overflow-wrap:anywhere] light:text-black">{fallbackTitle}</span>
+    {/if}
   </div>
 {/snippet}
 

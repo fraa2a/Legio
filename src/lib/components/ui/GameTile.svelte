@@ -2,7 +2,8 @@
   import type { ComponentProps, Snippet } from "svelte";
   import ArtworkTile from "./ArtworkTile.svelte";
 
-  let { label, description, onOpen, disabled = false, children: content, actions, ...artwork }: ComponentProps<typeof ArtworkTile> & {
+  let { gameId, label, description, onOpen, disabled = false, children: content, actions, ...artwork }: ComponentProps<typeof ArtworkTile> & {
+    gameId?: string;
     label: string;
     description?: string;
     onOpen: () => void;
@@ -17,6 +18,7 @@
     <button
       type="button"
       class="relative flex min-w-0 flex-1 flex-col text-start focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-inset disabled:cursor-default disabled:bg-black/40"
+      data-game-id={gameId}
       aria-label={label}
       aria-describedby={description ? descriptionId : undefined}
       {disabled}

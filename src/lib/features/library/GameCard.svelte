@@ -45,7 +45,7 @@
   const status = $derived(launch?.status ?? "idle");
   const hasUpdate = $derived($gameUpdatesByGameId.has(game.id) || (steamAppId !== null && $gameUpdatesBySteamAppId.has(steamAppId)));
   const statusLabel = $derived(status === "idle" ? null : status === "running" ? t("In esecuzione", $language) : t("Avvio in corso", $language));
-  const monogram = $derived(game.name.trim().charAt(0).toUpperCase() || "?");
+  const fallbackTitle = $derived(showTitle ? "" : game.name);
   const lastPlayedLabel = $derived(
     lastPlayedAt === null
       ? null
@@ -55,38 +55,42 @@
   const playtimeLabel = $derived(formatPlaytimeShort(playtimeMilliseconds));
 </script>
 
-<GameTile {steamAppId} {monogram} {portrait} asset={artworkAsset} class={className}
+<GameTile gameId={game.id} {steamAppId} fallbackTitle={fallbackTitle} {portrait} asset={artworkAsset} class={className}
   label={t("Dettagli di {0}", $language, [game.name])}
   description={[statusLabel, hasUpdate ? t("Aggiornamento disponibile", $language) : null, t("{0} giocati", $language, [playtimeLabel])].filter(Boolean).join(". ")}
   {onOpen}
 >
   {#snippet children(visible)}
-    <div class="relative flex w-full flex-wrap items-center px-2 pt-2 gap-1.5">
-      {#if lastPlayedLabel !== null}
-        <span
-          class="rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white"
-          title={t("Ultima partita: {0}", $language, [lastPlayedLabel])}
-        >
-          {lastPlayedLabel}
-        </span>
-      {/if}
-      <div class="ms-auto flex min-w-0 flex-wrap justify-end items-center gap-1.5">
-        {#if hasUpdate}<span class="rounded-full bg-black/80 px-2 py-0.5 text-xs font-medium text-white" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>{/if}
-        {#if statusLabel}
-          <Badge overlay tone={status === "running" ? "success" : "warning"} title={statusLabel} />
+    {#if lastPlayedLabel || hasUpdate || statusLabel || playtimeMilliseconds > 0}
+      <div class="relative flex w-full flex-wrap items-center gap-1.5 px-2 pt-2">
+        {#if lastPlayedLabel !== null}
+          <span
+            class="rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white"
+            title={t("Ultima partita: {0}", $language, [lastPlayedLabel])}
+          >
+            {lastPlayedLabel}
+          </span>
         {/if}
-        <span
-          class="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium tabular-nums text-white"
-          title={t("{0} giocati", $language, [playtimeLabel])}
-        >
-          <Icon name="clock" size="sm" />
-          {playtimeLabel}
-        </span>
+        <div class="ms-auto flex min-w-0 flex-wrap justify-end items-center gap-1.5">
+          {#if hasUpdate}<span class="rounded-full bg-black/80 px-2 py-0.5 text-xs font-medium text-white" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>{/if}
+          {#if statusLabel}
+            <Badge overlay tone={status === "running" ? "success" : "warning"} title={statusLabel} />
+          {/if}
+          {#if playtimeMilliseconds > 0}
+            <span
+              class="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium tabular-nums text-white"
+              title={t("{0} giocati", $language, [playtimeLabel])}
+            >
+              <Icon name="clock" size="sm" />
+              {playtimeLabel}
+            </span>
+          {/if}
+        </div>
       </div>
-    </div>
+      {/if}
 
     {#if showTitle}
-      <div class="relative max-w-full px-3 py-2 {onOrganize || onToggleFavorite ? 'pb-10' : ''} {portrait ? 'mt-auto' : 'm-auto'}">
+      <div class="relative max-w-full px-3 {onOrganize || onToggleFavorite ? 'pt-2 pb-10' : 'py-2'} {portrait ? 'mt-auto' : 'm-auto'}">
         <div class="flex w-full min-w-0 max-w-full flex-col items-center">
           <GameLogo {game} {visible} />
         </div>

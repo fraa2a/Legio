@@ -15,8 +15,8 @@
 
   const toneClass = $derived.by(() => {
     if (overlay) {
-      if (tone === "success") return "bg-black/85 text-green-300";
-      if (tone === "warning") return "bg-black/85 text-amber-200";
+      if (tone === "success") return "bg-black/85 text-legio-success light:text-white";
+      if (tone === "warning") return "bg-black/85 text-legio-warning light:text-white";
       return "bg-black/85 text-white";
     }
     if (tone === "tier-platinum") return "bg-legio-tier-platinum/15 text-legio-tier-platinum";
