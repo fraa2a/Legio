@@ -47,8 +47,9 @@
   const recap = $derived(resource === null ? null : $resource);
   const loaded = $derived(recap?.status === "ready" ? recap.data : null);
   // The previous period stays on screen while the next one loads.
-  let kept = $state<PlaytimeRecap | null>(null);
-  const data = $derived(loaded ?? kept);
+  let kept = $state<{ period: RecapSelection; recap: PlaytimeRecap } | null>(null);
+  const data = $derived(loaded ?? kept?.recap ?? null);
+  const displayedPeriod = $derived(loaded === null && kept !== null ? kept.period : selection);
   const loading = $derived(recap?.status === "loading");
   const years = $derived($recapYears.data);
 
@@ -59,8 +60,8 @@
   const tiles = $derived(data === null ? [] : recapTiles(data, locale, $language));
   const weekdayBars = $derived(data === null ? [] : chartBars(data.byWeekday, weekdayNames(locale, "short"), formatPlaytime));
   const bucketBars = $derived.by(() => {
-    if (data === null || selection === null) return [];
-    const labels = selection.mode === "year" ? monthNames(locale, "short") : dayLabels(data.byBucket.length);
+    if (data === null || displayedPeriod === null) return [];
+    const labels = displayedPeriod.mode === "year" ? monthNames(locale, "short") : dayLabels(data.byBucket.length);
     return chartBars(data.byBucket, labels, formatPlaytime);
   });
 
@@ -73,8 +74,8 @@
   $effect(() => { void resource?.load(); });
 
   $effect(() => {
-    if (loaded !== null) kept = loaded;
-    else if (recap?.status === "empty") kept = null;
+    if (loaded !== null && selection !== null) kept = { period: selection, recap: loaded };
+    else if (recap?.status === "empty" || recap?.status === "error") kept = null;
   });
 
   function select(change: Partial<RecapSelection>): void {
@@ -108,7 +109,7 @@
   {:else}
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold text-legio-fg">{formatRecapPeriod(selection, locale)}</h1>
+        <h1 class="text-2xl font-semibold text-legio-fg">{formatRecapPeriod(displayedPeriod ?? selection, locale)}</h1>
         <p class="mt-0.5 text-sm text-legio-fg-muted">{t("Annata di gioco", $language)}</p>
       </div>
       <div class="flex flex-wrap items-end gap-2">
@@ -123,6 +124,7 @@
       </div>
     </div>
 
+    {#if loading && kept}<p role="status" class="text-sm text-legio-fg-muted">{t("Aggiornamento in corso...", $language)}</p>{/if}
     {#if recap?.status === "error"}
       <ErrorBanner message={recap.error ?? ""} onRetry={() => void resource?.load()} />
     {:else if recap?.status === "empty"}
@@ -173,11 +175,11 @@
         <Panel title={t("Per giorno della settimana", $language)}>
           <RecapBarChart title={t("Per giorno della settimana", $language)} bars={weekdayBars} />
         </Panel>
-        <Panel title={selection.mode === "year" ? t("Per mese", $language) : t("Per giorno", $language)}>
+        <Panel title={displayedPeriod?.mode === "year" ? t("Per mese", $language) : t("Per giorno", $language)}>
           <RecapBarChart
-            title={selection.mode === "year" ? t("Per mese", $language) : t("Per giorno", $language)}
+            title={displayedPeriod?.mode === "year" ? t("Per mese", $language) : t("Per giorno", $language)}
             bars={bucketBars}
-            labelVisible={(index) => selection?.mode === "year" || showsDayLabel(index + 1, bucketBars.length)}
+            labelVisible={(index) => displayedPeriod?.mode === "year" || showsDayLabel(index + 1, bucketBars.length)}
           />
         </Panel>
       </div>

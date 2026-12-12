@@ -73,7 +73,7 @@
 </script>
 
 <div class="relative isolate flex min-h-full flex-col gap-4">
-  <section class="relative isolate z-20 aspect-[1920/620] min-h-80 w-full rounded-panel">
+  <section class="relative isolate z-20 flex w-full flex-col justify-end rounded-panel has-[.missing-artwork]:aspect-auto has-[.missing-artwork]:min-h-44 {artworkKey === null ? 'min-h-44' : 'aspect-[1920/620] min-h-80'}">
     <div class="absolute inset-0 overflow-hidden rounded-panel bg-legio-fill {launching ? 'legio-cover-launching' : ''}">
       {#if customBannerUrl !== null}
         <img src={customBannerUrl} alt={t("Banner personalizzato di {0}", $language, [name])} class="absolute inset-0 size-full object-cover" onload={(event) => {
@@ -90,7 +90,7 @@
           class="absolute inset-0 size-full object-cover"
           onLoad={(image, appId) => publishArtColor(`steam:${appId}`, artworkKey, image)}
         >
-          {#snippet placeholder()}{@render backdrop()}{/snippet}
+          {#snippet placeholder(failed)}{@render backdrop(failed)}{/snippet}
         </SteamArtwork>
       {:else}
         {@render backdrop()}
@@ -99,11 +99,11 @@
     {#if details !== null && customBannerUrl === null}
       <button type="button" class="absolute inset-0 z-0 cursor-zoom-in" aria-label={t("Ingrandisci copertina", $language)} onclick={() => (artworkOpen = true)}></button>
     {/if}
-    <div class="absolute inset-4 z-10 flex items-end justify-between gap-4">
-      <div class="flex min-w-0 flex-wrap items-end justify-start gap-2">
+    <div class="relative z-10 flex flex-wrap pointer-events-none items-end justify-between gap-4 p-4">
+      <div class="pointer-events-auto flex min-w-0 flex-wrap items-end justify-start gap-2">
         {@render actions()}
       </div>
-      <h2 class="pointer-events-none flex h-30 w-105 min-w-0 max-w-full flex-1 items-end justify-end text-2xl font-semibold leading-tight text-white">
+      <h2 class="pointer-events-none flex min-h-12 min-w-0 max-w-full flex-1 basis-48 {artworkKey === null ? '' : 'h-30'} items-end justify-end text-2xl font-semibold leading-tight text-white">
         {#if customIconUrl !== null}
           <img src={customIconUrl} alt={t("Icona personalizzata di {0}", $language, [name])} class="size-full object-contain object-right" />
         {:else if steamAppId !== null}
@@ -149,12 +149,13 @@
 {/if}
 
 {#snippet nameText()}
-  <span class="block max-w-full truncate rounded-control legio-glass px-3 py-1.5 text-right text-legio-fg">{name}</span>
+  <span class="block max-w-full rounded-control bg-black/75 px-3 py-1.5 text-end text-white [overflow-wrap:anywhere]">{name}</span>
 {/snippet}
 
-{#snippet backdrop()}
+{#snippet backdrop(failed = false)}
   <div
-    class="min-h-80 bg-gradient-to-br from-zinc-700 to-zinc-900 light:from-zinc-300 light:to-zinc-100"
+    class:missing-artwork={failed}
+    class="size-full bg-gradient-to-br from-zinc-700 to-zinc-900 light:from-zinc-300 light:to-zinc-100"
     aria-hidden="true"
   ></div>
 {/snippet}

@@ -49,7 +49,7 @@ export const availabilityMeta: Record<
     tone: "neutral",
   },
   unknown: {
-    label: "Sconosciuto",
+    label: "Disponibilità da verificare",
     tone: "neutral",
   },
 };

@@ -27,6 +27,7 @@
   let visible = $state(false);
   const detailsState = $derived($steamDetails[steamAppId] ?? null);
   const name = $derived(detailsState?.details?.name ?? catalogName);
+  const availabilityId = $props.id();
   const entry = $derived(status.entry);
   const meta = $derived(availabilityMeta[status.availability]);
   const summary = $derived(steamSummaryLine(detailsState?.details?.shortDescription ?? null));
@@ -42,7 +43,7 @@
 </script>
 
 <ArtworkScope active={visible}>
-  <li bind:this={row} class="tile legio-glass group relative overflow-hidden rounded-card">
+  <li bind:this={row} class="tile @container legio-glass group relative overflow-hidden rounded-card">
     <div
       class="legio-artwork-zoom absolute inset-0"
       aria-hidden="true"
@@ -67,9 +68,10 @@
       type="button"
       class="relative flex min-h-28 w-full items-stretch text-left transition-colors hover:bg-legio-fill focus-visible:-outline-offset-2 sm:min-h-32"
       aria-label={t("Dettagli di {0} nello Store", $language, [name])}
+      aria-describedby={availabilityId}
       onclick={onOpen}
     >
-      <div class="relative w-56 shrink-0 overflow-hidden bg-legio-fill sm:w-72">
+      <div class="relative w-1/4 shrink-0 overflow-hidden bg-legio-fill @min-[42rem]:w-56 @min-[58rem]:w-72">
         {#if visible}
           <SteamArtwork
             {steamAppId}
@@ -87,20 +89,20 @@
         {/if}
       </div>
       <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 pr-3 pl-4 sm:pr-4">
-        <div class="flex min-w-0 flex-1 flex-col justify-center gap-1">
+        <div class="flex min-w-0 flex-1 basis-48 flex-col justify-center gap-1">
           <span class="truncate text-base font-semibold text-legio-fg">{name}</span>
           <span class="h-4 truncate text-xs leading-4 text-legio-fg-muted">{summary ?? ""}</span>
         </div>
-        <div class="flex shrink-0 flex-col items-end gap-1.5">
+        <div class="flex min-w-0 max-w-full flex-col items-start gap-1.5 @min-[42rem]:items-end">
           {#if entry !== null}
             <span
-              class="whitespace-nowrap text-xs tabular-nums text-legio-fg-muted"
+              class="[overflow-wrap:anywhere] text-xs tabular-nums text-legio-fg-muted"
               title="{t("Versione {0}", $language, [entry.release.version])} · {entry.download.sizeBytes == null ? t("Dimensione sconosciuta", $language) : formatBytes(entry.download.sizeBytes, $language)}"
             >
               {entry.release.version} · {entry.download.sizeBytes == null ? t("Dimensione sconosciuta", $language) : formatBytes(entry.download.sizeBytes, $language)}
             </span>
           {/if}
-          <Badge tone={meta.tone} title={t(meta.label, $language)} />
+          <span id={availabilityId} class="max-w-full"><Badge tone={meta.tone} title={t(meta.label, $language)} /></span>
         </div>
       </div>
     </button>
