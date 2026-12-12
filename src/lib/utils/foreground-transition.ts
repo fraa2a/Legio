@@ -5,11 +5,23 @@ export interface ForegroundAnimation {
 
 // Opacity on an ancestor creates a backdrop root, so these surfaces would stop blurring the wallpaper.
 const backdropSurfaces = ".legio-glass,.legio-panel,.legio-popover,.legio-dialog-surface,[class*='backdrop-blur'],[style*='backdrop-filter']";
+const foregroundZone = "data-foreground-zone";
 
 export function collectForegroundTargets(root: HTMLElement): HTMLElement[] {
+  const splitTargets = new Set<Element>();
+  if (root.matches(backdropSurfaces)) splitTargets.add(root);
+  for (const match of root.querySelectorAll(`${backdropSurfaces},[${foregroundZone}]`)) {
+    // Zones split their ancestors, but a zone that is also a surface must split itself.
+    const start = match.hasAttribute(foregroundZone) && !match.matches(backdropSurfaces) ? match.parentElement : match;
+    for (let node = start; node !== null && !splitTargets.has(node); node = node.parentElement) {
+      splitTargets.add(node);
+      if (node === root) break;
+    }
+  }
+
   const targets: HTMLElement[] = [];
   function visit(node: HTMLElement): void {
-    if (!node.matches(backdropSurfaces) && node.querySelector(backdropSurfaces) === null) {
+    if (!splitTargets.has(node)) {
       targets.push(node);
       return;
     }

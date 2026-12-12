@@ -124,13 +124,37 @@ export function sortEntries(entries: LibraryEntry[], sort: LibrarySortKey, desce
   });
 }
 
+const SHELF_BUCKET_WORK_THRESHOLD = 2_500;
+
 /** One shelf per collection in collection order, then the games outside every collection. */
 export function libraryShelves(entries: LibraryEntry[], collections: Collection[], uncollectedName: string): LibraryShelf[] {
-  const shelves: LibraryShelf[] = collections.map((collection) => ({
-    id: collection.id,
-    name: collection.name,
-    entries: entries.filter((entry) => entry.collectionIds.has(collection.id)),
-  }));
-  shelves.push({ id: null, name: uncollectedName, entries: entries.filter((entry) => entry.collectionIds.size === 0) });
-  return shelves.filter((shelf) => shelf.entries.length > 0);
+  if (entries.length * collections.length < SHELF_BUCKET_WORK_THRESHOLD) {
+    const shelves: LibraryShelf[] = collections.map((collection) => ({
+      id: collection.id,
+      name: collection.name,
+      entries: entries.filter((entry) => entry.collectionIds.has(collection.id)),
+    }));
+    shelves.push({ id: null, name: uncollectedName, entries: entries.filter((entry) => entry.collectionIds.size === 0) });
+    return shelves.filter((shelf) => shelf.entries.length > 0);
+  }
+
+  const buckets = new Map<string, LibraryEntry[]>();
+  for (const { id } of collections) buckets.set(id, []);
+  const uncollected: LibraryEntry[] = [];
+  for (const entry of entries) {
+    // Stale memberships still count as memberships, even if none match a shelf.
+    if (entry.collectionIds.size === 0) {
+      uncollected.push(entry);
+      continue;
+    }
+    for (const id of entry.collectionIds) buckets.get(id)?.push(entry);
+  }
+
+  const shelves: LibraryShelf[] = [];
+  for (const { id, name } of collections) {
+    const bucket = buckets.get(id);
+    if (bucket !== undefined && bucket.length > 0) shelves.push({ id, name, entries: bucket });
+  }
+  if (uncollected.length > 0) shelves.push({ id: null, name: uncollectedName, entries: uncollected });
+  return shelves;
 }

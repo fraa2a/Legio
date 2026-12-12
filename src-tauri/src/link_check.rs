@@ -1,12 +1,132 @@
 use crate::database::{Database, database_error, now_seconds};
 use crate::download_resolver::{PlainHttp, ResolveError};
 use rusqlite::{OptionalExtension, params};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+    future::Future,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+};
+use tokio::sync::watch;
 
 const TTL_SECONDS: i64 = 24 * 60 * 60;
 const CONCURRENCY: usize = 4;
 
 pub(crate) type LinkResults = BTreeMap<String, Result<u64, String>>;
+
+type ProbeKey = (String, PlainHttp);
+type ProbeOutcome = (Result<u64, String>, bool);
+type PendingProbes = HashMap<Arc<ProbeKey>, PendingProbe>;
+
+static IN_FLIGHT: LazyLock<InFlightProbes> = LazyLock::new(InFlightProbes::default);
+
+#[derive(Clone, Default)]
+struct InFlightProbes(Arc<Mutex<PendingProbes>>);
+
+struct PendingProbe {
+    result: watch::Receiver<Option<ProbeOutcome>>,
+    waiters: usize,
+}
+
+impl InFlightProbes {
+    fn lock(&self) -> MutexGuard<'_, PendingProbes> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn run<F>(
+        &self,
+        key: ProbeKey,
+        inspect: impl FnOnce(String, PlainHttp) -> F + Send + 'static,
+    ) -> Result<ProbeOutcome, String>
+    where
+        F: Future<Output = Result<u64, ResolveError>> + Send + 'static,
+    {
+        let (waiter, mut result, start) = {
+            let mut probes = self.lock();
+            let (key, pending, start) = match probes.entry(Arc::new(key)) {
+                Entry::Occupied(entry) => (entry.key().clone(), entry.into_mut(), None),
+                Entry::Vacant(entry) => {
+                    let key = entry.key().clone();
+                    let (send, result) = watch::channel(None);
+                    let pending = entry.insert(PendingProbe { result, waiters: 0 });
+                    (key, pending, Some(send))
+                }
+            };
+            pending.waiters += 1;
+            let waiter = ProbeGuard {
+                probes: self.clone(),
+                key,
+                role: ProbeRole::Waiter,
+            };
+            (waiter, pending.result.clone(), start)
+        };
+        if let Some(send) = start {
+            let worker = ProbeGuard {
+                probes: self.clone(),
+                key: waiter.key.clone(),
+                role: ProbeRole::Worker,
+            };
+            tokio::spawn(async move {
+                // On panic, remove the entry before closing the result channel.
+                let worker = worker;
+                let outcome = tokio::select! {
+                    biased;
+                    _ = send.closed() => return,
+                    outcome = async { inspect(worker.key.0.clone(), worker.key.1).await } => outcome,
+                };
+                let cacheable = !outcome.as_ref().is_err_and(|error| {
+                    error.is_transient() || matches!(error, ResolveError::Insecure)
+                });
+                let result = outcome.map_err(|error| error.to_string());
+                drop(worker);
+                send.send_modify(|current| *current = Some((result, cacheable)));
+            });
+        }
+        let result = result
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|error| format!("Link probe task stopped: {error}"))?;
+        result
+            .clone()
+            .ok_or_else(|| "Link probe task did not report a result".into())
+    }
+}
+
+enum ProbeRole {
+    Worker,
+    Waiter,
+}
+
+struct ProbeGuard {
+    probes: InFlightProbes,
+    key: Arc<ProbeKey>,
+    role: ProbeRole,
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let mut probes = self.probes.lock();
+        let Entry::Occupied(mut entry) = probes.entry(self.key.clone()) else {
+            return;
+        };
+        // A cancelled or completed probe's guards cannot affect its replacement.
+        if !Arc::ptr_eq(entry.key(), &self.key) {
+            return;
+        }
+        match self.role {
+            ProbeRole::Worker => {
+                entry.remove();
+            }
+            ProbeRole::Waiter => {
+                let pending = entry.get_mut();
+                pending.waiters -= 1;
+                if pending.waiters == 0 {
+                    // Dropping the map's receiver lets the worker cancel once all waiters are gone.
+                    entry.remove();
+                }
+            }
+        }
+    }
+}
 
 fn is_fresh(checked_at: i64, current_time: i64) -> bool {
     checked_at <= current_time && current_time - checked_at < TTL_SECONDS
@@ -187,6 +307,30 @@ pub(crate) async fn check_links(
     links: Vec<(String, Option<u64>)>,
     plain_http: PlainHttp,
 ) -> Result<LinkResults, String> {
+    let client = client.clone();
+    check_links_with(
+        &IN_FLIGHT,
+        database,
+        links,
+        plain_http,
+        move |uri, policy| {
+            let client = client.clone();
+            async move { crate::download_selection::inspect(&client, &uri, policy).await }
+        },
+    )
+    .await
+}
+
+async fn check_links_with<F>(
+    probes: &InFlightProbes,
+    database: Arc<Database>,
+    links: Vec<(String, Option<u64>)>,
+    plain_http: PlainHttp,
+    inspect: impl FnOnce(String, PlainHttp) -> F + Clone + Send + 'static,
+) -> Result<LinkResults, String>
+where
+    F: Future<Output = Result<u64, ResolveError>> + Send + 'static,
+{
     let uris: Vec<String> = links.iter().map(|(uri, _)| uri.clone()).collect();
     let read_database = database.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || load_fresh(&read_database, &uris))
@@ -214,21 +358,18 @@ pub(crate) async fn check_links(
             let Some((uri, expected)) = pending.next() else {
                 break;
             };
-            let client = client.clone();
+            let probes = probes.clone();
+            let inspect = inspect.clone();
             tasks.spawn(async move {
-                let outcome = crate::download_selection::inspect(&client, &uri, plain_http).await;
-                (uri, expected, outcome)
+                let outcome = probes.run((uri.clone(), plain_http), inspect).await?;
+                Ok::<_, String>((uri, expected, outcome))
             });
         }
         let Some(joined) = tasks.join_next().await else {
             break;
         };
-        let (uri, expected, outcome) =
-            joined.map_err(|error| format!("Link check task failed: {error}"))?;
-        let cacheable = !outcome
-            .as_ref()
-            .is_err_and(|error| error.is_transient() || matches!(error, ResolveError::Insecure));
-        let result = outcome.map_err(|error| error.to_string());
+        let (uri, expected, (result, cacheable)) =
+            joined.map_err(|error| format!("Link check task failed: {error}"))??;
         if cacheable {
             fresh.insert(uri.clone(), result.clone());
         }

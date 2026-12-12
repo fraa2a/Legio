@@ -93,8 +93,9 @@ fn startup_schedules_completed_downloads_and_preserves_queued_and_failed_jobs() 
     set_status(&database, &failed.id, DownloadStatus::Failed);
     let app = test_app(&directory);
 
-    schedule_installations(app.handle());
+    let policy = crate::download_policy::start(app.handle().clone());
     wait_for_installation(&app, &database, &completed.id);
+    policy.abort();
 
     let game = database.game(&completed.id).unwrap();
     assert_eq!(
@@ -223,6 +224,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(60)).await;
@@ -243,6 +245,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .expect("connectivity retry should resume the waiting download");
     assert!(request.starts_with("GET /archive HTTP/1.1"));
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     server.join().unwrap();
 
     crate::database::close_test_database(&app.state::<DatabaseState>());
@@ -315,6 +318,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     let (index, request) = request_received
         .recv_timeout(Duration::from_secs(3))
@@ -351,6 +355,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .expect("manual retry should issue one request");
     assert_eq!(index, 2);
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     assert!(retry_download(app_handle, job.id.clone()).await.is_err());
     assert_eq!(
         status(&database, &job.id).unwrap(),
@@ -460,4 +465,30 @@ fn unfinished_work_ignores_failures_and_user_decided_states() {
     }
     queue.processing.lock().unwrap().insert(job.id.clone());
     assert!(has_unfinished_work(&queue, &database).unwrap());
+}
+
+#[tokio::test]
+async fn retry_advances_attempt_id() {
+    let (database, directory) = database_with_source();
+    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    set_status(&database, &job.id, DownloadStatus::Failed);
+    let app = test_app(&directory);
+    let queue = app.state::<DownloadQueueState>();
+    // Keep the worker from claiming the retry before its attempt ID is read.
+    queue.starting.store(true, Ordering::Release);
+    let first = queue.advance_attempt(&job.id).unwrap();
+    retry_download(app.handle().clone(), job.id).await.unwrap();
+
+    let mut jobs = list(&database).unwrap();
+    queue.apply_attempt_ids(&mut jobs).unwrap();
+    let retried = &jobs[0];
+    assert_eq!(retried.status, DownloadStatus::Queued);
+    assert_eq!(
+        serde_json::to_value(retried).unwrap()["attemptId"],
+        first + 1
+    );
+    crate::database::close_test_database(&app.state::<DatabaseState>());
+    drop(app);
+    drop(database);
+    remove_directory(directory);
 }

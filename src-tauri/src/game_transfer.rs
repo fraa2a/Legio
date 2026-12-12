@@ -1,6 +1,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -9,8 +10,9 @@ use uuid::Uuid;
 
 use crate::{
     database::{Database, DatabaseState, Game, database_error},
-    finalize_install,
+    finalize_install, game_library,
     game_lifecycle::GameLaunchManager,
+    library_manifest::FILE,
 };
 
 #[derive(Serialize)]
@@ -333,20 +335,46 @@ fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<Transfer
         }
     }
     commit_transfer(database.database()?, &intent)?;
-    let warning = cleanup_transfer(database.database()?, &intent).unwrap_or_else(Some);
+    let cleanup =
+        cleanup_transfer(database.database()?, &intent).unwrap_or_else(|warning| TransferCleanup {
+            warning: Some(warning),
+            ..Default::default()
+        });
     if let Some(old_library) = game
         .installation_root
         .as_deref()
         .and_then(|root| Path::new(root).parent())
-        && old_library.join("library.ldf").is_file()
     {
-        crate::game_library::publish(database.database()?, old_library);
+        retry_source_publication(database.database()?, old_library, &cleanup.published);
     }
-    crate::game_library::sync_default(app)?;
+    game_library::sync_default(app)?;
     Ok(TransferResult {
         game: database.database()?.game(game_id)?,
-        warning,
+        warning: cleanup.warning,
     })
+}
+
+fn retry_source_publication(
+    database: &Database,
+    root: &Path,
+    published: &HashMap<PathBuf, String>,
+) {
+    if !root.join(FILE).is_file() {
+        return;
+    }
+    let current = dunce::canonicalize(root)
+        .map_err(|error| error.to_string())
+        .and_then(|root| match published.get(&root) {
+            Some(revision) => game_library::is_clean_at_revision(database, &root, revision),
+            None => Ok(false),
+        })
+        .unwrap_or_else(|error| {
+            crate::application_log::failure("transfer_library_revision", error);
+            false
+        });
+    if !current {
+        game_library::publish(database, root);
+    }
 }
 
 /// Refuses a transfer that would move or land inside another game's files.
@@ -491,23 +519,35 @@ fn commit_transfer(database: &Database, intent: &TransferIntent) -> Result<(), S
     })
 }
 
+#[derive(Default)]
+struct TransferCleanup {
+    warning: Option<String>,
+    published: HashMap<PathBuf, String>,
+}
+
 /// Finishes a committed transfer. The destination is authoritative from then on, so an old
 /// copy that cannot be removed is reported as a warning instead of keeping the game blocked.
 fn cleanup_transfer(
     database: &Database,
     intent: &TransferIntent,
-) -> Result<Option<String>, String> {
-    crate::game_library::publish(
-        database,
-        intent
-            .destination
-            .parent()
-            .ok_or("Transfer has no destination library")?,
-    );
-    if let Some(root) = intent.source.parent()
-        && root.join("library.ldf").is_file()
+) -> Result<TransferCleanup, String> {
+    let destination = intent
+        .destination
+        .parent()
+        .ok_or("Transfer has no destination library")?;
+    let mut published = HashMap::new();
+    if let Some(receipt) = game_library::publish(database, destination) {
+        published.insert(receipt.root, receipt.revision);
+    }
+    if let Some(source) = intent.source.parent()
+        && source != destination
+        && source.join(FILE).is_file()
+        && !dunce::canonicalize(source).is_ok_and(|source| {
+            dunce::canonicalize(destination).is_ok_and(|destination| source == destination)
+        })
+        && let Some(receipt) = game_library::publish(database, source)
     {
-        crate::game_library::publish(database, root);
+        published.insert(receipt.root, receipt.revision);
     }
     if !owns_destination(intent) {
         let installed: Option<(String, String)> = database.with_connection(|connection| {
@@ -551,7 +591,10 @@ fn cleanup_transfer(
         Err(error) => return Err(format!("Could not remove transfer marker: {error}")),
     }
     finalize_install::sync_directory(&intent.destination)?;
-    Ok(leftover)
+    Ok(TransferCleanup {
+        warning: leftover,
+        published,
+    })
 }
 
 fn remove_source(intent: &TransferIntent) -> Result<(), String> {
@@ -785,13 +828,14 @@ fn recover_transfer(database: &Database, intent: &TransferIntent) -> Result<(), 
     }
 }
 
-pub(crate) fn recover(database: &Database) -> Result<(), String> {
-    for intent in pending_transfers(database, None)? {
-        if let Err(error) = recover_transfer(database, &intent) {
+pub(crate) fn recover(database: &Database) -> Result<usize, String> {
+    let intents = pending_transfers(database, None)?;
+    for intent in &intents {
+        if let Err(error) = recover_transfer(database, intent) {
             crate::application_log::failure("recover_game_transfer", error);
         }
     }
-    Ok(())
+    Ok(intents.len())
 }
 
 pub(crate) fn ensure_launchable(database: &Database, game: &str) -> Result<(), String> {
@@ -808,9 +852,10 @@ pub(crate) fn transfer_to_library(
     app: &AppHandle,
     game_id: &str,
     library_id: &str,
+    invalidate_usage: impl FnOnce(),
 ) -> Result<TransferResult, String> {
     let result = transfer(app, game_id, library_id);
-    crate::disk_usage::invalidate(app, game_id);
+    invalidate_usage();
     result
 }
 
@@ -820,9 +865,13 @@ pub async fn transfer_game(
     game_id: String,
     library_id: String,
 ) -> Result<TransferResult, String> {
-    tauri::async_runtime::spawn_blocking(move || transfer_to_library(&app, &game_id, &library_id))
-        .await
-        .map_err(|error| format!("Transfer task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer_to_library(&app, &game_id, &library_id, || {
+            crate::disk_usage::invalidate(&app, &game_id);
+        })
+    })
+    .await
+    .map_err(|error| format!("Transfer task failed: {error}"))?
 }
 
 #[cfg(test)]

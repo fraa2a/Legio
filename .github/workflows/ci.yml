@@ -86,6 +86,13 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
+      # setup-node needs the pnpm shim to resolve the store path.
+      - name: Cache pnpm store
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
       - name: Install frontend dependencies
         run: corepack pnpm install --frozen-lockfile
 
@@ -271,6 +278,13 @@ jobs:
       - name: Enable Corepack
         shell: bash
         run: corepack enable
+
+      # setup-node needs the pnpm shim to resolve the store path.
+      - name: Cache pnpm store
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
 
       - name: Install dependencies
         shell: bash

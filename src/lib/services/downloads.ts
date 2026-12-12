@@ -23,6 +23,7 @@ export interface DownloadJob {
   downloadedBytes: number;
   speedBps: number;
   etaSeconds: number | null;
+  attemptId?: number;
   status: DownloadStatus;
   error: string | null;
   updatedAt: number;

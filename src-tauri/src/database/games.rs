@@ -31,6 +31,33 @@ impl Database {
         })
     }
 
+    pub(crate) fn library_game_rows(
+        &self,
+    ) -> Result<Vec<crate::game_library::LibraryGameRow>, String> {
+        self.with_connection(|connection| {
+            // Hidden games still occupy disk space.
+            let mut statement = connection
+                .prepare(
+                    "SELECT id, COALESCE(name_override, automatic_name), installation_root, steam_install_path
+                     FROM games
+                     WHERE installation_root IS NOT NULL OR steam_install_path IS NOT NULL
+                     ORDER BY COALESCE(name_override, automatic_name), id",
+                )
+                .map_err(database_error)?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok(crate::game_library::LibraryGameRow {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        installation_root: row.get(2)?,
+                        steam_install_path: row.get(3)?,
+                    })
+                })
+                .map_err(database_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(database_error)
+        })
+    }
+
     pub fn hidden_steam_games(&self) -> Result<Vec<Game>, String> {
         self.with_connection(|connection| {
             let mut statement = connection

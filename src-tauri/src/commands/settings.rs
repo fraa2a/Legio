@@ -11,6 +11,8 @@ pub async fn get_settings(state: State<'_, DatabaseState>) -> Result<Settings, S
 
 #[tauri::command]
 pub async fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    // Recovery uses the same storage root and download queue as settings changes.
+    crate::startup_recovery::wait(&app).await?;
     run_blocking("Settings save", move || {
         crate::settings::save(&app, settings)
     })

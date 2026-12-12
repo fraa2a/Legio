@@ -61,8 +61,9 @@ pub async fn search_catalog(
     query: String,
     limit: Option<u32>,
     options: Option<CatalogOptions>,
+    offset: Option<u32>,
 ) -> Result<CatalogSearch, CatalogError> {
-    crate::catalog::search_catalog(app, query, limit, options).await
+    crate::catalog::search_catalog(app, query, limit, options, offset).await
 }
 
 #[tauri::command]
@@ -73,8 +74,9 @@ pub async fn refresh_catalog(
     skip: Option<usize>,
     limit: Option<u32>,
     options: Option<CatalogOptions>,
+    offset: Option<u32>,
 ) -> Result<CatalogSearch, CatalogError> {
-    crate::catalog::refresh_catalog(app, state.inner(), query, skip, limit, options).await
+    crate::catalog::refresh_catalog(app, state.inner(), query, skip, limit, options, offset).await
 }
 
 #[tauri::command]

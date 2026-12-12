@@ -34,13 +34,28 @@ const settle = async () => {
   for (let i = 0; i < 8; i++) { await new Promise((resolve) => setImmediate(resolve)); flushSync(); }
 };
 
+function mockVisibility(onDisconnect = () => {}) {
+  const observers = new Set();
+  globalThis.IntersectionObserver = class {
+    nodes = new Set();
+    constructor(notify) { this.notify = notify; observers.add(this); }
+    observe(node) { this.nodes.add(node); }
+    unobserve(node) { this.nodes.delete(node); }
+    disconnect() { this.nodes.clear(); observers.delete(this); onDisconnect(); }
+  };
+  return entries => {
+    for (const { notify, nodes } of observers) {
+      notify(entries.flatMap(entry => [...nodes].map(target => ({ ...entry, target }))));
+    }
+  };
+}
+
 // Each App ID starts with empty details and image caches.
 test("library cover releases its image outside the viewport and reuses the shared cache on return", async () => {
   const images = await import(await moduleUrl("src/lib/services/steam-details.ts"));
   await images.loadSteamImage({ steamAppId: 7999, asset: "hero_blur", fallbackAsset: null, index: null, version: null, full: false });
   requests.length = 0;
-  let intersect;
-  globalThis.IntersectionObserver = class { constructor(callback) { intersect = callback; } observe() {} disconnect() {} };
+  const intersect = mockVisibility();
   const source = `<script>import ArtworkTile from "./src/lib/components/ui/ArtworkTile.svelte";</script><ul><ArtworkTile steamAppId={7999} monogram="P">Portal</ArtworkTile></ul>`;
   const url = dataModule(await resolveImports(compile(source, { generate: "client" }).js.code, "offscreen-fixture.svelte"));
   const target = document.createElement("div");
@@ -58,12 +73,7 @@ test("library cover releases its image outside the viewport and reuses the share
 
 test("visible library cover loads without requesting textual metadata", async () => {
   requests.length = 0;
-  let intersect;
-  globalThis.IntersectionObserver = class {
-    constructor(callback) { intersect = callback; }
-    observe() {}
-    disconnect() {}
-  };
+  const intersect = mockVisibility();
   const source = `<script>import ArtworkTile from "./src/lib/components/ui/ArtworkTile.svelte";</script><ul><ArtworkTile steamAppId={400} monogram="P">Portal</ArtworkTile></ul>`;
   const url = dataModule(await resolveImports(compile(source, { generate: "client" }).js.code, "fixture.svelte"));
   const target = document.createElement("div");
@@ -226,8 +236,7 @@ test("Store row releases metadata demand as soon as it leaves view", async () =>
     if (command === "get_steam_asset") return Promise.resolve(artworkPacket({ bytes: [1], contentType: "image/png", stale: false, cacheWarning: null }));
     return Promise.resolve();
   };
-  let intersect;
-  globalThis.IntersectionObserver = class { constructor(callback) { intersect = callback; } observe() {} disconnect() {} };
+  const intersect = mockVisibility();
   const { default: StoreGameCard } = await import(await moduleUrl("src/lib/features/store/StoreGameCard.svelte"));
   const target = document.createElement("ul"); document.body.append(target);
   const component = mount(StoreGameCard, { target, props: { steamAppId: 824, name: "Portal", status: { availability: "unavailable", entry: null }, onOpen() {} } });
@@ -252,8 +261,7 @@ test("offscreen library cards release cached branding as well as their covers", 
   const images = await import(await moduleUrl("src/lib/services/steam-details.ts"));
   const logo = await images.loadSteamImage({ steamAppId: 7998, asset: "logo", fallbackAsset: null, index: null, full: false });
   calls.length = 0;
-  let intersect;
-  globalThis.IntersectionObserver = class { constructor(callback) { intersect = callback; } observe() {} disconnect() {} };
+  const intersect = mockVisibility();
   const { default: GameCard } = await import(await moduleUrl("src/lib/features/library/GameCard.svelte"));
   const target = document.createElement("div");
   const component = mount(GameCard, { target, props: { game: { id: "cached-branding", name: "Portal", steamAppId: 7998 }, onOpen() {} } });
@@ -308,8 +316,8 @@ test("outgoing page cancels a pending image before unmount", async () => {
 });
 
 test("sidebar continues observing after its icon becomes visible", async () => {
-  let intersect; let disconnects = 0;
-  globalThis.IntersectionObserver = class { constructor(callback) { intersect = callback; } observe() {} disconnect() { disconnects++; } };
+  let disconnects = 0;
+  const intersect = mockVisibility(() => { disconnects++; });
   const { default: Item } = await import(await moduleUrl("src/lib/components/layout/SidebarGameItem.svelte"));
   const component = mount(Item, { target: document.createElement("ul"), props: { game: { id: "observer", name: "Manual", steamAppId: null }, expanded: false } });
   try {

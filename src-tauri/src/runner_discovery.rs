@@ -140,14 +140,25 @@ pub fn discover() -> RunnerDiscovery {
 }
 
 #[cfg(target_os = "linux")]
+fn first_installed_with<F>(
+    proton: Vec<InstalledRunner>,
+    discover_wine: F,
+) -> Option<InstalledRunner>
+where
+    F: FnOnce() -> Option<InstalledRunner>,
+{
+    proton.into_iter().next().or_else(discover_wine)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn first_installed_linux() -> Option<InstalledRunner> {
+    first_installed_with(discover_proton(), || discover_host_wine().0)
+}
+
+#[cfg(target_os = "linux")]
 fn discover_linux() -> RunnerDiscovery {
     let mut runners = discover_proton();
-    let (wine, mut diagnostics) = discover_wine_from(
-        std::env::split_paths(&crate::launch_environment::host_path(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )),
-        WINE_PROBE_TIMEOUT,
-    );
+    let (wine, mut diagnostics) = discover_host_wine();
     runners.extend(wine);
     if runners.iter().any(|runner| runner.kind != RunnerKind::Wine)
         && let Err(error) = umu_path()
@@ -246,6 +257,13 @@ fn read_proton_version(path: &Path, name: &str) -> String {
 
 #[cfg(target_os = "linux")]
 const WINE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(target_os = "linux")]
+fn discover_host_wine() -> (Option<InstalledRunner>, Vec<String>) {
+    let search_path =
+        crate::launch_environment::host_path(&std::env::var_os("PATH").unwrap_or_default());
+    discover_wine_from(std::env::split_paths(&search_path), WINE_PROBE_TIMEOUT)
+}
 
 #[cfg(target_os = "linux")]
 fn discover_wine_from(

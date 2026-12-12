@@ -104,10 +104,7 @@ impl RunnerSource {
                 .filter(|path| !path.is_empty())
             {
                 Some(path) => runner_discovery::resolve_runner(path),
-                None => runner_discovery::discover()
-                    .runners
-                    .into_iter()
-                    .next()
+                None => runner_discovery::first_installed_linux()
                     .ok_or_else(|| "No compatible Proton or Wine runner is installed".to_owned()),
             },
             #[cfg(test)]

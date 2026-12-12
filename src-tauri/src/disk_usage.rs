@@ -5,12 +5,12 @@
 //! survive restarts without touching the database schema.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use crate::{
     database::{Database, DatabaseState},
     folder_size::{self, Measurement},
-    game_library, installed_folder,
+    game_library::{self, LibraryGameRow},
+    installed_folder,
 };
 
 const CACHE_FILE: &str = "disk-usage.json";
@@ -80,12 +81,29 @@ pub(crate) struct LibraryUsage {
     estimated: bool,
 }
 
+#[derive(Default)]
+struct CacheEntries {
+    generation: u64,
+    loaded: bool,
+    map: BTreeMap<String, Entry>,
+}
+
+impl CacheEntries {
+    fn forget(&mut self, game_ids: &[&str]) -> bool {
+        // Even a cache miss invalidates a scan that may be measuring that game.
+        self.generation += 1;
+        let mut removed = false;
+        for id in game_ids {
+            removed |= self.map.remove(*id).is_some();
+        }
+        removed
+    }
+}
+
 pub(crate) struct DiskUsageState {
     cache_file: Option<PathBuf>,
-    entries: Mutex<BTreeMap<String, Entry>>,
+    entries: Mutex<CacheEntries>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
-    // Bumped by every invalidation so a walk that started earlier cannot store its result.
-    generation: AtomicU64,
 }
 
 fn now_seconds() -> u64 {
@@ -110,15 +128,16 @@ fn is_fresh(entry: &Entry, path: &Path, modified: Option<u64>, now: u64) -> bool
 
 /// Folder holding each game's files, for games Legio already knows about. Steam
 /// games count only when their install folder is already recorded.
-fn game_folders(database: &Database) -> Result<Vec<(String, PathBuf)>, String> {
-    Ok(database
-        .games()?
-        .into_iter()
+fn game_folders(rows: &[LibraryGameRow]) -> Vec<(String, PathBuf)> {
+    rows.iter()
         .filter_map(|game| {
-            let folder = game.steam_install_path.or(game.installation_root)?;
-            Some((game.id, PathBuf::from(folder)))
+            let folder = game
+                .steam_install_path
+                .as_deref()
+                .or(game.installation_root.as_deref())?;
+            Some((game.id.clone(), PathBuf::from(folder)))
         })
-        .collect())
+        .collect()
 }
 
 fn load_cache(file: &Path) -> BTreeMap<String, Entry> {
@@ -144,19 +163,25 @@ fn load_cache(file: &Path) -> BTreeMap<String, Entry> {
 impl DiskUsageState {
     pub(crate) fn new(cache_dir: Result<PathBuf, tauri::Error>) -> Self {
         let cache_file = cache_dir.ok().map(|directory| directory.join(CACHE_FILE));
-        let entries = cache_file.as_deref().map(load_cache).unwrap_or_default();
         Self {
             cache_file,
-            entries: Mutex::new(entries),
+            entries: Mutex::default(),
             cancel: Mutex::new(None),
-            generation: AtomicU64::new(0),
         }
     }
 
-    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
-        self.entries
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, CacheEntries> {
+        let mut entries = self
+            .entries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !entries.loaded {
+            if let Some(file) = &self.cache_file {
+                entries.map = load_cache(file);
+            }
+            entries.loaded = true;
+        }
+        entries
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
@@ -165,13 +190,14 @@ impl DiskUsageState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn persist(&self) {
+    // Keep the entries locked through the write so an older snapshot cannot win.
+    fn persist(&self, entries: &mut CacheEntries) {
         let Some(file) = &self.cache_file else {
             return;
         };
         let cache = CacheFile {
             version: CACHE_VERSION,
-            games: self.entries().clone(),
+            games: entries.map.clone(),
         };
         let result = serde_json::to_vec(&cache)
             .map_err(std::io::Error::other)
@@ -187,7 +213,7 @@ impl DiskUsageState {
     }
 
     fn fresh_entry(&self, id: &str, path: &Path, now: u64) -> Option<Entry> {
-        let entry = self.entries().get(id)?.clone();
+        let entry = self.lock_entries().map.get(id)?.clone();
         is_fresh(&entry, path, modified_seconds(path), now).then_some(entry)
     }
 
@@ -210,30 +236,37 @@ impl DiskUsageState {
         }
     }
 
-    fn store(&self, id: &str, path: &Path, measurement: Measurement, generation: u64) {
-        if self.generation.load(Ordering::Acquire) != generation {
-            return;
+    fn store(
+        &self,
+        id: &str,
+        path: &Path,
+        measurement: Measurement,
+        expected_generation: u64,
+    ) -> bool {
+        let entry = Entry {
+            path: path.to_string_lossy().into_owned(),
+            bytes: measurement.bytes,
+            partial: measurement.partial,
+            modified: modified_seconds(path),
+            measured_at: now_seconds(),
+        };
+        let mut entries = self.lock_entries();
+        if entries.generation != expected_generation {
+            return false;
         }
-        self.entries().insert(
-            id.to_owned(),
-            Entry {
-                path: path.to_string_lossy().into_owned(),
-                bytes: measurement.bytes,
-                partial: measurement.partial,
-                modified: modified_seconds(path),
-                measured_at: now_seconds(),
-            },
-        );
+        entries.map.insert(id.to_owned(), entry);
+        true
     }
 
-    fn begin(&self) -> Option<Arc<AtomicBool>> {
+    fn begin(&self) -> Option<(Arc<AtomicBool>, u64)> {
+        let generation = self.lock_entries().generation;
         let mut running = self.running();
         if running.is_some() {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *running = Some(cancel.clone());
-        Some(cancel)
+        Some((cancel, generation))
     }
 
     fn finish(&self) {
@@ -247,9 +280,55 @@ impl DiskUsageState {
     }
 
     fn forget(&self, id: &str) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if self.entries().remove(id).is_some() {
-            self.persist();
+        self.forget_many(&[id]);
+    }
+
+    pub(crate) fn forget_many(&self, game_ids: &[&str]) {
+        let mut entries = self.lock_entries();
+        if entries.forget(game_ids) {
+            self.persist(&mut entries);
+        }
+    }
+
+    /// Removes an entry immediately in memory. Flush after a batch of removals.
+    fn forget_in_memory(&self, game_id: &str) -> bool {
+        self.lock_entries().forget(&[game_id])
+    }
+
+    fn flush_cache(&self) {
+        self.persist(&mut self.lock_entries());
+    }
+}
+
+/// Invalidates each game synchronously, then persists any removals together.
+/// Dropping the batch on a partial failure still saves the completed removals.
+pub(crate) struct DeferredInvalidation<'a, R: Runtime> {
+    app: &'a AppHandle<R>,
+    changed: bool,
+}
+
+impl<'a, R: Runtime> DeferredInvalidation<'a, R> {
+    pub(crate) fn new(app: &'a AppHandle<R>) -> Self {
+        Self {
+            app,
+            changed: false,
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self, game_id: &str) {
+        if let Some(state) = self.app.try_state::<DiskUsageState>() {
+            self.changed |= state.forget_in_memory(game_id);
+            publish(self.app);
+        }
+    }
+}
+
+impl<R: Runtime> Drop for DeferredInvalidation<'_, R> {
+    fn drop(&mut self) {
+        if self.changed
+            && let Some(state) = self.app.try_state::<DiskUsageState>()
+        {
+            state.flush_cache();
         }
     }
 }
@@ -269,7 +348,12 @@ pub(crate) fn invalidate<R: Runtime>(app: &AppHandle<R>, game_id: &str) {
 }
 
 /// Measures every listed game that has no fresh size, one after the other.
-fn run_pass(app: &AppHandle, folders: Vec<(String, PathBuf)>, cancel: &AtomicBool) {
+fn run_pass(
+    app: &AppHandle,
+    folders: Vec<(String, PathBuf)>,
+    cancel: &AtomicBool,
+    generation: u64,
+) {
     let state = app.state::<DiskUsageState>();
     let mut measured_any = false;
     for (id, path) in folders {
@@ -279,17 +363,18 @@ fn run_pass(app: &AppHandle, folders: Vec<(String, PathBuf)>, cancel: &AtomicBoo
         if state.fresh_entry(&id, &path, now_seconds()).is_some() || !path.is_dir() {
             continue;
         }
-        let generation = state.generation.load(Ordering::Acquire);
         let Some(measurement) = folder_size::measure(&path, cancel) else {
             break;
         };
-        state.store(&id, &path, measurement, generation);
+        if !state.store(&id, &path, measurement, generation) {
+            break;
+        }
         measured_any = true;
         publish(app);
         std::thread::sleep(GAME_PAUSE);
     }
     if measured_any {
-        state.persist();
+        state.flush_cache();
     }
     state.finish();
     publish(app);
@@ -325,7 +410,11 @@ fn library_usage(
 pub async fn get_disk_usage(app: AppHandle) -> Result<DiskUsageSnapshot, String> {
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let folders = game_folders(app.state::<DatabaseState>().database()?)?;
+        let rows = app
+            .state::<DatabaseState>()
+            .database()?
+            .library_game_rows()?;
+        let folders = game_folders(&rows);
         Ok(app.state::<DiskUsageState>().snapshot(&folders))
     })
     .await
@@ -338,15 +427,21 @@ pub async fn get_disk_usage(app: AppHandle) -> Result<DiskUsageSnapshot, String>
 pub async fn refresh_disk_usage(app: AppHandle, game_id: Option<String>) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut folders = game_folders(app.state::<DatabaseState>().database()?)?;
+        let rows = app
+            .state::<DatabaseState>()
+            .database()?
+            .library_game_rows()?;
+        let mut folders = game_folders(&rows);
         if let Some(id) = game_id {
             folders.retain(|(candidate, _)| *candidate == id);
         }
-        let Some(cancel) = app.state::<DiskUsageState>().begin() else {
+        let Some((cancel, generation)) = app.state::<DiskUsageState>().begin() else {
             return Ok(());
         };
         let worker = app.clone();
-        tauri::async_runtime::spawn_blocking(move || run_pass(&worker, folders, &cancel));
+        tauri::async_runtime::spawn_blocking(move || {
+            run_pass(&worker, folders, &cancel, generation)
+        });
         publish(&app);
         Ok(())
     })
@@ -364,34 +459,44 @@ pub async fn get_library_usage(app: AppHandle) -> Result<Vec<LibraryUsage>, Stri
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DatabaseState>();
-        let database = state.database()?;
-        let folders = game_folders(database)?;
-        let snapshot = app.state::<DiskUsageState>().snapshot(&folders);
-        let mut usages = Vec::new();
-        for library in game_library::libraries(database)? {
-            let root = PathBuf::from(&library.root);
-            let games = game_library::library_games(database, &root)?;
-            let sizes: Vec<(u64, bool)> = games
-                .iter()
-                .filter_map(|game| {
-                    snapshot
-                        .games
-                        .iter()
-                        .find(|size| size.game_id == game.id)
-                        .map(|size| (size.bytes, size.partial))
-                })
-                .collect();
-            let space = if root.is_dir() {
-                installed_folder::disk_space(&root).ok()
-            } else {
-                None
-            };
-            usages.push(library_usage(&library.id, space, &sizes, games.len()));
-        }
-        Ok(usages)
+        library_usages(state.database()?, &app.state::<DiskUsageState>())
     })
     .await
     .map_err(|error| format!("Library usage task failed: {error}"))?
+}
+
+fn library_usages(
+    database: &Database,
+    state: &DiskUsageState,
+) -> Result<Vec<LibraryUsage>, String> {
+    let libraries = game_library::libraries(database)?;
+    if libraries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = database.library_game_rows()?;
+    let groups = game_library::group_library_games(&libraries, &rows);
+    let snapshot = state.snapshot(&game_folders(&rows));
+    let sizes_by_id: HashMap<_, _> = snapshot
+        .games
+        .iter()
+        .map(|size| (size.game_id.as_str(), (size.bytes, size.partial)))
+        .collect();
+    let mut usages = Vec::with_capacity(libraries.len());
+    for library in libraries {
+        let root = Path::new(&library.root);
+        let games = &groups[root];
+        let sizes: Vec<_> = games
+            .iter()
+            .filter_map(|game| sizes_by_id.get(game.id.as_str()).copied())
+            .collect();
+        let space = if root.is_dir() {
+            installed_folder::disk_space(root).ok()
+        } else {
+            None
+        };
+        usages.push(library_usage(&library.id, space, &sizes, games.len()));
+    }
+    Ok(usages)
 }
 
 #[cfg(test)]
@@ -442,13 +547,31 @@ mod tests {
             bytes: 1,
             partial: false,
         };
-        let generation = state.generation.load(Ordering::Acquire);
-        state.store("game", &directory, measurement, generation);
-        assert_eq!(state.entries().len(), 1);
+        let (_, generation) = state.begin().unwrap();
+        assert!(state.store("game", &directory, measurement, generation));
+        assert_eq!(state.lock_entries().map.len(), 1);
         state.forget("game");
-        assert!(state.entries().is_empty());
-        state.store("game", &directory, measurement, generation);
-        assert!(state.entries().is_empty());
+        assert!(state.lock_entries().map.is_empty());
+        assert!(!state.store("game", &directory, measurement, generation));
+        assert!(state.lock_entries().map.is_empty());
+    }
+
+    #[test]
+    fn forget_loads_cache_first() {
+        let directory = crate::test_support::TempDir::new();
+        let state = DiskUsageState::new(Ok(directory.path().to_owned()));
+        let cached = entry("/games/a", Some(5), 7);
+        state.lock_entries().map.extend([
+            ("remove".to_owned(), cached.clone()),
+            ("keep".to_owned(), cached.clone()),
+        ]);
+        state.flush_cache();
+
+        let fresh = DiskUsageState::new(Ok(directory.path().to_owned()));
+        fresh.forget_many(&["remove", "missing"]);
+        let expected = BTreeMap::from([("keep".to_owned(), cached)]);
+        assert_eq!(fresh.lock_entries().map, expected);
+        assert_eq!(load_cache(&directory.join(CACHE_FILE)), expected);
     }
 
     #[test]
@@ -458,18 +581,20 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let state = DiskUsageState::new(Ok(directory.clone()));
         state
-            .entries()
+            .lock_entries()
+            .map
             .insert("game".to_owned(), entry("/games/a", Some(5), 7));
-        state.persist();
+        state.flush_cache();
         let reloaded = DiskUsageState::new(Ok(directory.clone()));
         assert_eq!(
-            reloaded.entries().get("game"),
+            reloaded.lock_entries().map.get("game"),
             Some(&entry("/games/a", Some(5), 7))
         );
         fs::write(directory.join(CACHE_FILE), b"not json").unwrap();
         assert!(
             DiskUsageState::new(Ok(directory.clone()))
-                .entries()
+                .lock_entries()
+                .map
                 .is_empty()
         );
         fs::remove_dir_all(directory).unwrap();
@@ -478,7 +603,7 @@ mod tests {
     #[test]
     fn only_one_pass_runs_and_cancel_reaches_it() {
         let state = DiskUsageState::new(Err(tauri::Error::UnknownPath));
-        let cancel = state.begin().unwrap();
+        let (cancel, _) = state.begin().unwrap();
         assert!(state.begin().is_none());
         state.cancel();
         assert!(cancel.load(Ordering::Relaxed));

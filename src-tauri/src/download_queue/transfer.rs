@@ -70,6 +70,8 @@ pub(super) trait TransferRecorder {
     /// Records the exact archive size the host reported.
     async fn save_size(&self, size: u64) -> Result<(), TransferError>;
     async fn save_progress(&self, progress: Progress<'_>) -> Result<(), TransferError>;
+    /// Advances the job's monotonic attempt identifier on retry or restart from byte zero.
+    fn advance_attempt(&self) -> Result<(), TransferError>;
 }
 
 /// The bandwidth cap in bytes per second (0 for none) and the signal for its changes.
@@ -274,6 +276,7 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
     };
     let mut current = job.clone();
     let mut failure = "No supported download links are available".to_owned();
+    let mut first_attempt = true;
     while let Some(uri) = plan.current().map(str::to_owned) {
         let mut retry_delay = Duration::from_millis(250);
         if *stopped.borrow() {
@@ -285,8 +288,12 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
                 Err(error) => Err(error),
             }
         } else {
+            if !first_attempt {
+                context.recorder.advance_attempt()?;
+            }
             transfer_once(context, &current, stopped, Some(&mut plan)).await
         };
+        first_attempt = false;
         match result {
             Ok(()) => return Ok(()),
             Err(error)
@@ -503,8 +510,10 @@ async fn download_file<L, R: TransferRecorder>(
             )));
         }
     };
+    let mut restarted_from_zero = false;
     if offset >= size {
         offset = 0;
+        restarted_from_zero = true;
     }
     let mut headers = resolved.headers.clone();
     if offset > 0 {
@@ -528,6 +537,7 @@ async fn download_file<L, R: TransferRecorder>(
     };
     if offset > 0 && !resume_matches(&response, size, job.etag.as_deref(), offset) {
         offset = 0;
+        restarted_from_zero = true;
         response = tokio::select! {
             biased;
             _ = stopped.changed() => return Err(TransferError::Stopped),
@@ -588,6 +598,9 @@ async fn download_file<L, R: TransferRecorder>(
         .map_err(|error| {
             TransferError::Local(format!("Could not open partial download: {error}"))
         })?;
+    if restarted_from_zero {
+        context.recorder.advance_attempt()?;
+    }
     context
         .recorder
         .save_progress(Progress {

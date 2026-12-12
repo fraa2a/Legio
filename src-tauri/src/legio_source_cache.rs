@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::source_catalog::{self, SourceCatalog, SourceFormat};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, Runtime};
 
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
 
 const STALE_SECONDS: i64 = 24 * 60 * 60;
 const MAX_SOURCES: i64 = 16;
+const NO_SOURCE_REVISION: &str = "none";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,8 @@ pub struct InstalledSource {
 #[serde(rename_all = "camelCase")]
 pub struct SourceSnapshot {
     pub manifest: Option<Arc<Manifest>>,
+    pub content_revision: String,
+    pub availability_revision: String,
     pub cached_at: Option<i64>,
     pub stale: bool,
     pub warning: Option<String>,
@@ -44,6 +48,8 @@ pub struct SourceSnapshot {
 #[derive(Clone)]
 pub(crate) struct CachedSource {
     pub manifest: Arc<Manifest>,
+    pub(crate) content_revision: String,
+    pub(crate) availability_revision: String,
     pub fetched_at: i64,
     pub warning: Option<String>,
     pub(crate) rows: Arc<Vec<SourceRow>>,
@@ -97,10 +103,48 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
         .collect()
 }
 
-fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
-    if rows.is_empty() {
-        return None;
+fn content_revision(manifest: &Manifest) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
+    // Merge orders the entries; list lengths distinguish the two trust groups.
+    for entries in [&manifest.verified, &manifest.unverified] {
+        hash.update((entries.len() as u64).to_le_bytes());
+        for entry in entries {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, entry)
+                .map_err(|error| format!("Could not encode source revision: {error}"))?;
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(&bytes);
+        }
     }
+    Ok(crate::sha256::hex(&hash.finalize()))
+}
+
+fn availability_revision(manifest: &Manifest) -> String {
+    // Verified releases take precedence in the catalog, regardless of other releases.
+    let availability: BTreeMap<_, _> = manifest
+        .unverified
+        .iter()
+        .map(|entry| (entry.steam_app_id, false))
+        .chain(
+            manifest
+                .verified
+                .iter()
+                .map(|entry| (entry.steam_app_id, true)),
+        )
+        .collect();
+    let mut hash = Sha256::new();
+    for (app_id, verified) in availability {
+        hash.update(app_id.to_le_bytes());
+        hash.update([u8::from(verified)]);
+    }
+    crate::sha256::hex(&hash.finalize())
+}
+
+fn merge(rows: &[SourceRow]) -> Result<Option<CachedSource>, String> {
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
     let mut entries = BTreeMap::new();
     let mut conflicts = false;
     for row in rows {
@@ -131,7 +175,7 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
         schema_version: 2,
         name: None,
         support_game_updates: false,
-        generated_at: rows[0].manifest.generated_at.clone(),
+        generated_at: first.manifest.generated_at.clone(),
         verified: Vec::new(),
         unverified: Vec::new(),
     };
@@ -144,10 +188,14 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
             manifest.unverified.push(entry);
         }
     }
-    Some(CachedSource {
+    Ok(Some(CachedSource {
         rows: Arc::new(rows.to_vec()),
+        content_revision: content_revision(&manifest)?,
+        availability_revision: availability_revision(&manifest),
         manifest: Arc::new(manifest),
-        fetched_at: rows.iter().map(|row| row.fetched_at).min()?,
+        fetched_at: rows
+            .iter()
+            .fold(first.fetched_at, |oldest, row| oldest.min(row.fetched_at)),
         warning: if conflicts {
             Some("Conflicting releases were omitted. Review the installed sources.".to_owned())
         } else if rows.iter().any(|row| row.warning.is_some()) {
@@ -158,7 +206,7 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
         } else {
             None
         },
-    })
+    }))
 }
 
 pub(crate) fn cached(database: &Database) -> Result<Option<CachedSource>, String> {
@@ -167,7 +215,7 @@ pub(crate) fn cached(database: &Database) -> Result<Option<CachedSource>, String
         .lock()
         .map_err(|_| "Source cache is unavailable".to_owned())?;
     if cache.is_none() {
-        *cache = merge(&rows(database)?);
+        *cache = merge(&rows(database)?)?;
     }
     Ok(cache.clone())
 }
@@ -208,6 +256,14 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
     let warning = cache.as_ref().and_then(|cache| cache.warning.clone());
     Ok(SourceSnapshot {
         manifest: cache.as_ref().map(|cache| cache.manifest.clone()),
+        content_revision: cache.as_ref().map_or_else(
+            || NO_SOURCE_REVISION.to_owned(),
+            |cache| cache.content_revision.clone(),
+        ),
+        availability_revision: cache.as_ref().map_or_else(
+            || NO_SOURCE_REVISION.to_owned(),
+            |cache| cache.availability_revision.clone(),
+        ),
         cached_at: cache.as_ref().map(|cache| cache.fetched_at),
         stale: warning.is_some() || sources.iter().any(|source| source.stale),
         warning,
@@ -332,6 +388,23 @@ pub async fn cached_source<R: Runtime>(app: tauri::AppHandle<R>) -> Result<Sourc
     .map_err(|error| format!("Source cache task failed: {error}"))?
 }
 
+fn parse_fetched_catalog(bytes: &[u8], database: &Database) -> Result<SourceCatalog, String> {
+    source_catalog::parse_source_with_games(bytes, || {
+        database.with_connection(|connection| {
+            let mut statement = connection
+                .prepare("SELECT steam_app_id, name FROM catalog_games")
+                .map_err(db_error)?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_error)
+        })
+    })
+}
+
 async fn fetch_catalog(
     app: &tauri::AppHandle,
     network: &NetworkState,
@@ -350,24 +423,8 @@ async fn fetch_catalog(
             .await
             .map_err(|error| format!("Could not fetch source: {error}"))?
     };
-    let games = tauri::async_runtime::spawn_blocking(move || {
-        database.with_connection(|connection| {
-            let mut statement = connection
-                .prepare("SELECT steam_app_id, name FROM catalog_games")
-                .map_err(db_error)?;
-            statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(db_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(db_error)
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
     let mut catalog =
-        tauri::async_runtime::spawn_blocking(move || source_catalog::parse_source(&bytes, &games))
+        tauri::async_runtime::spawn_blocking(move || parse_fetched_catalog(&bytes, &database))
             .await
             .map_err(|error| error.to_string())??;
     let Some(raw) = catalog.raw_hydra.take() else {
@@ -478,6 +535,7 @@ async fn fetch_catalog(
         }
     }
     let mut result = source_catalog::from_hydra(raw, &[], matches);
+    result.diagnostics.reasons = catalog.diagnostics.reasons;
     result.diagnostics.reasons.extend(lookup_failures);
     Ok(result)
 }

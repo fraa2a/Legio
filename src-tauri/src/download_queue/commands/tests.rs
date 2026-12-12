@@ -251,12 +251,14 @@ async fn retry_stages_a_downloaded_entry_after_staging_failed() {
     let (database, _queue, job, directory) = downloaded_fixture();
     set_error(&database, &job.id, "Settings are unreadable");
     let app = test_app(&directory);
+    let policy = crate::download_policy::start(app.handle().clone());
 
     retry_download(app.handle().clone(), job.id.clone())
         .await
         .unwrap();
 
     wait_for_status(&database, &job.id, DownloadStatus::Staged);
+    policy.abort();
     crate::database::close_test_database(&app.state::<DatabaseState>());
     drop(app);
     drop(database);

@@ -8,8 +8,8 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 };
-const empty = { manifest: null, cachedAt: null, stale: false, warning: null, sources: [] };
-const installed = { ...empty, manifest: { schemaVersion: 1, generatedAt: "2026-09-22T00:00:00Z", verified: [], unverified: [] }, sources: [{ id: "one", url: "https://example.invalid/games.json", cachedAt: 100, stale: false, warning: null, gameCount: 0 }] };
+const empty = { manifest: null, contentRevision: "none", availabilityRevision: "none", cachedAt: null, stale: false, warning: null, sources: [] };
+const installed = { ...empty, manifest: { schemaVersion: 1, generatedAt: "2026-09-22T00:00:00Z", verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", sources: [{ id: "one", url: "https://example.invalid/games.json", cachedAt: 100, stale: false, warning: null, gameCount: 0 }] };
 
 function fixture(name, invoke, listen = async () => () => {}) {
   globalThis[name] = { invoke, listen, sections: [], invalidations: 0 };

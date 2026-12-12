@@ -3,6 +3,7 @@
 //! disposable and rewritten wholesale on every sync.
 
 use std::{
+    collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -755,7 +756,7 @@ fn web_address(value: Option<String>) -> String {
 /// are skipped and counted rather than failing the whole sync.
 fn parse_chunk(compressed: &[u8]) -> Result<(Vec<ParsedPackage>, usize), String> {
     let json = gunzip_bounded(compressed, MAX_CHUNK_JSON_BYTES)?;
-    let entries: Vec<Box<RawValue>> = serde_json::from_slice(&json)
+    let entries: Vec<&RawValue> = serde_json::from_slice(&json)
         .map_err(|error| format!("A Thunderstore package list is invalid: {error}"))?;
     let mut packages = Vec::with_capacity(entries.len());
     let mut skipped = 0;
@@ -1002,6 +1003,37 @@ fn package_categories(
         .map_err(database_error)
 }
 
+fn package_categories_for_page(
+    connection: &Connection,
+    community: &str,
+    full_names: &[&str],
+) -> Result<HashMap<String, Vec<String>>, String> {
+    if full_names.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let placeholders = vec!["?"; full_names.len()].join(", ");
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT full_name, category FROM package_categories
+             WHERE community = ? AND full_name IN ({placeholders})
+             ORDER BY full_name, category COLLATE NOCASE, category"
+        ))
+        .map_err(database_error)?;
+    let values = std::iter::once(community).chain(full_names.iter().copied());
+    let rows = statement
+        .query_map(params_from_iter(values), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(database_error)?;
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (full_name, category) = row.map_err(database_error)?;
+        by_name.entry(full_name).or_default().push(category);
+    }
+    Ok(by_name)
+}
+
 fn escape_like(term: &str) -> String {
     let mut escaped = String::with_capacity(term.len() + 2);
     for character in term.chars() {
@@ -1118,8 +1150,10 @@ fn search(
         .map_err(database_error)?
         .collect::<Result<_, _>>()
         .map_err(database_error)?;
+    let full_names: Vec<_> = items.iter().map(|item| item.full_name.as_str()).collect();
+    let mut by_name = package_categories_for_page(connection, community, &full_names)?;
     for item in &mut items {
-        item.categories = package_categories(connection, community, &item.full_name)?;
+        item.categories = by_name.remove(&item.full_name).unwrap_or_default();
     }
     Ok(PackagePage {
         total: to_unsigned(total),

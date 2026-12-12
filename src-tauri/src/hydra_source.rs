@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde_json::value::RawValue;
+use std::{borrow::Cow, collections::HashSet};
 
 pub(crate) const MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -70,44 +71,59 @@ pub(crate) fn paid_or_backend_only(uri: &str) -> bool {
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<HydraSource, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Document<'a> {
+        #[serde(borrow, default)]
+        name: Cow<'a, str>,
+        #[serde(borrow)]
+        downloads: Option<Vec<&'a RawValue>>,
+        #[serde(default, deserialize_with = "schema_version_present")]
+        schema_version: bool,
+    }
+
+    fn schema_version_present<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        IgnoredAny::deserialize(deserializer).map(|_| true)
+    }
+
     if bytes.len() > MAX_BYTES {
         return Err("Hydra source exceeds the 32 MiB limit".into());
     }
-    let document: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "Invalid source JSON")?;
-    if document.get("schemaVersion").is_some() {
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err("Invalid source JSON".into());
+    }
+    let document: Document<'_> =
+        serde_json::from_slice(bytes).map_err(|_| "Invalid Hydra source JSON or field types")?;
+    if document.schema_version {
         return Err("Native manifests must use the Legio parser".into());
     }
-    let name = document
-        .get("name")
-        .and_then(|v| v.as_str())
-        .filter(|name| {
-            !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
-        })
-        .ok_or("Hydra source requires a nonempty name of at most 128 bytes")?
-        .trim()
-        .to_owned();
+    let name = document.name.trim();
+    if name.is_empty() || document.name.len() > 128 || document.name.chars().any(char::is_control) {
+        return Err("Hydra source requires a nonempty name of at most 128 bytes".into());
+    }
     let records = document
-        .get("downloads")
-        .and_then(|v| v.as_array())
+        .downloads
         .ok_or("Hydra source requires a downloads array")?;
     if records.len() > 100_000 {
         return Err("Hydra source exceeds 100000 records".into());
     }
     let mut source = HydraSource {
-        name,
+        name: name.to_owned(),
         downloads: Vec::new(),
         diagnostics: ImportDiagnostics::default(),
     };
     let mut seen = HashSet::new();
-    for (index, record) in records.iter().enumerate() {
-        let result = serde_json::from_value::<HydraDownload>(record.clone());
-        let Ok(mut entry) = result else {
+    for (index, record) in records.into_iter().enumerate() {
+        let Ok(mut entry) = serde_json::from_str::<HydraDownload>(record.get()) else {
             source.diagnostics.rejected += 1;
-            source
-                .diagnostics
-                .reasons
-                .push(format!("Record {index}: invalid title or URI list"));
+            if source.diagnostics.reasons.len() < 200 {
+                source
+                    .diagnostics
+                    .reasons
+                    .push(format!("Record {index}: invalid title or URI list"));
+            }
             continue;
         };
         entry.title = entry.title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -118,9 +134,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<HydraSource, String> {
             && entry.uris.len() <= 256;
         if !valid {
             source.diagnostics.rejected += 1;
-            source.diagnostics.reasons.push(format!(
-                "Record {index}: invalid title or unsupported URI scheme"
-            ));
+            if source.diagnostics.reasons.len() < 200 {
+                source.diagnostics.reasons.push(format!(
+                    "Record {index}: invalid title or unsupported URI scheme"
+                ));
+            }
             continue;
         }
         if !entry.uris.iter().any(|uri| valid_uri(uri)) {
@@ -142,7 +160,6 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<HydraSource, String> {
             source.downloads.push(entry);
         }
     }
-    source.diagnostics.reasons.truncate(200);
     Ok(source)
 }
 

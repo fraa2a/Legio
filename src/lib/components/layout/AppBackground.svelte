@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "../../i18n";
   import { onDestroy } from "svelte";
-  import { loadBackground, type AnimatedBackground as AnimatedBackgroundKind, type DitherSettings, type Season, type StarDensity, type ThemePreset } from "../../services/appearance";
+  import { acquireBackground, type AnimatedBackground as AnimatedBackgroundKind, type BackgroundLease, type DitherSettings, type Season, type StarDensity, type ThemePreset } from "../../services/appearance";
   import AmbientBackground from "./AmbientBackground.svelte";
   import AnimatedBackground from "./AnimatedBackground.svelte";
   import AuroraBackground from "./AuroraBackground.svelte";
@@ -27,35 +27,41 @@
   const selectedId = $derived(id);
   let url = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let currentUrl: string | null = null;
+  let currentLease: BackgroundLease | null = null;
+
+  function clearBackground(): void {
+    currentLease?.release();
+    currentLease = null;
+    url = null;
+  }
 
   $effect(() => {
     const selected = selectedId;
-    let cancelled = false;
     error = null;
     if (selected === null) {
-      if (currentUrl !== null) URL.revokeObjectURL(currentUrl);
-      currentUrl = null;
-      url = null;
-    } else {
-      void loadBackground(selected).then((nextUrl) => {
-        if (cancelled) {
-          URL.revokeObjectURL(nextUrl);
-          return;
-        }
-        if (currentUrl !== null) URL.revokeObjectURL(currentUrl);
-        currentUrl = nextUrl;
-        url = nextUrl;
-      }).catch((reason) => {
-        if (!cancelled) {
-          error = toMessage(reason);
-          if (currentUrl !== null) URL.revokeObjectURL(currentUrl);
-          currentUrl = null;
-          url = null;
-        }
-      });
+      clearBackground();
+      return;
     }
-    return () => { cancelled = true; };
+
+    const lease = acquireBackground(selected);
+    let cancelled = false;
+    void lease.promise.then((nextUrl) => {
+      if (cancelled) return;
+      currentLease?.release();
+      currentLease = lease;
+      url = nextUrl;
+    }, (reason: unknown) => {
+      lease.release();
+      if (!cancelled) {
+        error = toMessage(reason);
+        clearBackground();
+      }
+    });
+    return () => {
+      cancelled = true;
+      // Keep the displayed image leased until its replacement is ready.
+      if (currentLease !== lease) lease.release();
+    };
   });
 
   $effect(() => {
@@ -63,16 +69,17 @@
     else document.documentElement.style.removeProperty("--legio-wallpaper-image");
   });
 
-  function imageFailed(): void {
+  function imageFailed(event: Event & { currentTarget: Element }): void {
+    if (url === null || event.currentTarget.getAttribute("src") !== url) return;
     error = t("Impossibile visualizzare lo sfondo salvato.");
-    if (currentUrl !== null) URL.revokeObjectURL(currentUrl);
-    currentUrl = null;
+    currentLease?.retire();
+    currentLease = null;
     url = null;
   }
 
   onDestroy(() => {
     document.documentElement.style.removeProperty("--legio-wallpaper-image");
-    if (currentUrl !== null) URL.revokeObjectURL(currentUrl);
+    currentLease?.release();
   });
 </script>
 

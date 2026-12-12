@@ -103,10 +103,10 @@ test("background downloads, updates and source failures enter the history", asyn
   const updateState = writable({ version: null });
   const sourceRefreshError = writable(null);
   const retried = [];
-  globalThis.notificationEvents = { downloads, updateState, sourceRefreshError, retryJob: async id => { retried.push(id); }, refreshSource: async () => { retried.push("source"); } };
+  globalThis.notificationEvents = { downloadSnapshot: downloads, updateState, sourceRefreshError, retryJob: async id => { retried.push(id); }, refreshSource: async () => { retried.push("source"); } };
   const { load } = createModuleLoader({
     "src/lib/i18n": i18n,
-    "src/lib/stores/downloads": fromGlobal("notificationEvents", ["downloads", "retryJob"]),
+    "src/lib/stores/downloads": fromGlobal("notificationEvents", ["downloadSnapshot", "retryJob"]),
     "src/lib/stores/app-updater": fromGlobal("notificationEvents", ["updateState"]),
     "src/lib/stores/source": fromGlobal("notificationEvents", ["sourceRefreshError", "refreshSource"]),
   });

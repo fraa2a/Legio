@@ -850,7 +850,7 @@ mod tests {
             let mut png = std::io::Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).unwrap();
             let bytes = crate::image_trim::hero_webp(png.get_ref(), 8, true).unwrap();
-            crate::image_response::encode(Vec::new(), bytes).unwrap();
+            crate::image_response::encode(Vec::new(), &bytes).unwrap();
             send.send(()).unwrap();
         });
         let completed = receive.recv_timeout(Duration::from_secs(2)).is_ok();

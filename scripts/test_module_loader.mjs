@@ -28,8 +28,18 @@ export function artworkPacket({ bytes, ...metadata }) {
 const outputRoot = mkdtempSync(join(tmpdir(), "legio-modules-"));
 process.on("exit", () => rmSync(outputRoot, { recursive: true, force: true }));
 const packageModules = new Map();
+const compiledProjectSources = new Map();
 let loaderCount = 0;
 let fileCount = 0;
+
+function compileSource(path, source) {
+  const transpile = () => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  return path.endsWith(".svelte")
+    ? compile(source, { generate: "client", filename: path }).js.code
+    : path.endsWith(".svelte.ts") ? compileModule(transpile(), { generate: "client", filename: path }).js.code
+    : path.endsWith(".json") ? `export default ${source};`
+    : transpile();
+}
 
 export function createModuleLoader(mocks) {
   const projectModules = new Map();
@@ -66,12 +76,11 @@ export function createModuleLoader(mocks) {
     if (modules.has(path)) return modules.get(path);
     const loading = (async () => {
       const source = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
-      const transpile = () => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-      const code = path.endsWith(".svelte")
-        ? compile(source, { generate: "client", filename: path }).js.code
-        : path.endsWith(".svelte.ts") ? compileModule(transpile(), { generate: "client", filename: path }).js.code
-        : path.endsWith(".json") ? `export default ${source};`
-        : transpile();
+      const cached = modules === projectModules ? compiledProjectSources.get(path) : undefined;
+      const code = cached?.source === source ? cached.code : compileSource(path, source);
+      if (modules === projectModules && cached?.source !== source) {
+        compiledProjectSources.set(path, { source, code });
+      }
       const directory = modules === packageModules ? join(outputRoot, "packages") : projectDirectory;
       await mkdir(directory, { recursive: true });
       const file = join(directory, `${++fileCount}-${basename(path)}.mjs`);

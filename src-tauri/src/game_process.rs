@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use crate::background_process::command;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -232,6 +232,87 @@ pub(crate) fn pids_in_directory(root: &Path) -> Result<Vec<u32>, String> {
         let mut pids = windows_matching_pids(&root)?;
         pids.retain(|pid| *pid != self_pid);
         Ok(pids)
+    }
+}
+
+#[cfg(target_os = "linux")]
+type SnapshotPath = PathBuf;
+#[cfg(windows)]
+type SnapshotPath = String;
+
+type ProcessPaths<P> = (u32, Option<P>, Option<P>);
+
+/// A point-in-time view for queue policy only, not for authorizing writes.
+pub(crate) struct ProcessPathSnapshot {
+    entries: Vec<ProcessPaths<SnapshotPath>>,
+}
+
+impl ProcessPathSnapshot {
+    pub(crate) fn capture() -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let self_pid = std::process::id();
+            let entries = std::fs::read_dir("/proc")
+                .map_err(|error| error.to_string())?
+                .filter_map(|entry| {
+                    let entry = entry.ok()?;
+                    let pid = entry.file_name().to_str()?.parse().ok()?;
+                    if pid == self_pid {
+                        return None;
+                    }
+                    let path = entry.path();
+                    // /proc exposes the resolved paths. A process may exit or deny access.
+                    let exe = std::fs::read_link(path.join("exe")).ok();
+                    let cwd = std::fs::read_link(path.join("cwd")).ok();
+                    Some((pid, exe, cwd))
+                });
+            Ok(Self::new(entries))
+        }
+        #[cfg(windows)]
+        {
+            let self_pid = std::process::id();
+            let entries = windows_processes()?
+                .into_iter()
+                .filter(|process| process.pid != self_pid)
+                .map(|process| {
+                    let path = PathBuf::from(process.executable);
+                    // If the image no longer resolves, still match its observed path as live checks do.
+                    let path = std::fs::canonicalize(&path).unwrap_or(path);
+                    (process.pid, Some(path), None)
+                });
+            Ok(Self::new(entries))
+        }
+    }
+
+    fn new(entries: impl IntoIterator<Item = ProcessPaths<PathBuf>>) -> Self {
+        let entries = entries.into_iter();
+        #[cfg(windows)]
+        let entries = entries.map(|(pid, exe, cwd)| {
+            let normalize = |path: PathBuf| normalize_windows_path(&path.to_string_lossy());
+            (pid, exe.map(normalize), cwd.map(normalize))
+        });
+        Self {
+            entries: entries.collect(),
+        }
+    }
+
+    pub(crate) fn pids_in_canonical_root(&self, canonical_root: &Path) -> Vec<u32> {
+        #[cfg(windows)]
+        let prefix = windows_root_prefix(&canonical_root.to_string_lossy());
+        #[cfg(windows)]
+        let matches = |path: &SnapshotPath| path.starts_with(&prefix);
+        #[cfg(target_os = "linux")]
+        let matches = |path: &SnapshotPath| path.starts_with(canonical_root);
+        self.entries
+            .iter()
+            .filter_map(|(pid, exe, cwd)| {
+                [exe, cwd]
+                    .into_iter()
+                    .flatten()
+                    .any(matches)
+                    .then_some(*pid)
+            })
+            .collect()
     }
 }
 
@@ -682,13 +763,17 @@ fn windows_processes() -> Result<Vec<WindowsProcess>, String> {
 
 #[cfg(any(windows, test))]
 fn windows_pids(processes: &[WindowsProcess], root: &str) -> Vec<u32> {
-    let root = normalize_windows_path(root);
-    let prefix = format!("{}\\", root.trim_end_matches('\\'));
+    let prefix = windows_root_prefix(root);
     processes
         .iter()
         .filter(|process| normalize_windows_path(&process.executable).starts_with(&prefix))
         .map(|process| process.pid)
         .collect()
+}
+
+#[cfg(any(windows, test))]
+fn windows_root_prefix(root: &str) -> String {
+    format!("{}\\", normalize_windows_path(root))
 }
 
 /// Lowercase Windows path with `\` separators, without a verbatim (`\\?\`, `\\?\UNC\`)

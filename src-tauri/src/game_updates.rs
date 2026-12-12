@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::database::{Database, DatabaseState, database_error};
 use crate::legio_source::{Manifest, SourceEntry};
+use crate::source_catalog::SourceCatalog;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone)]
@@ -11,7 +12,7 @@ pub(crate) struct Origin {
     pub id: String,
     pub manifest: Arc<Manifest>,
     pub fresh: bool,
-    pub candidates: std::collections::BTreeMap<String, Vec<String>>,
+    pub catalog: Arc<SourceCatalog>,
 }
 
 pub(crate) fn sources(database: &Database) -> Result<Vec<Origin>, String> {
@@ -20,22 +21,22 @@ pub(crate) fn sources(database: &Database) -> Result<Vec<Origin>, String> {
         .iter()
         .map(|row| Origin {
             id: row.id.clone(),
-            manifest: row.manifest.clone(),
-            candidates: row.catalog.candidates.clone(),
+            manifest: Arc::clone(&row.manifest),
+            catalog: Arc::clone(&row.catalog),
             fresh: row.warning.is_none() && row.fetched_at >= now - 86400,
         })
         .collect())
 }
 
-pub(crate) fn find_download(
-    database: &Database,
+pub(crate) fn find_download_in(
+    origins: &[Origin],
     app_id: u32,
     url: &str,
     version: &str,
     source_id: Option<&str>,
 ) -> Result<(String, SourceEntry, bool), String> {
     let mut found = None;
-    for source in sources(database)? {
+    for source in origins {
         if source_id.is_some_and(|id| id != source.id) {
             continue;
         }
@@ -49,7 +50,7 @@ pub(crate) fn find_download(
                         || entry
                             .id
                             .as_ref()
-                            .and_then(|id| source.candidates.get(id))
+                            .and_then(|id| source.catalog.candidates.get(id))
                             .is_some_and(|uris| uris.iter().any(|candidate| candidate == url)))
                     && entry.release.version == version
                 {
@@ -96,14 +97,17 @@ pub(crate) struct GameUpdate {
 }
 
 pub(crate) fn list(database: &Database) -> Result<Vec<GameUpdate>, String> {
-    let origins = sources(database)?;
+    list_in(database, &sources(database)?)
+}
+
+fn list_in(database: &Database, origins: &[Origin]) -> Result<Vec<GameUpdate>, String> {
     let installs: Vec<(String, String, String, String, u32, bool)> = database.with_connection(|connection| {
         let mut query = connection.prepare("SELECT i.game_id, i.source_id, i.entry_id, i.installed_version, g.steam_app_id, i.accepted_unverified
             FROM game_source_installs i JOIN games g ON g.id = i.game_id WHERE i.entry_id IS NOT NULL AND g.steam_app_id IS NOT NULL AND g.steam_install_path IS NULL").map_err(database_error)?;
         query.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
     })?;
     let mut releases = HashMap::new();
-    for source in &origins {
+    for source in origins {
         if !source.manifest.support_game_updates {
             continue;
         }
@@ -174,17 +178,12 @@ pub(crate) fn enqueue(
     accept_unverified: bool,
     automatic: bool,
 ) -> Result<String, String> {
-    let update = list(database)?
+    let origins = sources(database)?;
+    let update = list_in(database, &origins)?
         .into_iter()
         .find(|entry| entry.game_id == game_id)
         .ok_or("No update is available for this game")?;
-    enqueue_update(
-        database,
-        &update,
-        &sources(database)?,
-        accept_unverified,
-        automatic,
-    )
+    enqueue_update(database, &update, &origins, accept_unverified, automatic)
 }
 
 fn enqueue_update(
@@ -216,8 +215,8 @@ fn enqueue_update(
         .chain(&origin.manifest.unverified)
         .find(|entry| entry.id.as_deref() == Some(&update.entry_id))
         .ok_or("Release is no longer available")?;
-    let offer = crate::download_queue::DownloadOffer::resolve(
-        database,
+    let offer = crate::download_queue::DownloadOffer::resolve_in(
+        origins,
         update.steam_app_id,
         &entry.download.url,
         &entry.release.version,
@@ -263,9 +262,9 @@ pub(crate) fn queue_automatic(database: &Database) -> Result<(), String> {
     if !database.settings()?.automatic_game_updates {
         return Ok(());
     }
-    backfill(database)?;
     let origins = sources(database)?;
-    for update in list(database)? {
+    backfill_in(database, &origins)?;
+    for update in list_in(database, &origins)? {
         if update.fresh && (update.verified || update.accepted_unverified) {
             enqueue_update(
                 database,
@@ -289,7 +288,10 @@ struct LegacyInstall {
 }
 
 pub(crate) fn backfill(database: &Database) -> Result<(), String> {
-    let origins = sources(database)?;
+    backfill_in(database, &sources(database)?)
+}
+
+fn backfill_in(database: &Database, origins: &[Origin]) -> Result<(), String> {
     let old: Vec<LegacyInstall> = database.with_connection(|connection| {
         let mut query = connection.prepare("SELECT g.id, d.steam_app_id, d.name, d.url, d.release_version, i.source_id FROM games g JOIN downloads d ON d.id = g.id LEFT JOIN game_source_installs i ON i.game_id = g.id WHERE d.status = ?1 AND i.entry_id IS NULL").map_err(database_error)?;
         query.query_map([crate::download_queue::DownloadStatus::Installed], |row| Ok(LegacyInstall { game:row.get(0)?, app_id:row.get(1)?, name:row.get(2)?, url:row.get(3)?, version:row.get(4)?, known_source:row.get(5)? })).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
@@ -304,7 +306,7 @@ pub(crate) fn backfill(database: &Database) -> Result<(), String> {
     } in old
     {
         let mut matches = Vec::new();
-        for origin in &origins {
+        for origin in origins {
             if known_source.as_ref().is_some_and(|id| id != &origin.id) {
                 continue;
             }

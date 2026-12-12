@@ -67,7 +67,7 @@ impl AssetKind {
 #[serde(rename_all = "camelCase")]
 pub struct AssetResult {
     #[serde(skip_serializing)]
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     content_type: &'static str,
     stale: bool,
     refresh_after: u64,
@@ -78,11 +78,11 @@ pub struct AssetResult {
 impl AssetResult {
     pub(crate) fn into_response(self) -> Result<tauri::ipc::Response, String> {
         let metadata = serde_json::to_vec(&self).map_err(|error| error.to_string())?;
-        crate::image_response::encode(metadata, self.bytes)
+        crate::image_response::encode(metadata, &self.bytes)
     }
 
     pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        Arc::unwrap_or_clone(self.bytes)
     }
 }
 
@@ -598,7 +598,7 @@ fn selected_url(
 }
 
 async fn optimized_asset_bytes(
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     hero: Option<(u32, bool)>,
     work: &AssetWork,
 ) -> Result<Vec<u8>, String> {
@@ -709,7 +709,7 @@ async fn load_asset_inner(
         let entry = previous.ok_or_else(|| "Image cache entry disappeared.".to_owned())?;
         return Ok(AssetResult {
             replacement_token: None,
-            bytes: entry.bytes,
+            bytes: Arc::new(entry.bytes),
             content_type: entry.content_type,
             stale: entry.stale,
             refresh_after: entry.refresh_after,
@@ -754,7 +754,9 @@ async fn load_asset_inner(
             .ok_or_else(|| "Steam returned unsupported image content.".to_owned())
     });
     let fetched = match fetched {
-        Ok(bytes) => optimized_asset_bytes(bytes, hero.map(|hero| (hero.width, false)), work).await,
+        Ok(bytes) => {
+            optimized_asset_bytes(Arc::new(bytes), hero.map(|hero| (hero.width, false)), work).await
+        }
         Err(error) => Err(error),
     };
     if fetched.is_err() {
@@ -778,7 +780,7 @@ async fn load_asset_inner(
             .map_err(|error| format!("Image cache write task failed: {error}"))?;
             Ok(AssetResult {
                 replacement_token: write_result.as_ref().ok().cloned().flatten(),
-                bytes,
+                bytes: Arc::new(bytes),
                 content_type,
                 stale: false,
                 refresh_after: SystemTime::now()
@@ -793,7 +795,7 @@ async fn load_asset_inner(
         Err(error) => previous
             .map(|entry| AssetResult {
                 replacement_token: None,
-                bytes: entry.bytes,
+                bytes: Arc::new(entry.bytes),
                 content_type: entry.content_type,
                 stale: true,
                 refresh_after: 0,
@@ -968,7 +970,7 @@ fn asset_key(
 }
 fn cached_result(entry: CacheEntry) -> AssetResult {
     AssetResult {
-        bytes: entry.bytes,
+        bytes: Arc::new(entry.bytes),
         content_type: entry.content_type,
         stale: entry.stale,
         refresh_after: entry.refresh_after,
@@ -1266,7 +1268,7 @@ async fn get_asset_core<R: tauri::Runtime>(
             Ok(Some(entry)) if !refresh_artwork(work.policy, entry.stale) => {
                 return Ok(AssetResult {
                     replacement_token: None,
-                    bytes: entry.bytes,
+                    bytes: Arc::new(entry.bytes),
                     content_type: entry.content_type,
                     stale: entry.stale,
                     refresh_after: entry.refresh_after,
@@ -1329,7 +1331,7 @@ async fn get_asset_core<R: tauri::Runtime>(
         }
         let result = AssetResult {
             replacement_token,
-            bytes,
+            bytes: Arc::new(bytes),
             content_type: "image/webp",
             stale: false,
             refresh_after: 0,
@@ -2102,7 +2104,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            first.bytes
+            first.bytes.as_slice()
         );
         // An invalid sharp image would fail if the card were processed again.
         cache
@@ -2171,7 +2173,7 @@ mod tests {
             .read_cached("400-hero-blur-display-v2-1920", None)
             .unwrap()
             .expect("A Library card must persist even when its sharp source is expired");
-        assert_eq!(saved.bytes, first.bytes);
+        assert_eq!(saved.bytes, first.bytes.as_slice());
         assert!(!saved.stale);
         assert!(
             cache
@@ -2293,7 +2295,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            blurred.bytes
+            blurred.bytes.as_slice()
         );
         drop(app);
         fs::remove_dir_all(root).unwrap();
@@ -2364,7 +2366,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(image.bytes, PNG);
+        assert_eq!(image.bytes.as_slice(), PNG);
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         fs::remove_dir_all(root).unwrap();
@@ -2456,7 +2458,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(image.bytes, PNG);
+            assert_eq!(image.bytes.as_slice(), PNG);
             assert!(image.cache_warning.is_none());
         }
         assert!(!cache.directory().unwrap().join("pics").exists());
@@ -2498,7 +2500,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            first.bytes
+            first.bytes.as_slice()
         );
         let cached = tauri::async_runtime::block_on(load_asset(
             cache.clone(),
@@ -2544,7 +2546,7 @@ mod tests {
         ))
         .unwrap();
         server.join().unwrap();
-        assert_eq!(result.bytes, PNG);
+        assert_eq!(result.bytes.as_slice(), PNG);
         assert!(result.stale);
         fs::remove_dir_all(cache.directory().unwrap()).unwrap();
     }
@@ -2724,7 +2726,7 @@ mod tests {
             assert_eq!((decoded.width(), decoded.height()), (2, 2));
             assert_eq!(
                 cache.read("400-header", &url).unwrap().unwrap().bytes,
-                result.bytes
+                result.bytes.as_slice()
             );
             fs::remove_dir_all(cache.directory().unwrap()).unwrap();
         }

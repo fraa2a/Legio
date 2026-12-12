@@ -1,19 +1,15 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
+  import Button from "../../components/ui/Button.svelte";
   import SettingsNavigation from "../../components/ui/SettingsNavigation.svelte";
   import CloseButton from "../../components/ui/CloseButton.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
   import { settingsCategory } from "../../stores/navigation";
-  import LibrarySourcesSettings from "./LibrarySourcesSettings.svelte";
-  import DownloadSettings from "./DownloadSettings.svelte";
-  import CompatibilitySettings from "./CompatibilitySettings.svelte";
-  import AdvancedSettings from "./AdvancedSettings.svelte";
-  import PrivacySettings from "./PrivacySettings.svelte";
-  import ModCacheSettings from "../modding/ModCacheSettings.svelte";
-  import ThemeSettings from "./ThemeSettings.svelte";
   import GeneralSettings from "./GeneralSettings.svelte";
   import { settingsCategories } from "./settings-categories";
+  import { loadSettingsPanel } from "./settings-panels";
   import { appInfo } from "../../stores/app-info";
+  import { toMessage } from "../../utils/errors";
   import logo from "../../../assets/logo.png";
 
   let { onClose, accent }: { onClose: () => void; accent: string } = $props();
@@ -22,6 +18,12 @@
 
   const requested = $derived($settingsCategory === "sources" ? "libraries" : $settingsCategory);
   const active = $derived(categories.some(category => category.id === requested) ? requested : "general");
+
+  let panelAttempt = $state(0);
+
+  function retryPanel(): void {
+    panelAttempt += 1;
+  }
 
 </script>
 
@@ -46,21 +48,41 @@
     <div class="min-w-0 flex-1 overflow-y-auto p-6 lg:p-8">
       {#if active === "general"}
         <GeneralSettings />
-      {:else if active === "appearance"}
-        <ThemeSettings {accent} />
-      {:else if active === "downloads"}
-        <DownloadSettings />
-      {:else if active === "libraries"}
-        <LibrarySourcesSettings />
-      {:else if active === "compatibility" && $appInfo.data.platform === "linux"}
-        <CompatibilitySettings />
-      {:else if active === "privacy"}
-        <PrivacySettings />
       {:else}
-        <div class="flex flex-col gap-6">
-          <AdvancedSettings />
-          <ModCacheSettings />
-        </div>
+        {#key `${active}:${panelAttempt}`}
+          {#await loadSettingsPanel(active)}
+            <div
+              class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
+              role="status"
+              aria-live="polite"
+            >
+              {t("Caricamento...", $language)}
+            </div>
+          {:then loaded}
+            {#if loaded.kind === "appearance"}
+              {@const ThemePanel = loaded.component}
+              <ThemePanel {accent} />
+            {:else if loaded.kind === "advanced"}
+              {@const AdvancedPanel = loaded.advanced}
+              {@const ModCachePanel = loaded.modCache}
+              <div class="flex flex-col gap-6">
+                <AdvancedPanel />
+                <ModCachePanel />
+              </div>
+            {:else}
+              {@const Panel = loaded.component}
+              <Panel />
+            {/if}
+          {:catch error}
+            <div
+              class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
+              role="alert"
+            >
+              <p class="text-sm text-legio-fg-muted">{toMessage(error)}</p>
+              <Button variant="secondary" label={t("Riprova", $language)} onClick={retryPanel} />
+            </div>
+          {/await}
+        {/key}
       {/if}
     </div>
   </div>

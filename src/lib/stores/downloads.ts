@@ -36,15 +36,88 @@ const snapshot = createResource<DownloadQueueSnapshot>(
   (state) => state.jobs.length === 0,
 );
 
-const progressById = writable<Record<string, DownloadProgressDelta>>({});
+interface JobProgressEntry {
+  attemptId: number;
+  downloadedBytes: number;
+  speedBps: number;
+  etaSeconds: number | null;
+}
+
+const progressById = writable<Record<string, JobProgressEntry>>({});
+
+function attemptOf(value: { attemptId?: number } | undefined): number {
+  return value?.attemptId ?? 0;
+}
+
+function pruneProgress(jobs: readonly DownloadJob[]): void {
+  const current = get(progressById);
+  const ids = Object.keys(current);
+  if (ids.length === 0) return;
+
+  const activeJobs = new Map<string, DownloadJob>();
+  for (const job of jobs) {
+    if (isActiveDownloadStatus(job.status)) {
+      activeJobs.set(job.id, job);
+    }
+  }
+
+  let changed = false;
+  const next: Record<string, JobProgressEntry> = {};
+  for (const id of ids) {
+    const entry = current[id];
+    const job = activeJobs.get(id);
+    if (!job) {
+      changed = true;
+      continue;
+    }
+    const jobAttempt = attemptOf(job);
+    if (
+      entry.attemptId < jobAttempt ||
+      (entry.attemptId === jobAttempt && entry.downloadedBytes < job.downloadedBytes)
+    ) {
+      changed = true;
+      continue;
+    }
+    next[id] = entry;
+  }
+
+  if (changed) {
+    progressById.set(next);
+  }
+}
+
+snapshot.subscribe((state) => {
+  if (state.status === "ready" || state.status === "empty") {
+    pruneProgress(state.data.jobs);
+  }
+});
 
 /** Whether any download can still progress or install, as the backend decides it. */
 export const hasUnfinishedDownloadWork = derived(snapshot, (state) => state.data.hasUnfinishedWork);
+
+/** Structural download list without live byte progress deltas. */
+export const downloadSnapshot = derived(snapshot, (state) => ({
+  status: state.status,
+  data: state.data.jobs,
+  error: state.error,
+}));
 
 const jobsState = derived([snapshot, progressById], ([state, progress]) => {
   const jobs = state.data.jobs.map((job) => {
     const delta = progress[job.id];
     if (!delta || !isActiveDownloadStatus(job.status)) return job;
+    const jobAttempt = attemptOf(job);
+    if (delta.attemptId < jobAttempt) return job;
+    if (delta.attemptId > jobAttempt) {
+      return {
+        ...job,
+        attemptId: delta.attemptId,
+        downloadedBytes: delta.downloadedBytes,
+        speedBps: delta.speedBps,
+        etaSeconds: delta.etaSeconds,
+      };
+    }
+    if (delta.downloadedBytes < job.downloadedBytes) return job;
     return {
       ...job,
       downloadedBytes: Math.max(job.downloadedBytes, delta.downloadedBytes),
@@ -74,16 +147,46 @@ function applyProgressDelta(delta: DownloadProgressDelta): void {
   if (current.status === "idle") return;
   const target = current.data.jobs.find((job) => job.id === delta.id);
   if (target && !isActiveDownloadStatus(target.status)) return;
-  progressById.update((currentProgress) => ({
+  const deltaAttempt = attemptOf(delta);
+  const snapshotAttempt = target ? attemptOf(target) : 0;
+  if (target && deltaAttempt < snapshotAttempt) return;
+
+  const currentProgress = get(progressById);
+  const existing = currentProgress[delta.id];
+  if (existing) {
+    if (deltaAttempt < existing.attemptId) return;
+    if (deltaAttempt === existing.attemptId && delta.downloadedBytes < existing.downloadedBytes) {
+      return;
+    }
+  }
+  if (
+    target &&
+    deltaAttempt === snapshotAttempt &&
+    delta.downloadedBytes < target.downloadedBytes
+  ) {
+    return;
+  }
+
+  progressById.set({
     ...currentProgress,
-    [delta.id]: delta,
-  }));
+    [delta.id]: {
+      attemptId: deltaAttempt,
+      downloadedBytes: existing && deltaAttempt === existing.attemptId
+        ? Math.max(existing.downloadedBytes, delta.downloadedBytes)
+        : delta.downloadedBytes,
+      speedBps: delta.speedBps,
+      etaSeconds: delta.etaSeconds,
+    },
+  });
 }
 
 let installedRevision = "";
-downloads.subscribe(state => {
+snapshot.subscribe((state) => {
   if (state.status !== "ready") return;
-  const revision = state.data.filter(job => job.status === "installed").map(job => `${job.id}:${job.updatedAt}`).join("|");
+  const revision = state.data.jobs
+    .filter((job) => job.status === "installed")
+    .map((job) => `${job.id}:${job.updatedAt}`)
+    .join("|");
   if (revision === installedRevision) return;
   installedRevision = revision;
   void Promise.all([games.reload(), gameUpdates.reload()]);
@@ -94,23 +197,40 @@ export const activeDownloads = derived(
   (state) => state.data.filter((job) => (isActiveDownloadStatus(job.status) || job.pauseReason != null)),
 );
 
-export const activeDownloadCount = derived(activeDownloads, (jobs) => jobs.length);
+export const activeDownloadCount = derived(snapshot, (state) => {
+  let count = 0;
+  for (const job of state.data.jobs) {
+    if (isActiveDownloadStatus(job.status) || job.pauseReason != null) count += 1;
+  }
+  return count;
+});
 
-export const finishedDownloadCount = derived(
-  downloads,
-  (state) => state.data.filter((job) => isFinishedDownloadStatus(job.status)).length,
-);
+export const finishedDownloadCount = derived(snapshot, (state) => {
+  let count = 0;
+  for (const job of state.data.jobs) {
+    if (isFinishedDownloadStatus(job.status)) count += 1;
+  }
+  return count;
+});
 
-const orderedDownloads = derived(downloads, (state) =>
-  [...state.data].sort(
-    (left, right) =>
-      (downloadState(left.status)?.rank ?? 4) - (downloadState(right.status)?.rank ?? 4),
-  ),
-);
+export const currentDownload = derived(downloads, (state) => {
+  let bestActive: DownloadJob | null = null;
+  let bestActiveRank = Number.POSITIVE_INFINITY;
+  let firstPaused: DownloadJob | null = null;
 
-export const currentDownload = derived(orderedDownloads, (state) => {
-  const active = state.find((job) => isActiveDownloadStatus(job.status));
-  return active ?? state.find((job) => job.status === "paused") ?? null;
+  for (const job of state.data) {
+    if (isActiveDownloadStatus(job.status)) {
+      const rank = downloadState(job.status)?.rank ?? 4;
+      if (rank < bestActiveRank) {
+        bestActive = job;
+        bestActiveRank = rank;
+      }
+    } else if (firstPaused === null && job.status === "paused") {
+      firstPaused = job;
+    }
+  }
+
+  return bestActive ?? firstPaused;
 });
 
 export const bandwidthLimit = createResource(0, getDownloadBandwidthLimit);

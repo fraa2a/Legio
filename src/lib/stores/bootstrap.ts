@@ -1,3 +1,4 @@
+import { getStartupRecoveryStatus } from "../services/app";
 import { listenGameUpdatesChanged, listenDownloadsChanged } from "../services/game-updates";
 import { gameUpdates } from "./game-updates";
 import { appInfo } from "./app-info";
@@ -13,7 +14,6 @@ import { hasPendingLaunch, launchError, launchStates, startLaunchEvents } from "
 import { playtime } from "./playtime";
 import { importSteamLibrary } from "./steam-library";
 import { get } from "svelte/store";
-import { activeSection, openGame } from "./navigation";
 import { showToast } from "./toast";
 import { t } from "../i18n";
 import { loadChangelog } from "./changelog";
@@ -21,6 +21,7 @@ import { checkForAppUpdate } from "./app-updater";
 import { databaseFailure } from "./database-recovery";
 import { announceInstalledVersion } from "./update-notes";
 import { toMessage } from "../utils/errors";
+import { markStartup } from "../utils/startup-metrics";
 
 let steamScanTimer: ReturnType<typeof setInterval> | null = null;
 let startupWarningsShown = false;
@@ -105,12 +106,20 @@ export async function hydrateApp(): Promise<void> {
   await databaseFailure.load();
   // Without a database nothing else can load; the recovery screen takes over.
   if (get(databaseFailure).data !== null) {
-    await appInfo.load();
+    if (get(appInfo).status !== "ready") await appInfo.load();
     return;
   }
   await startLaunchEvents();
   if (get(settings).status !== "ready") await settings.load();
   if (get(appInfo).status !== "ready") await appInfo.load();
+  const startup = await getStartupRecoveryStatus();
+  markStartup("recovery-ready");
+  if (startup.recoveryError !== null) showToast(startup.recoveryError, "error", { persistent: true });
+  if (startup.startupLaunchError !== null) launchError.set(startup.startupLaunchError);
+  if (!startupWarningsShown && startup.startupWarnings.length > 0) {
+    startupWarningsShown = true;
+    showToast(t("Alcuni dati non sono stati caricati all'avvio: {0}", undefined, [startup.startupWarnings.join("; ")]), "warning", { persistent: true });
+  }
   await Promise.all([
     games.load(),
     downloads.load(),
@@ -126,16 +135,6 @@ export async function hydrateApp(): Promise<void> {
   await startAppEvents().catch((error: unknown) => {
     console.warn("Could not subscribe to all startup events", error);
   });
-  if (get(settings).data.launchInLibrary) activeSection.set("library");
-  const startup = get(appInfo).data;
-  if (startup.startupLaunchGameId !== null) {
-    openGame(startup.startupLaunchGameId);
-  }
-  if (startup.startupLaunchError !== null) launchError.set(startup.startupLaunchError);
-  if (!startupWarningsShown && startup.startupWarnings.length > 0) {
-    startupWarningsShown = true;
-    showToast(t("Alcuni dati non sono stati caricati all'avvio: {0}", undefined, [startup.startupWarnings.join("; ")]), "warning", { persistent: true });
-  }
   await announceInstalledVersion().catch((error: unknown) => showToast(toMessage(error), "error"));
   if (steamScanTimer === null) {
     configureSteamScanInterval(get(settings).data.steamLibraryPollMinutes);
@@ -145,4 +144,5 @@ export async function hydrateApp(): Promise<void> {
   await startModLinks();
   void loadChangelog();
   await Promise.all([checkConnectivity(), refreshSource()]);
+  markStartup("hydrate-complete");
 }

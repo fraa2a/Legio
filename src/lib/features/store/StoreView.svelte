@@ -7,14 +7,13 @@
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import type { Settings } from "../../services/local-state";
-  import { catalog, loadMoreCatalog, runCatalogSearch } from "../../stores/catalog";
+  import { cancelCatalogSearch, catalog, loadCatalogPage, retryCatalogSearch, runCatalogSearch } from "../../stores/catalog";
   import { settings, updateSettings } from "../../stores/settings";
   import { toMessage } from "../../utils/errors";
-  import { pageCountFor, pageItems, pageSize } from "../../utils/pagination";
+  import { pageCountFor, pageSize } from "../../utils/pagination";
   import { storeQuery } from "../../stores/library-ui";
   import { activeSection, openStoreGame, selectedStoreGame } from "../../stores/navigation";
   import { showTitleBarContent } from "../../stores/title-bar";
-  import type { LoadStatus } from "../../stores/resource";
   import { refreshSource, sourceRefreshError, source } from "../../stores/source";
   import StoreGameDetail from "./StoreGameDetail.svelte";
   import StoreFilterMenu from "./StoreFilterMenu.svelte";
@@ -28,10 +27,11 @@
   }
 
   const manifest = $derived($source.data.manifest);
+  const availabilityRevision = $derived($source.data.availabilityRevision ?? (manifest === null ? "none" : manifest));
+  const contentRevision = $derived($source.data.contentRevision ?? (manifest === null ? "none" : manifest));
   const trimmed = $derived($storeQuery.trim());
   const options = $derived({ sort: $settings.data.storeSort, availability: $settings.data.storeAvailability });
   const onPage = $derived($activeSection === "store" && $selectedStoreGame === null);
-  let page = $state(1);
   let savingFilter = $state(false);
   let filterError = $state<string | null>(null);
   let listElement: HTMLDivElement | undefined = $state();
@@ -74,26 +74,15 @@
     return showTitleBarContent({ start: filterControls });
   });
 
+  const pageCount = $derived(pageCountFor($catalog.total));
+  const currentPage = $derived($catalog.offset / pageSize + 1);
+  const hasMore = $derived($catalog.nextRemoteOffset !== null);
   // Each title appears once; its releases are selected on the detail page.
-  const entries: StoreEntry[] = $derived($catalog.results
-      .map((result) => ({
-        steamAppId: result.steamAppId,
-        name: result.name,
-        status: { availability: result.availability, entry: sourceReleasesFor(manifest, result.steamAppId)[0]?.entry ?? null },
-      })));
-
-  const pageCount = $derived(pageCountFor(entries.length));
-  const currentPage = $derived(Math.min(page, pageCount));
-  // The catalog holds more games than are loaded; they are fetched when the last loaded page is reached.
-  const hasMore = $derived($catalog.total > $catalog.results.length || ($catalog.nextOffset !== null && entries.length >= currentPage * pageSize));
-
-  function goToPage(next: number): void {
-    const forward = next > currentPage;
-    page = next;
-    if (forward && hasMore && entries.length <= next * pageSize) {
-      void loadMoreCatalog($storeQuery, Math.max(next * pageSize, $catalog.results.length + pageSize));
-    }
-  }
+  const visibleEntries: StoreEntry[] = $derived($catalog.results.map((result) => ({
+    steamAppId: result.steamAppId,
+    name: result.name,
+    status: { availability: result.availability, entry: sourceReleasesFor(manifest, result.steamAppId)[0]?.entry ?? null },
+  })));
 
   const emptyMessage = $derived.by(() => {
     if (options.availability !== "all") return t("Nessun gioco corrisponde ai filtri selezionati.", $language);
@@ -103,19 +92,16 @@
     return t("Nessun risultato per questa ricerca.", $language);
   });
 
-  const listStatus = $derived.by((): LoadStatus => {
-    if ($catalog.status !== "ready" && entries.length === 0) return $catalog.status;
-    return entries.length > 0 ? "ready" : "empty";
-  });
-
-  $effect(() => { void $storeQuery; void options; void manifest; page = 1; });
-
   $effect(() => {
     const value = $storeQuery;
     const selection = options;
-    void manifest;
+    void availabilityRevision;
+    void contentRevision;
     const timer = setTimeout(() => void runCatalogSearch(value, selection), 300);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      cancelCatalogSearch();
+    };
   });
 </script>
 
@@ -137,7 +123,7 @@
 
     {#if $catalog.error && $catalog.status !== "error"}
       <ErrorBanner message={$catalog.error}
-        onRetry={() => void runCatalogSearch($storeQuery, options, true)}
+        onRetry={retryCatalogSearch}
         retryLabel={t("Riprova", $language)} />
     {/if}
 
@@ -153,20 +139,20 @@
     {/if}
 
     <StateBlock
-      status={listStatus}
-      hasData={entries.length > 0}
+      status={$catalog.status}
+      hasData={$catalog.results.length > 0}
       loadingMessage={t("Ricerca in corso...", $language)}
       skeletonRows={4}
       skeletonClass="h-28 sm:h-32"
       emptyIcon="search"
       {emptyMessage}
       error={$catalog.error}
-      onRetry={() => void runCatalogSearch($storeQuery, options, true)}
+      onRetry={retryCatalogSearch}
     />
 
-    {#if entries.length > 0}
+    {#if visibleEntries.length > 0}
       <ul class="flex flex-col gap-2">
-        {#each pageItems(entries, currentPage) as entry (entry.steamAppId)}
+        {#each visibleEntries as entry (entry.steamAppId)}
           <StoreGameCard
             steamAppId={entry.steamAppId}
             name={entry.name}
@@ -177,7 +163,7 @@
       </ul>
     {/if}
     {#if pageCount > 1 || hasMore}
-      <Pagination page={currentPage} {pageCount} {hasMore} disabled={$catalog.refreshing} onChange={goToPage} />
+      <Pagination page={currentPage} {pageCount} {hasMore} disabled={$catalog.refreshing} onChange={(page) => void loadCatalogPage(page)} />
     {/if}
   </div>
 {/if}

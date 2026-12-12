@@ -568,8 +568,9 @@ fn swap_in_built_profile(
 pub(crate) fn recover_profile_swaps(
     database: &crate::database::Database,
     paths: &super::paths::ModdingPaths,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let swaps = database.list_profile_swaps()?;
+    let swap_count = swaps.len();
     for swap in swaps {
         let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
         let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
@@ -628,12 +629,13 @@ pub(crate) fn recover_profile_swaps(
             },
         }
     }
-    for orphan in database.orphaned_staging_profiles()? {
+    let orphans = database.orphaned_staging_profiles()?;
+    for orphan in &orphans {
         if let Ok(dir) = paths.profile_dir(&orphan.game_id, &orphan.id) {
             cleanup_staging_profile(database, &orphan.id, &dir);
         }
     }
-    Ok(())
+    Ok(swap_count + orphans.len())
 }
 
 fn cleanup_staging_profile(

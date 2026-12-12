@@ -24,6 +24,7 @@ test("every registered Tauri command has manifest and main window permission ent
   assert.deepEqual([...registered].filter(command => !allowed.has(command)), []);
   assert.deepEqual([...manifest].filter(command => !registered.has(command)), []);
   assert.deepEqual([...allowed].filter(command => !registered.has(command)), []);
+  assert.ok(registered.has("get_startup_recovery_status"), "startup recovery status must be registered");
 });
 
 test("every registered Tauri command is invoked by the frontend", () => {

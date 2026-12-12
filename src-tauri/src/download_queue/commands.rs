@@ -6,7 +6,7 @@ use super::{
     DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
     enqueue,
     files::{PartFiles, remove_cancelled_files, remove_part_files, remove_partial},
-    has_unfinished_work, kick, schedule_installations, store,
+    has_unfinished_work, kick, store,
     store::{change_status, list, status},
 };
 use crate::{
@@ -39,6 +39,7 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
                 queue.is_processing(&job.id)?,
             );
         }
+        queue.apply_attempt_ids(&mut jobs)?;
         Ok(DownloadQueueSnapshot {
             has_unfinished_work: has_unfinished_work(&queue, database)?,
             jobs,
@@ -268,7 +269,13 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         &[DownloadStatus::Failed],
         DownloadStatus::Queued,
     )?;
-    store::restart_mirror_plan(database, id)
+    store::restart_mirror_plan(database, id)?;
+    let canonical = Uuid::parse_str(id)
+        .map_err(|_| "Download ID is invalid".to_owned())?
+        .to_string();
+    app.state::<DownloadQueueState>()
+        .advance_attempt(&canonical)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -279,7 +286,6 @@ pub async fn retry_download<R: Runtime>(app: AppHandle<R>, id: String) -> Result
     let _staging = queue.staging.lock().await;
     let retry_app = app.clone();
     run_blocking("Retry", move || retry_job(&retry_app, &id)).await?;
-    schedule_installations(&worker_app);
     kick(worker_app);
     Ok(())
 }
@@ -363,7 +369,9 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
     }
     remove_part_files(&queue.directory()?, &id, PartFiles::All, false)?;
     finalize_install::remove_stage_directory(&queue.path(&id, "stage")?)?;
-    store::delete(database, &id)
+    store::delete(database, &id)?;
+    queue.remove_attempt(&id);
+    Ok(())
 }
 
 #[tauri::command]

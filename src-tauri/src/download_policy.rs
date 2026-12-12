@@ -1,22 +1,35 @@
 use crate::{
-    database::{Database, DatabaseState},
+    database::{Database, DatabaseState, Game},
     download_queue::{
         DownloadQueueState, DownloadStatus, PauseReason,
         store::{self, PolicyRow, PolicyTransition},
     },
     game_lifecycle::{GameLaunchManager, GameStatus},
+    game_process::ProcessPathSnapshot,
 };
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, Runtime};
+use tokio::sync::watch;
+
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
+
+fn shares_root(game: &Game, root: &Path) -> bool {
+    game.installation_root.as_deref().map(Path::new) == Some(root)
+        || game
+            .executable_path
+            .as_deref()
+            .is_some_and(|path| Path::new(path).starts_with(root))
+}
 
 fn managed_busy(
     database: &Database,
     manager: &GameLaunchManager,
     game_id: &str,
-    root: Option<&std::path::Path>,
+    root: Option<&Path>,
 ) -> Result<bool, String> {
     for state in manager.list()? {
         if state.status == GameStatus::Idle {
@@ -27,14 +40,7 @@ fn managed_busy(
         }
         if let Some(root) = root
             && let Ok(other) = database.game(&state.game_id)
-            && (other
-                .installation_root
-                .as_deref()
-                .is_some_and(|path| std::path::Path::new(path) == root)
-                || other
-                    .executable_path
-                    .as_deref()
-                    .is_some_and(|path| std::path::Path::new(path).starts_with(root)))
+            && shares_root(&other, root)
         {
             return Ok(true);
         }
@@ -169,6 +175,22 @@ fn interruptions(jobs: &[PolicyRow], transitions: &[PolicyTransition]) -> Vec<St
         .collect()
 }
 
+fn cached_target_busy(
+    active: &HashMap<String, Option<Game>>,
+    game_id: &str,
+    root: Option<&Path>,
+    external: bool,
+) -> bool {
+    external
+        || active.contains_key(game_id)
+        || root.is_some_and(|root| {
+            active
+                .values()
+                .flatten()
+                .any(|game| shares_root(game, root))
+        })
+}
+
 pub(crate) fn sync(
     database: &Database,
     manager: &GameLaunchManager,
@@ -183,26 +205,56 @@ pub(crate) fn sync(
         .filter_map(|job| job.target.as_deref())
         .collect();
     // Run OS process enumeration before acquiring the global launch operations mutex.
-    let mut external_checks: HashMap<String, Result<(Option<std::path::PathBuf>, bool), String>> =
-        HashMap::with_capacity(targets.len());
-    for game_id in &targets {
+    let mut snapshot = None;
+    let mut root_checks = HashMap::new();
+    let mut external_checks = HashMap::with_capacity(targets.len());
+    for game_id in targets {
         let checked = database.game(game_id).and_then(|game| {
-            let root = game.installation_root.map(std::path::PathBuf::from);
-            let is_external_busy = match root.as_deref() {
-                Some(root) => external_busy(root)?,
+            let root = game.installation_root.map(PathBuf::from);
+            let is_external_busy = match &root {
+                Some(root) => root_checks
+                    .entry(root.clone())
+                    .or_insert_with(|| {
+                        let canonical_root =
+                            std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+                        snapshot
+                            .get_or_insert_with(ProcessPathSnapshot::capture)
+                            .as_ref()
+                            .map(|snapshot| {
+                                !snapshot.pids_in_canonical_root(&canonical_root).is_empty()
+                            })
+                            .map_err(String::clone)
+                    })
+                    .clone()?,
                 None => false,
             };
             Ok((root, is_external_busy))
         });
-        external_checks.insert((*game_id).to_owned(), checked);
+        external_checks.insert(game_id, checked);
     }
     let _operation = manager.operation()?;
-    let playing = manager.any_active()?;
     let jobs = store::policy_jobs(database)?;
     if jobs.is_empty() {
         return Ok(false);
     }
     let settings = database.settings()?;
+    let needs_paths = external_checks
+        .values()
+        .any(|check| matches!(check, Ok((Some(_), false))));
+    let active: HashMap<_, _> = manager
+        .list()?
+        .into_iter()
+        .filter(|state| state.status != GameStatus::Idle)
+        .map(|state| {
+            // A missing library row does not make the active game itself idle.
+            let game = if needs_paths {
+                database.game(&state.game_id).ok()
+            } else {
+                None
+            };
+            (state.game_id, game)
+        })
+        .collect();
     let mut blocked = HashSet::new();
     // A target that cannot be checked, such as a removed game or a deleted
     // folder, fails its own updates instead of stopping the whole queue.
@@ -213,13 +265,12 @@ pub(crate) fn sync(
         .collect();
     for game in targets {
         let check = match external_checks.get(game) {
-            Some(Ok((root, is_external_busy))) => {
-                if *is_external_busy {
-                    Ok(true)
-                } else {
-                    managed_busy(database, manager, game, root.as_deref())
-                }
-            }
+            Some(Ok((root, is_external_busy))) => Ok(cached_target_busy(
+                &active,
+                game,
+                root.as_deref(),
+                *is_external_busy,
+            )),
             Some(Err(error)) => Err(error.clone()),
             None => busy(database, manager, game),
         };
@@ -239,7 +290,7 @@ pub(crate) fn sync(
     let transitions = decide(
         &jobs,
         &PolicyInputs {
-            playing: playing || !blocked.is_empty(),
+            playing: !active.is_empty() || !blocked.is_empty(),
             blocked: &blocked,
             unavailable: &unavailable,
             automatic_updates: settings.automatic_game_updates,
@@ -313,7 +364,23 @@ pub(crate) fn processable(
     Ok(!database.settings()?.defer_extraction_while_playing || !manager.any_active()?)
 }
 
-pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
+async fn wait_for_wakeup(
+    games: &mut watch::Receiver<()>,
+    jobs: &mut watch::Receiver<()>,
+    polling: bool,
+) -> Result<(), watch::error::RecvError> {
+    tokio::select! {
+        result = games.changed() => result?,
+        result = jobs.changed() => result?,
+        () = tokio::time::sleep(WATCHDOG_INTERVAL), if polling => {},
+    }
+    // Fold both channels into one pass. Updates during the pass stay unseen.
+    games.borrow_and_update();
+    jobs.borrow_and_update();
+    Ok(())
+}
+
+pub(crate) fn start<R: Runtime>(app: AppHandle<R>) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::startup_recovery::wait(&app).await {
             crate::application_log::failure("start_download_policy", error);
@@ -324,11 +391,7 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
         };
         let mut changes = manager.subscribe_changes();
         let mut jobs = app.state::<DownloadQueueState>().policy_changes.subscribe();
-        let mut polling = true;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _ = tick.tick(), if polling => {}, result = changes.changed() => { if result.is_err() { return; } }, result = jobs.changed() => { if result.is_err() { return; } } }
             let worker = app.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let database = worker.state::<DatabaseState>();
@@ -342,23 +405,30 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
                 Ok::<_, String>((changed, pending))
             })
             .await;
-            match result {
+            let polling = match result {
                 Ok(Ok((changed, pending))) => {
-                    polling = pending;
                     if changed {
                         crate::download_queue::notify(&app);
                         crate::download_queue::kick(app.clone());
                     }
                     if pending {
-                        crate::download_queue::schedule_installations(&app);
+                        crate::download_queue::schedule_installations(&app).await;
                     }
+                    pending
                 }
                 other => {
-                    crate::application_log::failure("download_game_policy", format!("{other:?}"))
+                    crate::application_log::failure("download_game_policy", format!("{other:?}"));
+                    true
                 }
+            };
+            if wait_for_wakeup(&mut changes, &mut jobs, polling)
+                .await
+                .is_err()
+            {
+                return;
             }
         }
-    });
+    })
 }
 
 #[cfg(test)]
