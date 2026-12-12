@@ -15,6 +15,7 @@
 
   const toneClass = $derived.by(() => {
     if (overlay) {
+      if (tone === "info") return "bg-black/85 text-legio-info light:text-white";
       if (tone === "success") return "bg-black/85 text-legio-success light:text-white";
       if (tone === "warning") return "bg-black/85 text-legio-warning light:text-white";
       return "bg-black/85 text-white";
@@ -36,5 +37,5 @@
   class="inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium {toneClass}"
 >
   {#if children}{@render children()}{/if}
-  <span class="truncate">{title}</span>
+  <span class={overlay ? "min-w-0 text-start [overflow-wrap:anywhere]" : "truncate"}>{title}</span>
 </span>

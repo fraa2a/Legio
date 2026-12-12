@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Badge from "../../components/ui/Badge.svelte";
+  import GameStatusBadges from "../library/GameStatusBadges.svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import type { PlaytimeSummary } from "../../services/playtime";
@@ -61,12 +61,7 @@
   <div class="flex min-w-0 flex-col items-start gap-2 text-white">
     <div class="flex flex-wrap items-center gap-2">
       <p class="text-xs font-medium uppercase tracking-wide text-white/90">{t("Continua a giocare", $language)}</p>
-      {#if status === "running"}
-        <Badge overlay tone="success" title={t("In esecuzione", $language)} />
-      {/if}
-      {#if hasUpdate}
-        <Badge overlay tone="info" title={t("Aggiornamento disponibile", $language)} />
-      {/if}
+      <GameStatusBadges {status} {hasUpdate} />
     </div>
     <h2 class="sr-only">{game.name}</h2>
     <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left @min-[30rem]:h-24" />

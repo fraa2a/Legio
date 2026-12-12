@@ -6,7 +6,7 @@
   import type { GameLaunchState } from "../../services/steam-accounts";
   import type { SteamAssetKind } from "../../services/steam-details";
   import GameTile from "../../components/ui/GameTile.svelte";
-  import Badge from "../../components/ui/Badge.svelte";
+  import GameStatusBadges, { launchLabel } from "./GameStatusBadges.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import { formatPlaytimeShort } from "./library-labels";
@@ -44,7 +44,7 @@
   const showTitle = $derived(showLogo && (!portrait || steamAppId === null));
   const status = $derived(launch?.status ?? "idle");
   const hasUpdate = $derived($gameUpdatesByGameId.has(game.id) || (steamAppId !== null && $gameUpdatesBySteamAppId.has(steamAppId)));
-  const statusLabel = $derived(status === "idle" ? null : status === "running" ? t("In esecuzione", $language) : t("Avvio in corso", $language));
+  const statusLabel = $derived(launchLabel(status, $language));
   const fallbackTitle = $derived(showTitle ? "" : game.name);
   const lastPlayedLabel = $derived(
     lastPlayedAt === null
@@ -72,12 +72,7 @@
           </span>
         {/if}
         <div class="ms-auto flex min-w-0 flex-wrap justify-end items-center gap-1.5">
-          {#if hasUpdate}
-            <span class="legio-artwork-meta" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>
-          {/if}
-          {#if statusLabel}
-            <Badge overlay tone={status === "running" ? "success" : "warning"} title={statusLabel} />
-          {/if}
+          <GameStatusBadges {status} {hasUpdate} />
           {#if playtimeMilliseconds > 0}
             <span
               class="legio-artwork-meta"
