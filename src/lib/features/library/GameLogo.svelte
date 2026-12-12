@@ -28,5 +28,5 @@
 {/if}
 
 {#snippet namePill()}
-  <span class="w-fit min-w-0 max-w-full break-words rounded-control bg-black/75 px-3 py-1.5 font-medium text-white">{game.name}</span>
+  <span class="w-fit min-w-0 max-w-full [overflow-wrap:anywhere] rounded-control bg-black/80 px-3 py-1.5 font-medium text-white">{game.name}</span>
 {/snippet}

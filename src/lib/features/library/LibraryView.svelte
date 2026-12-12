@@ -172,7 +172,7 @@
       <div class="flex flex-col gap-6" style:--library-tile-width={tileWidth}>
         {#each shelves as shelf (shelf.id ?? "")}
           <section class="flex min-w-0 flex-col gap-2" aria-label={shelf.name}>
-            <h2 class="text-base font-semibold text-legio-fg">
+            <h2 class="legio-section-title">
               {shelf.name} <span class="text-sm font-normal text-legio-fg-muted tabular-nums">{shelf.entries.length}</span>
             </h2>
             <ul data-shelf={shelf.id ?? ""} use:reflowOnResize={libraryPortrait} class="relative flex gap-4 overflow-x-auto overscroll-x-contain pb-2">

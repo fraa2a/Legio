@@ -109,7 +109,7 @@
   {:else}
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold text-legio-fg">{formatRecapPeriod(displayedPeriod ?? selection, locale)}</h1>
+        <h1 class="legio-page-title">{formatRecapPeriod(displayedPeriod ?? selection, locale)}</h1>
         <p class="mt-0.5 text-sm text-legio-fg-muted">{t("Annata di gioco", $language)}</p>
       </div>
       <div class="flex flex-wrap items-end gap-2">

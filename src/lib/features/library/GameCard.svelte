@@ -65,20 +65,22 @@
       <div class="relative flex w-full flex-wrap items-center gap-1.5 px-2 pt-2">
         {#if lastPlayedLabel !== null}
           <span
-            class="rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white"
+            class="legio-artwork-meta"
             title={t("Ultima partita: {0}", $language, [lastPlayedLabel])}
           >
             {lastPlayedLabel}
           </span>
         {/if}
         <div class="ms-auto flex min-w-0 flex-wrap justify-end items-center gap-1.5">
-          {#if hasUpdate}<span class="rounded-full bg-black/80 px-2 py-0.5 text-xs font-medium text-white" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>{/if}
+          {#if hasUpdate}
+            <span class="legio-artwork-meta" title={t("Aggiornamento disponibile", $language)}><Icon name="download" size="sm" /></span>
+          {/if}
           {#if statusLabel}
             <Badge overlay tone={status === "running" ? "success" : "warning"} title={statusLabel} />
           {/if}
           {#if playtimeMilliseconds > 0}
             <span
-              class="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium tabular-nums text-white"
+              class="legio-artwork-meta"
               title={t("{0} giocati", $language, [playtimeLabel])}
             >
               <Icon name="clock" size="sm" />

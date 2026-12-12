@@ -82,4 +82,22 @@
   .tile {
     clip-path: inset(0 round var(--radius-panel));
   }
+
+  .tile::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    outline: 1px solid oklch(1 0 0 / 0.1);
+    outline-offset: -1px;
+  }
+
+  :global([data-theme="light"]) .tile::after {
+    outline-color: oklch(0 0 0 / 0.1);
+  }
+
+  @media (forced-colors: active) {
+    .tile::after { outline-color: CanvasText; }
+  }
 </style>

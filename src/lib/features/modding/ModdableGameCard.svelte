@@ -48,14 +48,14 @@
   description={[location, summary].filter(Boolean).join(". ")}
   label={modState === "ready" ? t("Gestisci le mod di {0}", $language, [game.name]) : t("Collega {0} a Thunderstore", $language, [game.name])}
 >
-  <div class="relative flex w-full items-center px-2 pt-2 justify-end gap-1.5">
+  <div class="relative flex w-full items-center justify-end gap-1.5 px-2 pt-2">
     {#if modState === "unsupported"}
       <Badge overlay tone="warning" title={t("Loader non supportato", $language)} />
     {:else if modState === "unmatched"}
       <Badge overlay title={t("Non disponibile per le mod", $language)} />
     {:else if profileCount > 0}
       <span
-        class="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium tabular-nums text-white"
+        class="legio-artwork-meta"
         title={profileCount === 1 ? t("1 profilo mod", $language) : t("{0} profili mod", $language, [profileCount])}
       >
         <Icon name="mods" size="sm" />
@@ -65,7 +65,7 @@
   </div>
   <div class="mt-auto w-full min-w-0 bg-black/75 p-3 text-white">
     <p class="break-words font-medium">{game.name}</p>
-    {#if location !== null}<p class="truncate text-xs text-white/85" title={location}>{location}</p>{/if}
+    {#if location !== null}<p class="text-xs text-white/85 [overflow-wrap:anywhere]">{location}</p>{/if}
     <p class="break-words text-xs">{summary}</p>
   </div>
 </GameTile>

@@ -63,7 +63,7 @@
         <StateBlock status="loading" error={null} loadingMessage={t("Caricamento dell'ultima partita...", $language)} />
       {:else if $games.data.length === 0}
         <section class="legio-glass flex min-h-0 flex-1 flex-col items-start justify-center-safe gap-4 overflow-y-auto rounded-panel p-6">
-          <h1 class="text-2xl font-semibold text-legio-fg">{t("Inizia la tua libreria", $language)}</h1>
+          <h1 class="legio-page-title">{t("Inizia la tua libreria", $language)}</h1>
           {#if $steamLibrary.error && $settings.data.syncSteamGames}
             <ErrorBanner message={$steamLibrary.error} />
           {:else if $steamLibrary.importResult && $settings.data.syncSteamGames}
@@ -80,7 +80,7 @@
       {:else}
         <section class="legio-glass flex min-h-0 flex-1 flex-col items-start justify-center-safe gap-4 overflow-y-auto rounded-panel p-6">
           <Icon name="play" size="xl" class="text-legio-activity" />
-          <h1 class="text-2xl font-semibold text-legio-fg">{t("La tua prossima partita ti aspetta", $language)}</h1>
+          <h1 class="legio-page-title">{t("La tua prossima partita ti aspetta", $language)}</h1>
           <p class="max-w-xl text-sm text-legio-fg-muted">{t("Avvia un gioco dalla libreria. Qui troverai l'ultima partita e la tua attività di gioco.", $language)}</p>
           <Button label={t("Apri la libreria", $language)} variant="secondary" onClick={() => selectSection('library')} />
         </section>

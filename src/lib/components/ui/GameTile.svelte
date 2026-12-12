@@ -17,7 +17,7 @@
   {#snippet children(visible)}
     <button
       type="button"
-      class="relative flex min-w-0 flex-1 flex-col text-start focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-inset disabled:cursor-default disabled:bg-black/40"
+      class="relative flex min-w-0 flex-1 flex-col text-start focus-visible:-outline-offset-2 focus-visible:outline-white focus-visible:inset-ring-4 focus-visible:inset-ring-black disabled:cursor-default disabled:bg-black/40"
       data-game-id={gameId}
       aria-label={label}
       aria-describedby={description ? descriptionId : undefined}
