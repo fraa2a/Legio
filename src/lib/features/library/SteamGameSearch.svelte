@@ -52,10 +52,16 @@
         try {
           const cached = await searchCatalog(query);
           if (request !== searchRequest) return;
-          searchResults = cached.games;
-          searchStatus = cached.games.length > 0 ? "ready" : "empty";
+          if (cached !== null) {
+            searchResults = cached.games;
+            searchStatus = cached.games.length > 0 ? "ready" : "empty";
+          }
           const fresh = await refreshCatalogCached(query);
           if (request !== searchRequest) return;
+          if (fresh === null) {
+            if (searchStatus === "loading") searchStatus = "empty";
+            return;
+          }
           searchResults = fresh.games;
           searchStatus = fresh.games.length > 0 ? "ready" : "empty";
         } catch (error) {

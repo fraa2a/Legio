@@ -48,8 +48,8 @@ pub struct SourceSnapshot {
 #[derive(Clone)]
 pub(crate) struct CachedSource {
     pub manifest: Arc<Manifest>,
-    content_revision: String,
-    availability_revision: String,
+    pub(crate) content_revision: String,
+    pub(crate) availability_revision: String,
     pub fetched_at: i64,
     pub warning: Option<String>,
     pub(crate) rows: Arc<Vec<SourceRow>>,

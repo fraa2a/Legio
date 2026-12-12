@@ -192,32 +192,46 @@ test("binary artwork response retains metadata and views bytes without a second 
   assert.throws(() => decodeImageResponse(new ArrayBuffer(2)));
 });
 
-test("catalog load more requests the next remote page", async () => {
-  const pages = [];
-  const game = { steamAppId: 400, name: "Portal", availability: "unavailable" };
-  const result = (games, nextOffset, total = games.length) => ({ games, total, nextOffset, cachedAt: 1, stale: false });
-  globalThis.legioCatalogMock = {
-    cachedCatalogSearch: () => null,
-    searchCatalog: async (_query, limit) => result(limit ? [game, { ...game, steamAppId: 401 }] : [game], null),
-    refreshCatalogCached: async () => result([game], 50, 2),
-    refreshCatalogPage: async (_query, skip) => { pages.push(skip); return result([game, { ...game, steamAppId: 401 }, { ...game, steamAppId: 402 }], null); },
-    rememberCatalogSearch: () => {},
+test("catalog remote cursor survives a refresh that cannot fill the requested page", async () => {
+  const calls = [];
+  let generation = 1;
+  let total = 35;
+  globalThis.legioCatalogMock = async (command, { offset, limit, skip }) => {
+    calls.push([command, offset, limit, skip]);
+    let nextRemoteOffset = null;
+    if (command === "refresh_catalog") {
+      generation++;
+      if (skip === 50) total = 39;
+      if (skip === 100) total = 41;
+      nextRemoteOffset = skip < 100 ? skip + 50 : null;
+    }
+    const games = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => ({
+      steamAppId: offset + index + 1, name: "Portal", availability: "unavailable",
+    }));
+    return { generation, offset, games, total, nextRemoteOffset, nextOffset: offset + limit < total ? offset + limit : null, cachedAt: 1, stale: false };
   };
-  const service = dataModule("export const cachedCatalogSearch = (...args) => globalThis.legioCatalogMock.cachedCatalogSearch(...args); export const searchCatalog = (...args) => globalThis.legioCatalogMock.searchCatalog(...args); export const refreshCatalogCached = (...args) => globalThis.legioCatalogMock.refreshCatalogCached(...args); export const refreshCatalogPage = (...args) => globalThis.legioCatalogMock.refreshCatalogPage(...args); export const rememberCatalogSearch = (...args) => globalThis.legioCatalogMock.rememberCatalogSearch(...args);");
-  globalThis.legioSourceFixture = writable({ data: { manifest: null, stale: false } });
   const { load } = createModuleLoader({
-    "src/lib/services/catalog": service,
+    "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioCatalogMock(...args);"),
     "src/lib/utils/errors": errors,
-    "src/lib/stores/source": dataModule("export const source = globalThis.legioSourceFixture;"),
+    "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const source = writable({ data: { manifest: null } });`),
   });
-  const { catalog: state, runCatalogSearch, loadMoreCatalog } = await import(await load("src/lib/stores/catalog.ts"));
+  const { catalog: state, runCatalogSearch, loadCatalogPage } = await import(await load("src/lib/stores/catalog.ts"));
   await runCatalogSearch("portal");
-  assert.equal(get(state).nextOffset, 50);
-  await loadMoreCatalog("portal", 40);
-  assert.equal(get(state).nextOffset, 50);
-  await loadMoreCatalog("portal", 60);
-  assert.deepEqual(pages, [50]);
-  assert.equal(get(state).results.length, 3);
+  await loadCatalogPage(2);
+  assert.equal(get(state).results.length, 15);
+  assert.equal(get(state).nextRemoteOffset, 50);
+  await loadCatalogPage(3);
+  assert.equal(get(state).offset, 20);
+  assert.equal(get(state).results.length, 19);
+  assert.equal(get(state).nextRemoteOffset, 100);
+  await loadCatalogPage(3);
+  assert.equal(get(state).offset, 40);
+  assert.deepEqual(get(state).results.map(game => game.steamAppId), [41]);
+  assert.equal(get(state).nextRemoteOffset, null);
+  assert.deepEqual(calls, [
+    ["search_catalog", 0, 20, undefined], ["refresh_catalog", 0, 20, 0], ["search_catalog", 20, 20, undefined],
+    ["refresh_catalog", 40, 20, 50], ["search_catalog", 20, 20, undefined], ["refresh_catalog", 40, 20, 100],
+  ]);
 });
 
 test("library groups preserve matching versions and sum all installations through the summary index", async () => {

@@ -1,7 +1,8 @@
 import { get, writable } from "svelte/store";
-import { cachedCatalogSearch, refreshCatalogCached, refreshCatalogPage, rememberCatalogSearch, searchCatalog, type CatalogGame, type CatalogSearch, type CatalogOptions } from "../services/catalog";
+import { isCurrentCatalogSearch, refreshCatalogPage, searchCatalog, type CatalogGame, type CatalogSearch, type CatalogOptions } from "../services/catalog";
 import type { SourceSnapshot } from "../services/legio-source";
 import { toMessage } from "../utils/errors";
+import { pageCountFor, pageSize } from "../utils/pagination";
 import type { LoadStatus } from "./resource";
 import { source } from "./source";
 
@@ -10,8 +11,9 @@ interface CatalogState {
   options: CatalogOptions;
   status: LoadStatus;
   results: CatalogGame[];
+  offset: number;
   total: number;
-  nextOffset: number | null;
+  nextRemoteOffset: number | null;
   stale: boolean;
   refreshing: boolean;
   error: string | null;
@@ -22,8 +24,9 @@ const initial: CatalogState = {
   options: { sort: "relevance", availability: "all" },
   status: "idle",
   results: [],
+  offset: 0,
   total: 0,
-  nextOffset: null,
+  nextRemoteOffset: null,
   stale: false,
   refreshing: false,
   error: null,
@@ -50,79 +53,119 @@ function sameSourceRevision(left: SourceRevision, right: SourceRevision): boolea
   return left.availability === right.availability && left.content === right.content;
 }
 
+// Pages share the active query, options and source revisions.
+const pages = new Map<number, CatalogSearch>();
 let requestId = 0;
+let retry: (() => Promise<void>) | null = null;
 let previousRevision = sourceRevisionOf(get(source).data);
 
 source.subscribe(({ data }) => {
   const nextRevision = sourceRevisionOf(data);
   if (!sameSourceRevision(nextRevision, previousRevision)) {
     previousRevision = nextRevision;
-    requestId++;
+    cancelCatalogSearch();
+    pages.clear();
   }
 });
 
-function applySearch(state: CatalogState, search: CatalogSearch, refreshing: boolean): CatalogState {
-  return {
+export function cancelCatalogSearch(): void {
+  requestId++;
+  retry = null;
+}
+
+export function retryCatalogSearch(): void {
+  void retry?.();
+}
+
+function showPage(search: CatalogSearch, nextRemoteOffset: number | null, refreshing: boolean): void {
+  const first = pages.values().next().value;
+  if (first && first.generation !== search.generation) pages.clear();
+  pages.delete(search.offset);
+  pages.set(search.offset, search);
+  if (pages.size > 100) {
+    const oldest = pages.keys().next().value;
+    if (oldest !== undefined) pages.delete(oldest);
+  }
+  catalog.update((state) => ({
     ...state,
-    status: search.games.length === 0 ? "empty" : "ready",
+    status: search.games.length > 0 ? "ready" : refreshing ? "loading" : "empty",
     results: search.games,
+    offset: search.offset,
     total: search.total,
-    nextOffset: search.nextOffset,
+    nextRemoteOffset,
     stale: search.stale,
     refreshing,
     error: null,
-  };
+  }));
 }
 
-export async function runCatalogSearch(query: string, options: CatalogOptions = get(catalog).options, forceRefresh = false): Promise<void> {
+async function readPage(request: number, offset: number, nextRemoteOffset: number | null, refreshing: boolean, result: CatalogSearch | null = null): Promise<void> {
+  const { query, options } = get(catalog);
+  while (request === requestId) {
+    if (result !== null && isCurrentCatalogSearch(result)) {
+      const lastOffset = (pageCountFor(result.total) - 1) * pageSize;
+      if (result.offset <= lastOffset) {
+        showPage(result, nextRemoteOffset, refreshing);
+        return;
+      }
+      // A refresh may not add enough matches to fill the requested page.
+      offset = lastOffset;
+    }
+    result = await searchCatalog(query, pageSize, options, offset);
+  }
+}
+
+function reportError(error: unknown, status: LoadStatus, action: () => Promise<void>): void {
+  retry = action;
+  catalog.update((state) => ({ ...state, status, refreshing: false, error: toMessage(error) }));
+}
+
+export async function runCatalogSearch(query: string, options: CatalogOptions = get(catalog).options, retainPage = false): Promise<void> {
   const request = ++requestId;
+  retry = null;
+  pages.clear();
   const trimmed = query.trim();
   options = { ...options };
-  const cached = forceRefresh ? null : cachedCatalogSearch(trimmed, options);
-  if (cached !== null) {
-    catalog.update((state) => applySearch({ ...state, query: trimmed, options }, cached, false));
-    return;
-  }
-  catalog.update(() => ({ ...initial, query: trimmed, options, status: "loading" }));
+  const previous = retainPage ? get(catalog) : initial;
+  catalog.set({ ...previous, query: trimmed, options, status: previous.results.length ? "ready" : "loading", refreshing: true, error: null });
 
-  let local: CatalogSearch;
+  let loadedLocal = false;
   try {
-    local = await searchCatalog(trimmed, undefined, options);
+    await readPage(request, 0, previous.nextRemoteOffset, true);
+    if (request !== requestId) return;
+    loadedLocal = true;
+
+    const fresh = await refreshCatalogPage(trimmed, 0, pageSize, options);
+    if (request !== requestId) return;
+    await readPage(request, 0, fresh.nextRemoteOffset, false, fresh);
   } catch (error) {
     if (request !== requestId) return;
-    catalog.update((state) => ({ ...state, status: "error", refreshing: false, error: toMessage(error) }));
-    return;
-  }
-  if (request !== requestId) return;
-  catalog.update((state) => applySearch(state, local, true));
-
-  try {
-    const fresh = await refreshCatalogCached(trimmed, options, forceRefresh);
-    if (request !== requestId) return;
-    catalog.update((state) => applySearch(state, fresh, false));
-  } catch (error) {
-    if (request !== requestId) return;
-    catalog.update((state) => ({ ...state, refreshing: false, error: toMessage(error) }));
+    const status = get(catalog).results.length > 0 ? "ready" : loadedLocal ? "empty" : "error";
+    reportError(error, status, () => runCatalogSearch(trimmed, options, true));
   }
 }
 
-export async function loadMoreCatalog(query: string, limit: number): Promise<void> {
+export async function loadCatalogPage(page: number): Promise<void> {
   const current = get(catalog);
-  if (current.query !== query.trim() || current.refreshing) return;
-  const request = requestId;
+  const pageCount = pageCountFor(current.total);
+  const offset = (page - 1) * pageSize;
+  if (current.refreshing || offset === current.offset || page < 1 || page > pageCount + 1) return;
+  const skip = page > pageCount ? current.nextRemoteOffset : null;
+  if (page > pageCount && skip === null) return;
+  const request = ++requestId;
+  retry = null;
+  const cached = pages.get(offset);
+  if (skip === null && cached !== undefined && isCurrentCatalogSearch(cached)) {
+    showPage(cached, current.nextRemoteOffset, false);
+    return;
+  }
+
   catalog.update((state) => ({ ...state, refreshing: true, error: null }));
   try {
-    let result: CatalogSearch | null = null;
-    if (current.total > current.results.length) {
-      result = { ...await searchCatalog(current.query, limit, current.options), nextOffset: current.nextOffset };
-      if (request === requestId) rememberCatalogSearch(current.query, result, current.options);
-    } else if (current.nextOffset !== null) {
-      result = await refreshCatalogPage(current.query, current.nextOffset, limit, current.options);
-    }
+    const fresh = skip === null ? null : await refreshCatalogPage(current.query, skip, pageSize, current.options, offset);
     if (request !== requestId) return;
-    if (result !== null) catalog.update((state) => applySearch(state, result, false));
-    else catalog.update((state) => ({ ...state, refreshing: false }));
+    await readPage(request, offset, fresh === null ? current.nextRemoteOffset : fresh.nextRemoteOffset, false, fresh);
   } catch (error) {
-    if (request === requestId) catalog.update((state) => ({ ...state, refreshing: false, error: toMessage(error) }));
+    if (request === requestId) reportError(error, current.status, () => loadCatalogPage(page));
   }
 }
