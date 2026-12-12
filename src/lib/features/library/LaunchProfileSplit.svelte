@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { slide } from "svelte/transition";
   import { t, language } from "../../i18n";
-  import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
+  import { popoverDuration, reducedMotion } from "../../utils/motion";
   import Icon from "../../components/ui/Icon.svelte";
   import { focusRovingItem, isRovingKey } from "../../components/ui/roving-focus";
   import type { ProfileMenuOption } from "./launch-profiles";
@@ -131,7 +131,7 @@
         role="menu"
         tabindex="-1"
         aria-label={t("Profili di avvio", $language)}
-        transition:slide={{ duration: pageTransitionDuration }}
+        transition:slide={{ duration: popoverDuration }}
         onoutroend={() => (collapsing = false)}
         onkeydown={handleKeydown}
         class="flex flex-col gap-0.5 p-1 text-legio-fg {menuAbove ? 'border-t-0 border-b' : 'border-t'} border-legio-line-subtle"

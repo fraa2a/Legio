@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
-  import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
+  import { popoverDuration, reducedMotion } from "../../utils/motion";
 
   let {
     open = false,
@@ -68,7 +68,7 @@
       finishClose();
       return;
     }
-    closeTimer = setTimeout(finishClose, pageTransitionDuration + 50);
+    closeTimer = setTimeout(finishClose, popoverDuration + 50);
   }
 
   function finishClose(): void {

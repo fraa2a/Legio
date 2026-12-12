@@ -5,7 +5,7 @@
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import type { ModUpdate, ProfileMod } from "../../services/modding";
-  import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
+  import { popoverDuration, reducedMotion } from "../../utils/motion";
   import {
     adjacentModTab,
     closeModTab,
@@ -93,7 +93,7 @@
       class="absolute inset-y-0 right-0 z-20 flex w-full max-w-lg flex-col overflow-hidden rounded-panel legio-glass shadow-2xl transition-opacity motion-reduce:transition-none lg:w-md lg:max-w-none lg:shadow-none xl:w-lg {tabs.collapsed ? 'pointer-events-none opacity-0' : ''}"
       aria-label={t("Mod aperte", $language)}
       inert={tabs.collapsed}
-      transition:fade={{ duration: pageTransitionDuration }}
+      transition:fade={{ duration: popoverDuration }}
     >
       <div class="flex shrink-0 items-center gap-1 border-b border-legio-line-subtle p-1.5">
         <div bind:this={strip} role="tablist" aria-label={t("Mod aperte", $language)} class="flex min-w-0 flex-1 gap-1 overflow-x-auto" onwheel={onWheel}>
@@ -154,7 +154,7 @@
   {#if tabs.collapsed}
     <div
       class="flex w-full flex-1 flex-col items-center gap-1 rounded-panel py-1.5 legio-glass"
-      transition:fade={{ duration: pageTransitionDuration }}
+      transition:fade={{ duration: popoverDuration }}
     >
       <IconButton size="inline-md" label={t("Mostra le mod aperte", $language)} title={t("Mostra le mod aperte", $language)} onClick={() => onChange(setModPanelCollapsed(tabs, false))}>
         <Icon name="previous" />

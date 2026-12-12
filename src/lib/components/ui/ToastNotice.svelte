@@ -3,7 +3,7 @@
   import { get } from "svelte/store";
   import { toast, dismissToast } from "../../stores/toast";
   import { fly } from "svelte/transition";
-  import { pageTransitionDuration } from "../../utils/motion";
+  import { popoverDuration } from "../../utils/motion";
   import { t, language } from "../../i18n";
   import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
@@ -54,7 +54,7 @@
       if (notice.matches(":popover-open")) notice.hidePopover();
       notice.showPopover();
     } else if (notice.matches(":popover-open")) {
-      hideTimer = setTimeout(() => notice?.hidePopover(), pageTransitionDuration);
+      hideTimer = setTimeout(() => notice?.hidePopover(), popoverDuration);
     }
   });
 
@@ -83,7 +83,7 @@
     {@const tone = tones[notification.tone]}
     {@const technical = technicalDetail(notification.message, notification.detail)}
     <div
-      transition:fly={{ y: 16, duration: pageTransitionDuration }}
+      transition:fly={{ y: 16, duration: popoverDuration }}
       role={notification.tone === "error" ? "alert" : "status"}
       class="legio-popover pointer-events-auto flex items-start gap-3 rounded-card p-inset-compact text-sm text-legio-fg shadow-xl shadow-black/30 inset-ring light:shadow-zinc-900/15 {tone.line}"
     >
