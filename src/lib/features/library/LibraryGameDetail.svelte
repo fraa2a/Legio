@@ -17,6 +17,7 @@
   import { steamDetails } from "../../stores/steam-details";
   import Button from "../../components/ui/Button.svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import GameDetailShell from "./GameDetailShell.svelte";
   import GameSettingsDialog from "./GameSettingsDialog.svelte";
@@ -81,8 +82,9 @@
   });
 
   $effect(() => {
-    if ($selectedGameId !== null && game === null && !gameSettingsOpen) closeGame();
-    if ($selectedGameId === gameId && game !== null) markStartup("route-usable");
+    if ($selectedGameId !== gameId) return;
+    if (game !== null) markStartup("route-usable");
+    else if (($games.status === "ready" || $games.status === "empty") && !gameSettingsOpen) closeGame();
   });
 
   $effect(() => {
@@ -125,7 +127,13 @@
 </script>
 
 {#if game === null}
-  <p class="legio-glass rounded-card p-6 text-legio-fg-muted">{t("Il gioco non è più disponibile.", $language)}</p>
+  {#if $games.status === "idle" || $games.status === "loading"}
+    <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" error={null} />
+  {:else if $games.status === "error"}
+    <StateBlock status="error" error={$games.error} onRetry={() => void games.load()} />
+  {:else}
+    <p class="legio-glass rounded-card p-6 text-legio-fg-muted">{t("Il gioco non è più disponibile.", $language)}</p>
+  {/if}
 {:else}
   <GameDetailShell
     {steamAppId}

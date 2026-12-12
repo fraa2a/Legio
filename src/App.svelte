@@ -45,6 +45,8 @@
   import { applicationErrorStack, describeApplicationError, logApplicationEvent } from "./lib/services/application-log";
   import { allowsNativeContextMenu } from "./lib/utils/context-menu";
   import { markStartup } from "./lib/utils/startup-metrics";
+  import { showToast } from "./lib/stores/toast";
+  import { toMessage } from "./lib/utils/errors";
 
   const mediaActive = derived([windowVisible, hasRunningGame], ([$visible, $running]) => $visible && !$running);
   const backgroundActive = derived([windowActive, hasRunningGame], ([$active, $running]) => $active && !$running);
@@ -54,17 +56,22 @@
   const gameAccent = $derived(appearance.gameAccent && $gameArtColor !== null ? adjustAccent($gameArtColor.color, palette.palette, palette.scheme) : null);
   const accent = $derived(gameAccent ?? resolvedAccent(palette, appearance));
 
-  onMount(() => {
-    const stopArtworkSelection = startArtworkSelectionTracking();
-    const stopArtworkDisplays = startArtworkDisplayTracking();
-    const stopMedia = observeMediaPlayback(mediaActive.subscribe);
-    const stopNotificationEvents = startNotificationEvents();
+  function startHydration(): void {
     void hydrateApp().then(() => {
       logApplicationEvent("info", "renderer_ready", "Application resources loaded");
     }).catch(reason => {
       logApplicationEvent("error", "bootstrap_error", describeApplicationError(reason), applicationErrorStack(reason));
       console.error("Application resource initialization failed", reason);
+      showToast(toMessage(reason), "error", { persistent: true, onRetry: startHydration });
     });
+  }
+
+  onMount(() => {
+    const stopArtworkSelection = startArtworkSelectionTracking();
+    const stopArtworkDisplays = startArtworkDisplayTracking();
+    const stopMedia = observeMediaPlayback(mediaActive.subscribe);
+    const stopNotificationEvents = startNotificationEvents();
+    startHydration();
     // Both the first and the periodic checks honor the automatic update check switch.
     const stopUpdateChecks = import.meta.env.PROD
       ? startPeriodicChecks(checkForAppUpdateWhenEnabled, () => get(hasRunningGame) || get(updateState).installing)
@@ -118,7 +125,7 @@
     {#if $databaseFailure.data !== null}
       <DatabaseRecoveryView failure={$databaseFailure.data} />
     {:else if $settings.status === "error" || $appInfo.status === "error"}
-      <ErrorBanner message={t("Impossibile caricare la configurazione.", $language)} detail={$settings.error ?? $appInfo.error} onRetry={() => void hydrateApp()} />
+      <ErrorBanner message={t("Impossibile caricare la configurazione.", $language)} detail={$settings.error ?? $appInfo.error} onRetry={startHydration} />
     {:else if $settings.status !== "ready" || $appInfo.status !== "ready"}
       <p class="p-6" role="status">{t("Caricamento...", $language)}</p>
     {:else if !$settings.data.onboardingCompleted}

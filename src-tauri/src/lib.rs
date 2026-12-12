@@ -197,7 +197,7 @@ fn run_application(
                     application_log::failure("forward_mod_link", error);
                 }
                 match command {
-                    Ok(Some(cli::Command::Launch(id))) => launch_shortcut(&handle, id),
+                    Ok(Some(cli::Command::Launch(id))) => launch_shortcut(&handle, id, false),
                     Ok(Some(cli::Command::Stop(id))) => stop_game(&handle, id),
                     Ok(Some(cli::Command::List) | None) => {}
                     Err(error) => application_log::failure("forward_command", error),
@@ -293,7 +293,7 @@ fn run_application(
             });
             startup_recovery::start(app.handle().clone(), recovery_timings);
             if let Some(game_id) = shortcut_game_id {
-                launch_shortcut(app.handle(), game_id);
+                launch_shortcut(app.handle(), game_id, true);
             }
             app.state::<application_log::ApplicationLog>().record(
                 "info",
@@ -328,6 +328,7 @@ fn run_application(
         .invoke_handler(tauri::generate_handler![
             commands::is_aur_package,
             commands::get_app_info,
+            commands::get_startup_recovery_status,
             commands::check_app_update,
             commands::notify_update_available,
             commands::get_changelog,
@@ -769,24 +770,28 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn launch_shortcut(app: &tauri::AppHandle, game_id: String) {
+fn launch_shortcut(app: &tauri::AppHandle, game_id: String, startup: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        if let Err(error) = startup_recovery::wait(&app).await {
+            application_log::failure("startup_recovery", error);
+            return;
+        }
         let worker_app = app.clone();
-        let result = match startup_recovery::wait(&app).await {
-            Ok(()) => tauri::async_runtime::spawn_blocking(move || {
-                prepare_shortcut(&worker_app, &game_id)
-            })
-            .await
-            .map_err(|error| format!("Shortcut preparation task failed: {error}"))
-            .and_then(|result| result),
-            Err(error) => Err(error),
-        };
+        let result =
+            tauri::async_runtime::spawn_blocking(move || prepare_shortcut(&worker_app, &game_id))
+                .await
+                .map_err(|error| format!("Shortcut preparation task failed: {error}"))
+                .and_then(|result| result);
         if let Err(error) = result {
             application_log::failure("launch_shortcut", &error);
-            match app.state::<StartupLaunch>().error.lock() {
-                Ok(mut saved) => *saved = Some(error.clone()),
-                Err(lock_error) => application_log::failure("save_shortcut_failure", lock_error),
+            if startup {
+                match app.state::<StartupLaunch>().error.lock() {
+                    Ok(mut saved) => *saved = Some(error.clone()),
+                    Err(lock_error) => {
+                        application_log::failure("save_shortcut_failure", lock_error)
+                    }
+                }
             }
             if let Err(event_error) = app.emit("legio:shortcut-launch-failed", error) {
                 application_log::failure("publish_shortcut_failure", event_error);

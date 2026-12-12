@@ -327,22 +327,89 @@ test("native launch events invalidate stale reads and reduce polling during game
   }
 });
 
-test("hydration waits for startup recovery before loading games and displays failures without a shortcut", async () => {
+test("root updates wait for startup recovery", async () => {
+  for (const [module, command] of [["library", "update_game"], ["settings", "save_settings"]]) {
+    const source = await readFile(new URL(`../src-tauri/src/commands/${module}.rs`, import.meta.url), "utf8");
+    const body = source.split(`pub async fn ${command}(`)[1]?.split("{")[1];
+    assert.match(body ?? "", /^\s*(?:\/\/[^\n]*\n\s*)*crate::startup_recovery::wait\(&app\)\.await\?;/, command);
+  }
+});
+
+test("first mount uses the configured route", { timeout: 5000 }, async (t) => {
+  globalThis.document = { documentElement: {}, getElementById: () => ({}) };
+  globalThis.requestAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.requestAnimationFrame;
+  });
+  for (const [launchInLibrary, gameId, section] of [
+    [false, null, "home"], [true, null, "library"], [false, "shortcut", "library"], [true, "shortcut", "library"],
+  ]) {
+    const config = deferred();
+    const requested = deferred();
+    const mounted = deferred();
+    const settings = writable({ status: "idle", data: {} });
+    globalThis.legioEntry = {
+      settings: { ...settings, load: async () => settings.set({ status: "ready", data: await config.promise }) },
+      invoke: async (command) => {
+        assert.equal(command, "get_app_info");
+        requested.resolve();
+        return { systemLanguage: "it", startupLaunchGameId: gameId, startupWarnings: [], startupLaunchError: null, recoveryError: null };
+      },
+    };
+    try {
+      const { load } = createModuleLoader({
+        "svelte": dataModule("export const mount = () => globalThis.legioEntry.mount();"),
+        "src/lib/i18n": `${localeUrl}#entry-${launchInLibrary}-${gameId}`,
+        "src/app.css": dataModule(""),
+        "src/App.svelte": dataModule("export default () => {};"),
+        "src/lib/services/invoke": dataModule("export const invoke = command => globalThis.legioEntry.invoke(command);"),
+        "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {}; export const installApplicationLogging = () => () => {}; export const describeApplicationError = String; export const applicationErrorStack = () => undefined;"),
+        "src/lib/stores/settings": `${dataModule("export const settings = globalThis.legioEntry.settings;")}#${launchInLibrary}-${gameId}`,
+      });
+      const navigation = await import(await load("src/lib/stores/navigation.ts"));
+      const atMount = [];
+      globalThis.legioEntry.mount = () => {
+        atMount.push(get(navigation.activeSection), get(navigation.selectedGameId), document.documentElement.lang);
+        mounted.resolve();
+      };
+      await import(await load("src/main.ts"));
+      await requested.promise;
+      assert.deepEqual(atMount, [], "the shell waits for settings even after static app info is available");
+      config.resolve({ launchInLibrary, language: "system" });
+      await mounted.promise;
+      assert.deepEqual(atMount, [section, gameId, "it"]);
+      navigation.selectSection("downloads");
+      settings.set({ status: "ready", data: { launchInLibrary: true, language: "en" } });
+      assert.equal(get(navigation.activeSection), "downloads", "a later settings update cannot replay startup navigation");
+    } finally {
+      delete globalThis.legioEntry;
+    }
+  }
+});
+
+test("hydration waits for recovery and separates startup errors", async () => {
   const ready = deferred();
   const calls = [];
   const resource = (name) => ({ ...writable({ data: [] }), load: async () => { calls.push(name); } });
-  const appInfo = { ...writable({ data: { startupLaunchGameId: null, startupLaunchError: "Startup recovery failed: marker conflict", startupWarnings: ["Download recovery: stage locked"] } }), load: () => { calls.push("appInfo"); return ready.promise; } };
+  const appInfo = { ...writable({ status: "ready", data: { startupLaunchGameId: null } }), load: async () => { calls.push("appInfo"); } };
   const settings = writable({ status: "ready", data: { launchInLibrary: false, steamLibraryPollMinutes: 30, syncSteamGames: false } });
   const launchError = writable(null);
-  globalThis.legioBootstrap = { appInfo, settings, launchError, listeners: [],
+  globalThis.legioBootstrap = { appInfo, settings, launchError, listeners: [], calls, toasts: [],
     games: resource("games"), downloads: resource("downloads"), bandwidthLimit: resource("bandwidth"), installedFolder: resource("folder"),
     source: resource("source"), network: resource("network"), launchStates: resource("launch"), playtime: resource("playtime"),
-    hasPendingLaunch: writable(false), activeSection: writable("home"),
+    hasPendingLaunch: writable(false),
+    databaseFailure: { ...writable({ data: null }), load: async () => {} },
+    status: () => { calls.push("get_startup_recovery_status"); return ready.promise; },
   };
   const fromGlobal = (...names) => dataModule(names.map((name) => `export const ${name} = globalThis.legioBootstrap.${name};`).join("\n"));
   const { load } = createModuleLoader({
     "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
     "src/lib/services/game-updates": dataModule("export const listenDownloadsChanged = async () => { globalThis.legioBootstrap.listeners.push('downloads'); return () => {}; }; export const listenGameUpdatesChanged = async () => { globalThis.legioBootstrap.listeners.push('updates'); return () => {}; };"),
+    "src/lib/services/invoke": dataModule("export const invoke = command => { if (command !== 'get_startup_recovery_status') throw new Error(command); return globalThis.legioBootstrap.status(); };"),
+    "src/lib/utils/startup-metrics": dataModule("export const markStartup = phase => globalThis.legioBootstrap.calls.push(phase);"),
+    "src/lib/stores/database-recovery": fromGlobal("databaseFailure"),
+    "src/lib/stores/changelog": dataModule("export const loadChangelog = async () => {};"),
     "src/lib/stores/app-info": fromGlobal("appInfo"),
     "src/lib/stores/settings": fromGlobal("settings"),
     "src/lib/stores/games": fromGlobal("games"),
@@ -355,7 +422,6 @@ test("hydration waits for startup recovery before loading games and displays fai
     "src/lib/stores/network": dataModule("export const network = globalThis.legioBootstrap.network; export const checkConnectivity = async () => {};"),
     "src/lib/stores/launch": dataModule(["hasPendingLaunch", "launchError", "launchStates"].map((name) => `export const ${name} = globalThis.legioBootstrap.${name};`).join("\n") + "export const startLaunchEvents = async () => {};"),
     "src/lib/stores/steam-library": dataModule("export const importSteamLibrary = async () => { globalThis.legioBootstrap.calls.push('steamImport'); };"),
-    "src/lib/stores/navigation": dataModule("export const activeSection = globalThis.legioBootstrap.activeSection; export const openGame = () => {};"),
     "src/lib/stores/toast": dataModule("export const showToast = (message, tone) => globalThis.legioBootstrap.toasts.push([message, tone]);"),
     "src/lib/stores/update-notes": dataModule("export const MAX_NOTES_CHARS = 100; export const rememberPendingNotes = async () => {}; export const announceInstalledVersion = async () => {};"),
     "src/lib/i18n": dataModule('export const t = (value, _language, args = []) => value.replace(/\\{(\\d+)\\}/g, (_, index) => args[index]);'),
@@ -365,21 +431,26 @@ test("hydration waits for startup recovery before loading games and displays fai
   const intervals = [];
   globalThis.setInterval = () => { const timer = { cleared: false }; intervals.push(timer); return timer; };
   globalThis.clearInterval = timer => { timer.cleared = true; };
-  globalThis.legioBootstrap.calls = calls;
-  globalThis.legioBootstrap.toasts = [];
   try {
     const { hydrateApp, configureSteamScanInterval } = await import(await load("src/lib/stores/bootstrap.ts"));
     const hydration = hydrateApp();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(calls, ["appInfo"], "game and folder operations wait for native recovery");
-    ready.resolve();
+    assert.deepEqual(calls, ["get_startup_recovery_status"], "game and folder operations wait for native recovery");
+    ready.resolve({ recoveryError: "Startup recovery failed: marker conflict", startupLaunchError: null,
+      startupWarnings: ["Download recovery: stage locked"], revision: 1 });
     await hydration;
-    await hydrateApp();
-    assert.deepEqual(globalThis.legioBootstrap.listeners, ["queue", "downloads", "updates"], "a retried hydration registers listeners once");
-    assert.ok(calls.includes("games"));
+    assert.deepEqual(calls.slice(1, 3), ["recovery-ready", "games"]);
     assert.ok(calls.includes("folder"));
-    assert.equal(get(launchError), "Startup recovery failed: marker conflict");
-    assert.deepEqual(globalThis.legioBootstrap.toasts, [["Alcuni dati non sono stati caricati all'avvio: Download recovery: stage locked", "warning"]]);
+    assert.equal(get(launchError), null);
+    assert.deepEqual(globalThis.legioBootstrap.toasts, [
+      ["Startup recovery failed: marker conflict", "error"],
+      ["Alcuni dati non sono stati caricati all'avvio: Download recovery: stage locked", "warning"],
+    ]);
+    globalThis.legioBootstrap.status = async () => ({ recoveryError: null, startupLaunchError: "Shortcut failed", startupWarnings: [], revision: 2 });
+    await hydrateApp();
+    assert.equal(get(launchError), "Shortcut failed");
+    assert.equal(globalThis.legioBootstrap.toasts.length, 2);
+    assert.deepEqual(globalThis.legioBootstrap.listeners, ["queue", "downloads", "updates"], "a retried hydration registers listeners once");
     assert.equal(calls.includes("steamImport"), false, "disabled Steam sync skips startup scan");
     assert.equal(intervals.length, 0, "disabled Steam sync has no polling timer");
     settings.set({ status: "ready", data: { launchInLibrary: false, steamLibraryPollMinutes: 30, syncSteamGames: true } });
@@ -590,7 +661,6 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     hasPendingLaunch: writable(false),
     launchError: writable(null),
     launchStates: { load: async () => {} },
-    activeSection: writable("home"),
     subscriptions: [],
     startQueueShutdown: async () => {
       globalThis.legioBootstrapRetry.subscriptions.push("queue");
@@ -625,7 +695,7 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     "src/lib/stores/launch": dataModule("export const hasPendingLaunch = globalThis.legioBootstrapRetry.hasPendingLaunch; export const launchError = globalThis.legioBootstrapRetry.launchError; export const launchStates = globalThis.legioBootstrapRetry.launchStates; export const startLaunchEvents = async () => {};"),
     "src/lib/stores/playtime": dataModule("export const playtime = globalThis.legioBootstrapRetry.playtime;"),
     "src/lib/stores/steam-library": dataModule("export const importSteamLibrary = async () => {};"),
-    "src/lib/stores/navigation": dataModule("export const activeSection = globalThis.legioBootstrapRetry.activeSection; export const openGame = () => {};"),
+    "src/lib/services/app": dataModule("export const getStartupRecoveryStatus = async () => ({ startupWarnings: [], recoveryError: null, startupLaunchError: null, revision: 1 });"),
     "src/lib/stores/toast": dataModule("export const showToast = () => {};"),
     "src/lib/stores/update-notes": dataModule("export const MAX_NOTES_CHARS = 100; export const rememberPendingNotes = async () => {}; export const announceInstalledVersion = async () => {};"),
     "src/lib/i18n": dataModule("export const t = (v) => v;"),

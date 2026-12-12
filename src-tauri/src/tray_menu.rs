@@ -181,7 +181,7 @@ pub(crate) fn build(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<Men
 
 pub(crate) fn handle_event(app: &AppHandle, id: &str) {
     if let Some(game_id) = id.strip_prefix(RECENT_PREFIX) {
-        crate::launch_shortcut(app, game_id.to_owned());
+        crate::launch_shortcut(app, game_id.to_owned(), false);
         return;
     }
     let app = app.clone();

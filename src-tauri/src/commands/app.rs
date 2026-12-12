@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::run_blocking;
 
@@ -15,10 +15,39 @@ pub struct AppInfo {
     startup_launch_game_id: Option<String>,
     startup_launch_error: Option<String>,
     startup_warnings: Vec<String>,
+    recovery_error: Option<String>,
 }
 
 #[tauri::command]
-pub async fn get_app_info(app: AppHandle) -> Result<AppInfo, String> {
+pub fn get_app_info<R: Runtime>(app: AppHandle<R>) -> AppInfo {
+    let package_info = app.package_info();
+    AppInfo {
+        name: package_info.name.clone(),
+        version: package_info.version.to_string(),
+        platform: std::env::consts::OS.to_owned(),
+        tray_available: app.state::<crate::TrayAvailable>().0,
+        desktop_environment: desktop_environment(),
+        system_language: crate::locale::LanguagePreference::System.code(),
+        startup_launch_game_id: app.state::<crate::StartupLaunch>().game_id.clone(),
+        startup_launch_error: None,
+        startup_warnings: Vec::new(),
+        recovery_error: None,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupRecoveryStatus {
+    startup_warnings: Vec<String>,
+    recovery_error: Option<String>,
+    startup_launch_error: Option<String>,
+    revision: u32,
+}
+
+#[tauri::command]
+pub async fn get_startup_recovery_status<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<StartupRecoveryStatus, String> {
     let (mut startup_warnings, recovery_error) = match crate::startup_recovery::warnings(&app).await
     {
         Ok(warnings) => (warnings, None),
@@ -27,27 +56,18 @@ pub async fn get_app_info(app: AppHandle) -> Result<AppInfo, String> {
     if let Some(failure) = app.try_state::<crate::data_transfer::ImportFailure>() {
         startup_warnings.extend(failure.0.clone());
     }
-    let startup_launch_error = match recovery_error {
-        Some(error) => Some(error),
-        None => app
-            .state::<crate::StartupLaunch>()
-            .error
-            .lock()
-            .map_err(|_| "Shortcut launch state is unavailable".to_owned())?
-            .clone(),
-    };
-    let package_info = app.package_info();
-
-    Ok(AppInfo {
-        name: package_info.name.clone(),
-        version: package_info.version.to_string(),
-        platform: std::env::consts::OS.to_owned(),
-        tray_available: app.state::<crate::TrayAvailable>().0,
-        desktop_environment: desktop_environment(),
-        system_language: crate::locale::LanguagePreference::System.code(),
-        startup_launch_game_id: app.state::<crate::StartupLaunch>().game_id.clone(),
-        startup_launch_error,
+    let startup_launch_error = app
+        .state::<crate::StartupLaunch>()
+        .error
+        .lock()
+        .map_err(|_| "Shortcut launch state is unavailable".to_owned())?
+        .clone();
+    Ok(StartupRecoveryStatus {
         startup_warnings,
+        recovery_error,
+        // Recovery completes once; the initial shortcut can fail after that snapshot.
+        revision: 1 + u32::from(startup_launch_error.is_some()),
+        startup_launch_error,
     })
 }
 
@@ -133,7 +153,27 @@ pub async fn report_application_event(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_desktop_environment;
+    use super::*;
+
+    #[test]
+    fn app_info_with_pending_recovery() {
+        let app = tauri::test::mock_builder()
+            .manage(crate::startup_recovery::StartupRecovery::new())
+            .manage(crate::TrayAvailable(true))
+            .manage(crate::StartupLaunch {
+                game_id: Some("game".to_owned()),
+                ..Default::default()
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let info = get_app_info(app.handle().clone());
+        assert_eq!(info.startup_launch_game_id.as_deref(), Some("game"));
+        assert!(info.tray_available);
+        assert!(info.startup_warnings.is_empty());
+        assert!(info.recovery_error.is_none());
+        assert!(info.startup_launch_error.is_none());
+        assert!(crate::startup_recovery::require_ready(app.handle()).is_err());
+    }
 
     #[test]
     fn desktop_environment_is_normalized() {

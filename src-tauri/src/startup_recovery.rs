@@ -296,6 +296,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_keeps_errors_separate() {
+        use crate::commands::get_startup_recovery_status;
+
+        let app = tauri::test::mock_builder()
+            .manage(StartupRecovery::new())
+            .manage(crate::StartupLaunch::default())
+            .manage(crate::data_transfer::ImportFailure(Some(
+                "import failed".to_owned(),
+            )))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let recovery = app.state::<StartupRecovery>();
+        let handle = app.handle();
+        let mut pending = std::pin::pin!(get_startup_recovery_status(handle.clone()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut pending)
+                .await
+                .is_err()
+        );
+        recovery.finish(Err("marker conflict".to_owned()));
+        assert_eq!(
+            serde_json::to_value(pending.await.unwrap()).unwrap(),
+            serde_json::json!({
+                "startupWarnings": ["import failed"],
+                "recoveryError": "Startup recovery failed: marker conflict",
+                "startupLaunchError": null,
+                "revision": 1,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn status_tracks_shortcut_failure() {
+        use crate::commands::get_startup_recovery_status;
+
+        let app = tauri::test::mock_builder()
+            .manage(StartupRecovery::new())
+            .manage(crate::StartupLaunch::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.state::<StartupRecovery>()
+            .finish(Ok(vec!["stage locked".to_owned()]));
+        let handle = app.handle();
+        let before = get_startup_recovery_status(handle.clone()).await.unwrap();
+        *app.state::<crate::StartupLaunch>().error.lock().unwrap() =
+            Some("shortcut failed".to_owned());
+        let after = get_startup_recovery_status(handle.clone()).await.unwrap();
+        assert_eq!(serde_json::to_value(before).unwrap()["revision"], 1);
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::json!({
+                "startupWarnings": ["stage locked"],
+                "recoveryError": null,
+                "startupLaunchError": "shortcut failed",
+                "revision": 2,
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn recovery_failure_is_retained_for_operations_and_late_waiters() {
         let recovery = StartupRecovery::new();
         recovery.finish(Err("marker conflict".to_owned()));

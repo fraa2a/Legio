@@ -62,7 +62,7 @@
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
   const tileWidth = $derived(`${($libraryPortrait ? 11 : 18) * $libraryView.coverScale / 100}rem`);
   const listStatus = $derived(
-    $steamLibrary.importing && $games.data.length === 0 ? "loading" : $games.status,
+    $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0) ? "loading" : $games.status,
   );
 
   $effect(() => {
