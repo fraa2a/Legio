@@ -41,7 +41,7 @@ pub(crate) use store::pause_overview;
 
 use commands::{CANCELLABLE, PAUSABLE, REORDERABLE, RESUMABLE, is_removable};
 use files::{PartFiles, clean_cancelled, remove_part_files, remove_partial};
-use staging::{recover_staging, spawn_staging};
+use staging::recover_staging;
 use store::{claim, finish, has_status, recover, status};
 use transfer::{
     Bandwidth, HttpLinks, LinkResolver, Progress, Transfer, TransferContext, TransferError,
@@ -519,7 +519,6 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             match outcome {
                 Ok(()) => {
                     finish(&database, &job.id, DownloadStatus::Downloaded, None)?;
-                    spawn_staging(&app, &job.id);
                 }
                 Err(error) => {
                     if status(&database, &job.id)? == DownloadStatus::Downloading {
@@ -538,7 +537,12 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     }
                 }
             }
-            if status(&database, &job.id)? == DownloadStatus::Cancelled {
+            let current = status(&database, &job.id)?;
+            if current == DownloadStatus::Downloaded {
+                app.state::<DownloadQueueState>()
+                    .policy_changes
+                    .send_replace(());
+            } else if current == DownloadStatus::Cancelled {
                 let queue = app.state::<DownloadQueueState>();
                 let path = queue.path(&job.id, "part")?;
                 // A part may have finished between the cancel and the transfer stopping.
@@ -811,7 +815,6 @@ pub(crate) fn start(
         .starting
         .store(false, Ordering::Release);
     kick(app.clone());
-    schedule_installations(&app);
     crate::download_policy::start(app);
     recovered
 }

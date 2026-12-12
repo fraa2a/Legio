@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Manager, Runtime};
+use tokio::sync::watch;
+
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 
 fn shares_root(game: &Game, root: &Path) -> bool {
     game.installation_root.as_deref().map(Path::new) == Some(root)
@@ -361,7 +364,23 @@ pub(crate) fn processable(
     Ok(!database.settings()?.defer_extraction_while_playing || !manager.any_active()?)
 }
 
-pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
+async fn wait_for_wakeup(
+    games: &mut watch::Receiver<()>,
+    jobs: &mut watch::Receiver<()>,
+    polling: bool,
+) -> Result<(), watch::error::RecvError> {
+    tokio::select! {
+        result = games.changed() => result?,
+        result = jobs.changed() => result?,
+        () = tokio::time::sleep(WATCHDOG_INTERVAL), if polling => {},
+    }
+    // Fold both channels into one pass. Updates during the pass stay unseen.
+    games.borrow_and_update();
+    jobs.borrow_and_update();
+    Ok(())
+}
+
+pub(crate) fn start<R: Runtime>(app: AppHandle<R>) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::startup_recovery::wait(&app).await {
             crate::application_log::failure("start_download_policy", error);
@@ -372,11 +391,7 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
         };
         let mut changes = manager.subscribe_changes();
         let mut jobs = app.state::<DownloadQueueState>().policy_changes.subscribe();
-        let mut polling = true;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _ = tick.tick(), if polling => {}, result = changes.changed() => { if result.is_err() { return; } }, result = jobs.changed() => { if result.is_err() { return; } } }
             let worker = app.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let database = worker.state::<DatabaseState>();
@@ -390,23 +405,30 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
                 Ok::<_, String>((changed, pending))
             })
             .await;
-            match result {
+            let polling = match result {
                 Ok(Ok((changed, pending))) => {
-                    polling = pending;
                     if changed {
                         crate::download_queue::notify(&app);
                         crate::download_queue::kick(app.clone());
                     }
                     if pending {
-                        crate::download_queue::schedule_installations(&app);
+                        crate::download_queue::schedule_installations(&app).await;
                     }
+                    pending
                 }
                 other => {
-                    crate::application_log::failure("download_game_policy", format!("{other:?}"))
+                    crate::application_log::failure("download_game_policy", format!("{other:?}"));
+                    true
                 }
+            };
+            if wait_for_wakeup(&mut changes, &mut jobs, polling)
+                .await
+                .is_err()
+            {
+                return;
             }
         }
-    });
+    })
 }
 
 #[cfg(test)]
@@ -414,6 +436,44 @@ mod tests {
     use super::*;
     use crate::database::database_error;
     use rusqlite::params;
+    use tokio::time::{Instant, timeout};
+
+    #[tokio::test(start_paused = true)]
+    async fn events_wake_immediately() {
+        let (game_event, mut games) = watch::channel(());
+        let (job_event, mut jobs) = watch::channel(());
+        let now = Instant::now();
+        for event in [&job_event, &game_event] {
+            event.send_replace(());
+            wait_for_wakeup(&mut games, &mut jobs, true).await.unwrap();
+            assert_eq!(Instant::now(), now);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_coalesce() {
+        let (game_event, mut games) = watch::channel(());
+        let (job_event, mut jobs) = watch::channel(());
+        job_event.send_replace(());
+        wait_for_wakeup(&mut games, &mut jobs, false).await.unwrap();
+
+        // Events that arrive during sync or scheduling need one more pass.
+        for _ in 0..3 {
+            game_event.send_replace(());
+            job_event.send_replace(());
+        }
+        let now = Instant::now();
+        wait_for_wakeup(&mut games, &mut jobs, true).await.unwrap();
+        assert_eq!(Instant::now(), now);
+        assert!(
+            timeout(
+                WATCHDOG_INTERVAL / 2,
+                wait_for_wakeup(&mut games, &mut jobs, true),
+            )
+            .await
+            .is_err()
+        );
+    }
 
     fn job(status: DownloadStatus, pause_reason: Option<PauseReason>) -> PolicyRow {
         PolicyRow {
@@ -656,8 +716,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn late_process() {
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_resumes_update() {
         use std::process::Stdio;
 
         let root = test_directory();
@@ -698,12 +758,14 @@ mod tests {
             .spawn()
             .unwrap();
         let live = busy(&database, &manager, &game_id);
+        let deferred = processable(&database, &manager, "update");
         let changed = sync(&database, &manager, &queue);
         let killed = child.kill();
         child.wait().unwrap();
         killed.unwrap();
 
         assert!(live.unwrap());
+        assert!(!deferred.unwrap());
         assert!(snapshot.pids_in_canonical_root(&canonical_root).is_empty());
         assert!(changed.unwrap());
         let jobs = store::policy_jobs(&database).unwrap();
@@ -711,6 +773,20 @@ mod tests {
             job.id == "update" && job.pause_reason == Some(PauseReason::GameRunning)
         }));
         assert_eq!(row(&database, "other"), ("queued".to_owned(), None));
+
+        // The unmanaged process exit publishes neither a game nor a queue event.
+        let mut games = manager.subscribe_changes();
+        let mut jobs = queue.policy_changes.subscribe();
+        let now = Instant::now();
+        let polling = store::has_jobs_in_progress(&database).unwrap();
+        assert!(polling);
+        wait_for_wakeup(&mut games, &mut jobs, polling)
+            .await
+            .unwrap();
+        assert_eq!(Instant::now() - now, WATCHDOG_INTERVAL);
+        assert!(sync(&database, &manager, &queue).unwrap());
+        assert_eq!(row(&database, "update"), ("queued".to_owned(), None));
+        assert!(processable(&database, &manager, "update").unwrap());
         drop(database);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -93,8 +93,9 @@ fn startup_schedules_completed_downloads_and_preserves_queued_and_failed_jobs() 
     set_status(&database, &failed.id, DownloadStatus::Failed);
     let app = test_app(&directory);
 
-    schedule_installations(app.handle());
+    let policy = crate::download_policy::start(app.handle().clone());
     wait_for_installation(&app, &database, &completed.id);
+    policy.abort();
 
     let game = database.game(&completed.id).unwrap();
     assert_eq!(
@@ -223,6 +224,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(60)).await;
@@ -243,6 +245,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .expect("connectivity retry should resume the waiting download");
     assert!(request.starts_with("GET /archive HTTP/1.1"));
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     server.join().unwrap();
 
     crate::database::close_test_database(&app.state::<DatabaseState>());
@@ -315,6 +318,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     let (index, request) = request_received
         .recv_timeout(Duration::from_secs(3))
@@ -351,6 +355,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .expect("manual retry should issue one request");
     assert_eq!(index, 2);
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     assert!(retry_download(app_handle, job.id.clone()).await.is_err());
     assert_eq!(
         status(&database, &job.id).unwrap(),

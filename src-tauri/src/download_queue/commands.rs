@@ -6,7 +6,7 @@ use super::{
     DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
     enqueue,
     files::{PartFiles, remove_cancelled_files, remove_part_files, remove_partial},
-    has_unfinished_work, kick, schedule_installations, store,
+    has_unfinished_work, kick, store,
     store::{change_status, list, status},
 };
 use crate::{
@@ -286,7 +286,6 @@ pub async fn retry_download<R: Runtime>(app: AppHandle<R>, id: String) -> Result
     let _staging = queue.staging.lock().await;
     let retry_app = app.clone();
     run_blocking("Retry", move || retry_job(&retry_app, &id)).await?;
-    schedule_installations(&worker_app);
     kick(worker_app);
     Ok(())
 }
