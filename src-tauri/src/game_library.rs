@@ -282,7 +282,7 @@ pub(crate) fn source_hash(url: &str) -> Result<String, String> {
 pub(crate) struct LibraryInfo {
     pub(crate) id: String,
     pub(crate) root: String,
-    warning: Option<String>,
+    pub(crate) warning: Option<String>,
 }
 
 pub(crate) fn libraries(database: &Database) -> Result<Vec<LibraryInfo>, String> {
@@ -622,14 +622,19 @@ pub(crate) fn empty(
         library_games(database, &registered_root(database, id)?)?
     };
     Ok(empty_with(
+        app,
         &games,
-        |game| match removal {
-            LibraryRemoval::Move { target_id } => {
-                crate::game_transfer::transfer_to_library(app, &game.id, target_id)
-                    .map(|result| result.warning.into_iter().collect())
-            }
-            LibraryRemoval::Uninstall => {
-                crate::game_uninstall::uninstall(app, &game.id, None).map(|result| result.warnings)
+        |game, usage| {
+            let invalidate = || usage.invalidate(&game.id);
+            match removal {
+                LibraryRemoval::Move { target_id } => {
+                    crate::game_transfer::transfer_to_library(app, &game.id, target_id, invalidate)
+                        .map(|result| result.warning.into_iter().collect())
+                }
+                LibraryRemoval::Uninstall => {
+                    crate::game_uninstall::uninstall(app, &game.id, None, invalidate)
+                        .map(|result| result.warnings)
+                }
             }
         },
         |done, current| {
@@ -645,15 +650,20 @@ pub(crate) fn empty(
     ))
 }
 
-fn empty_with(
+fn empty_with<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     games: &[LibraryGame],
-    mut remove_game: impl FnMut(&LibraryGame) -> Result<Vec<String>, String>,
+    mut remove_game: impl FnMut(
+        &LibraryGame,
+        &mut crate::disk_usage::DeferredInvalidation<'_, R>,
+    ) -> Result<Vec<String>, String>,
     mut progress: impl FnMut(usize, Option<&str>),
 ) -> LibraryRemovalOutcome {
+    let mut usage = crate::disk_usage::DeferredInvalidation::new(app);
     let mut warnings = Vec::new();
     for (done, game) in games.iter().enumerate() {
         progress(done, Some(&game.name));
-        match remove_game(game) {
+        match remove_game(game, &mut usage) {
             Ok(mut more) => warnings.append(&mut more),
             Err(message) => {
                 return LibraryRemovalOutcome {
@@ -1325,6 +1335,7 @@ fn sync_with_timings(
     Ok(clean.then_some(desired_hash))
 }
 
+#[derive(Debug)]
 pub(crate) struct PublishedRoot {
     pub(crate) root: PathBuf,
     // The fingerprint identifies the content revision. The dirty counter resets on publication.
@@ -1394,18 +1405,40 @@ pub(crate) fn sync_default<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resu
     Ok(())
 }
 
-pub(crate) fn sync_storage(database: &Database, storage: &Path) -> Result<(), String> {
-    sync_storage_with_timings(database, storage, None)
+pub(crate) fn sync_storage(
+    database: &Database,
+    storage: &Path,
+    published: Option<&PublishedRoot>,
+) -> Result<(), String> {
+    sync_storage_with_timings(database, storage, published, None)
 }
 
 fn sync_storage_with_timings(
     database: &Database,
     storage: &Path,
+    published: Option<&PublishedRoot>,
     mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
 ) -> Result<(), String> {
     match crate::finalize_install::install_root(database, storage) {
         Ok(root) => {
-            publish_with_timings(database, &root, timings.as_deref_mut());
+            let current = published.is_some_and(|published| {
+                dunce::canonicalize(&root)
+                    .map_err(|error| error.to_string())
+                    .and_then(|root| {
+                        if root == published.root {
+                            is_clean_at_revision(database, &root, &published.revision)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                    .unwrap_or_else(|error| {
+                        crate::application_log::failure("install_library_revision", error);
+                        false
+                    })
+            });
+            if !current {
+                publish_with_timings(database, &root, timings.as_deref_mut());
+            }
         }
         Err(error) => crate::application_log::failure("library_directory", error),
     }
@@ -1477,7 +1510,7 @@ pub(crate) fn initialize(
         }
         Err(error) => crate::application_log::failure("library_index", error),
     }
-    if let Err(error) = sync_storage_with_timings(database, storage, Some(timings)) {
+    if let Err(error) = sync_storage_with_timings(database, storage, None, Some(timings)) {
         crate::application_log::failure("library_startup", error);
     }
     count
@@ -1570,9 +1603,11 @@ mod tests {
         let games = [game("a"), game("b"), game("c")];
         let mut removed = Vec::new();
         let mut steps = Vec::new();
+        let app = tauri::test::mock_app();
         let outcome = empty_with(
+            app.handle(),
             &games,
-            |game| {
+            |game, _| {
                 removed.push(game.id.clone());
                 match game.id.as_str() {
                     "a" => Ok(vec!["kept saves".to_owned()]),
@@ -1599,14 +1634,63 @@ mod tests {
 
         let mut steps = Vec::new();
         let outcome = empty_with(
+            app.handle(),
             &games[..1],
-            |_| Ok(Vec::new()),
+            |_, _| Ok(Vec::new()),
             |done, current| {
                 steps.push((done, current.map(str::to_owned)));
             },
         );
         assert_eq!(outcome.failure, None);
         assert_eq!(steps, [(0, Some("A".to_owned())), (1, None)]);
+    }
+
+    #[test]
+    fn empty_flushes_usage_once() {
+        use crate::{disk_usage::DiskUsageState, test_support::TempDir};
+        use tauri::Manager;
+
+        let games = ["a", "b", "c"].map(|id| LibraryGame {
+            id: id.into(),
+            name: id.into(),
+        });
+        for fail in [false, true] {
+            let directory = TempDir::new();
+            let file = directory.join("disk-usage.json");
+            let entry = serde_json::json!({"path": "test", "bytes": 1, "partial": false, "measuredAt": 0});
+            let initial = serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "games": {"a": entry, "b": entry, "c": entry}
+            }))
+            .unwrap();
+            fs::write(&file, &initial).unwrap();
+            let app = tauri::test::mock_builder()
+                .manage(DiskUsageState::new(Ok(directory.path().to_owned())))
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let state = app.state::<DiskUsageState>();
+            let outcome = empty_with(
+                app.handle(),
+                &games,
+                |game, usage| {
+                    if fail && game.id == "c" {
+                        return Err("game is busy".into());
+                    }
+                    usage.invalidate(&game.id);
+                    assert!(!state.cached_ids().contains(&game.id));
+                    assert_eq!(state.persist_count(), 0);
+                    assert_eq!(fs::read(&file).unwrap(), initial);
+                    Ok(Vec::new())
+                },
+                |_, _| {},
+            );
+            assert_eq!(outcome.failure.is_some(), fail);
+            let remaining: &[&str] = if fail { &["c"] } else { &[] };
+            let reloaded = DiskUsageState::new(Ok(directory.path().to_owned()));
+            assert_eq!(state.cached_ids(), remaining);
+            assert_eq!(reloaded.cached_ids(), remaining);
+            assert_eq!(state.persist_count(), 1);
+        }
     }
 
     fn installed_fixture() -> (PathBuf, Database, String) {

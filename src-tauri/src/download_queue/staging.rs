@@ -180,9 +180,9 @@ pub(super) fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 } else {
                     None
                 };
-            let game_id = finalize_install::automatic(database, &root, &job_id)?;
+            let (game_id, published) = finalize_install::automatic(database, &root, &job_id)?;
             crate::disk_usage::invalidate(&worker, &game_id);
-            crate::game_library::sync_storage(database, &root)?;
+            crate::game_library::sync_storage(database, &root, published.as_ref())?;
             finalize_install::create_install_shortcut(&worker, database, &game_id, &job_id)?;
             match completion_notification(database, &job_id) {
                 Ok(Some((title, name))) => {

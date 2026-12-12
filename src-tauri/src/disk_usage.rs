@@ -297,13 +297,50 @@ impl DiskUsageState {
     }
 
     /// Removes an entry immediately in memory. Flush after a batch of removals.
-    #[allow(dead_code, reason = "Reserved for deferred library cache invalidation")]
-    pub(crate) fn forget_in_memory(&self, game_id: &str) -> bool {
+    fn forget_in_memory(&self, game_id: &str) -> bool {
         self.lock_entries().forget(&[game_id])
     }
 
-    pub(crate) fn flush_cache(&self) {
+    fn flush_cache(&self) {
         self.persist(&mut self.lock_entries());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_ids(&self) -> Vec<String> {
+        self.lock_entries().map.keys().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn persist_count(&self) -> usize {
+        self.lock_entries().persist_count
+    }
+}
+
+/// Invalidates each game synchronously, then persists any removals together.
+/// Dropping the batch on a partial failure still saves the completed removals.
+pub(crate) struct DeferredInvalidation<'a, R: Runtime> {
+    app: &'a AppHandle<R>,
+    changed: bool,
+}
+
+impl<'a, R: Runtime> DeferredInvalidation<'a, R> {
+    pub(crate) fn new(app: &'a AppHandle<R>) -> Self {
+        Self { app, changed: false }
+    }
+
+    pub(crate) fn invalidate(&mut self, game_id: &str) {
+        if let Some(state) = self.app.try_state::<DiskUsageState>() {
+            self.changed |= state.forget_in_memory(game_id);
+            publish(self.app);
+        }
+    }
+}
+
+impl<R: Runtime> Drop for DeferredInvalidation<'_, R> {
+    fn drop(&mut self) {
+        if self.changed && let Some(state) = self.app.try_state::<DiskUsageState>() {
+            state.flush_cache();
+        }
     }
 }
 

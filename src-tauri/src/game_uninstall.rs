@@ -323,6 +323,7 @@ pub(crate) fn uninstall(
     app: &AppHandle,
     id: &str,
     installation_root: Option<&Path>,
+    invalidate_usage: impl FnOnce(),
 ) -> Result<UninstallResult, String> {
     crate::startup_recovery::require_ready(app)?;
     let manager = app.state::<GameLaunchManager>();
@@ -344,7 +345,7 @@ pub(crate) fn uninstall(
     if let Err(error) = crate::game_library::sync_default(app) {
         warnings.push(error);
     }
-    crate::disk_usage::invalidate(app, id);
+    invalidate_usage();
     Ok(UninstallResult { warnings })
 }
 
@@ -355,7 +356,9 @@ pub async fn uninstall_game(
     installation_root: String,
 ) -> Result<UninstallResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        uninstall(&app, &id, Some(Path::new(&installation_root)))
+        uninstall(&app, &id, Some(Path::new(&installation_root)), || {
+            crate::disk_usage::invalidate(&app, &id);
+        })
     })
     .await
     .map_err(|e| format!("Game uninstall task failed: {e}"))?
