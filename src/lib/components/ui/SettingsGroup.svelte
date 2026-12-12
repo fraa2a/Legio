@@ -35,7 +35,7 @@
     <h3 class="text-sm font-semibold text-legio-fg">
       <button
         type="button"
-        class="group flex w-full cursor-pointer items-center gap-3 text-left"
+        class="group flex w-full cursor-pointer items-center gap-3 text-start"
         aria-expanded={open}
         onclick={() => { open = !open; }}
       >
@@ -46,7 +46,7 @@
           <span class="min-w-0">{title}</span>
         </span>
         <span
-          class="ml-auto shrink-0 text-legio-fg-subtle transition-transform motion-reduce:transition-none {open ? 'rotate-180' : ''}"
+          class="ms-auto shrink-0 text-legio-fg-subtle transition-transform motion-reduce:transition-none {open ? 'rotate-180' : ''}"
           aria-hidden="true"
         >
           <Icon name="chevron-down" />
@@ -62,7 +62,7 @@
     </div>
   {/if}
   {#if !collapsible || open}
-    <div class="flex flex-col gap-rhythm-row pt-rhythm-row" transition:slide={{ duration: popoverDuration }}>
+    <div inert={collapsible && !open} class="flex flex-col gap-rhythm-row pt-rhythm-row" transition:slide={{ duration: popoverDuration }}>
       {@render children()}
     </div>
   {/if}

@@ -45,11 +45,13 @@
       {/snippet}
     </SettingsNavigation>
 
-    <div class="min-w-0 flex-1 overflow-y-auto p-6 lg:p-8">
+    {#key active}
+    <div class="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 lg:p-6">
+      <h2 class="mb-4 text-lg font-semibold text-legio-fg">{categories.find(category => category.id === active)?.label}</h2>
       {#if active === "general"}
         <GeneralSettings />
       {:else}
-        {#key `${active}:${panelAttempt}`}
+        {#key panelAttempt}
           {#await loadSettingsPanel(active)}
             <div
               class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
@@ -85,5 +87,6 @@
         {/key}
       {/if}
     </div>
+    {/key}
   </div>
 </Dialog>

@@ -10,5 +10,5 @@
 </script>
 
 <IconButton {label} title={label} {disabled} {onClick}>
-  <span class="transition-transform group-hover:rotate-[-35deg] group-disabled:rotate-0"><Icon name="reload" /></span>
+  <span class="transition-transform motion-safe:group-hover:rotate-[-35deg] group-disabled:rotate-0"><Icon name="reload" /></span>
 </IconButton>

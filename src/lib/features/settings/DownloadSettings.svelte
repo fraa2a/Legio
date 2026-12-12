@@ -86,12 +86,12 @@
         <label for="download-bandwidth-limit" class="text-sm font-medium text-legio-fg">{t("Limite di banda", $language)}</label>
         <ResetSetting label={t("Ripristina limite di banda", $language)} disabled={draftBytes === 0} onClick={() => { limitDraft = 0; typedLimit = null; }} />
       </div>
-      <div class="flex items-center gap-4">
+      <div class="flex flex-wrap items-center gap-4">
         <Slider id="download-bandwidth-limit" label={t("Limite di banda", $language)} value={nearestStop(draftBytes)} min={0} max={unlimitedStop} valueText={limitLabel}
-          disabled={$bandwidthLimit.status === "error"} class="min-w-0 flex-1" onInput={(value) => { limitDraft = stopBytes(value); typedLimit = null; }} />
+          disabled={$bandwidthLimit.status === "error"} class="min-w-0 flex-1 basis-48" onInput={(value) => { limitDraft = stopBytes(value); typedLimit = null; }} />
         <div class="flex shrink-0 items-center gap-2">
           <TextField id="download-bandwidth-input" label={t("Limite di banda in MB/s", $language)} labelHidden type="number" inputmode="numeric" min="0" max="200" step="1"
-            placeholder={t("Senza limite", $language)} class="w-28" disabled={$bandwidthLimit.status === "error"}
+            placeholder={t("Senza limite", $language)} class="w-28 tabular-nums" disabled={$bandwidthLimit.status === "error"}
             value={typedLimit ?? limitText} oninput={(value) => { typedLimit = value; }} onchange={commitTypedLimit} />
           <span class="text-sm text-legio-fg-muted">{t("MB/s", $language)}</span>
         </div>
