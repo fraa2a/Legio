@@ -29,7 +29,7 @@
   import LibraryFilterMenu from "./LibraryFilterMenu.svelte";
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";
   import { reflowOnResize } from "./grid-reflow";
-  import { filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
+  import { coverWidth, filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
   import { collectionMembership, filterEntries, hasActiveFilters, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
 
   onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
@@ -62,7 +62,7 @@
   ]);
   const shelves = $derived($libraryView.mode === "shelves" ? libraryShelves(visible, collections, t("Senza raccolta", $language)) : []);
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
-  const tileWidth = $derived(`${($libraryPortrait ? 11 : 18) * $libraryView.coverScale / 100}rem`);
+  const tileWidth = $derived(coverWidth($libraryView.coverScale, $libraryPortrait));
   const listStatus = $derived(
     $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0) ? "loading" : $games.status,
   );
@@ -115,11 +115,19 @@
     skeletonClass="h-32"
     emptyIcon="library"
     emptyMessage={$settings.data.syncSteamGames
-      ? t("Nessun gioco visibile in libreria. Puoi aggiungerne uno con + o riabilitare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
-      : t("Nessun gioco visibile in libreria. Puoi aggiungerne uno con + o riabilitare i giochi Steam nascosti nelle impostazioni delle librerie. Sync Steam games è disattivato.", $language)}
+      ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
+      : t("La libreria è vuota. La sincronizzazione con Steam è disattivata.", $language)}
     error={$games.error}
     onRetry={() => void games.load()}
   />
+
+  {#if listStatus === "empty"}
+    <div class="flex justify-center">
+      <Button label={t("Aggiungi gioco", $language)} onClick={() => addGameDialogOpen.set(true)} />
+    </div>
+  {:else if listStatus === "loading" && $games.data.length > 0}
+    <p class="text-sm text-legio-fg-muted" role="status">{t("Aggiornamento in corso...", $language)}</p>
+  {/if}
 
   {#snippet card(entry: LibraryEntry, className = "")}
     <GameCard

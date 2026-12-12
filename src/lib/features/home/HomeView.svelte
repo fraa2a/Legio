@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverWidth } from "../library/library-model";
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import { startVisibleRefresh } from "../../stores/visible-refresh";
@@ -11,7 +12,7 @@
   import { launchStateByGame, launchStates } from "../../stores/launch";
   import { activeSection, openGame, openSettings, playtimeRecapOpen, selectSection } from "../../stores/navigation";
   import { appInfo } from "../../stores/app-info";
-  import { addGameDialogOpen } from "../../stores/library-ui";
+  import { addGameDialogOpen, libraryView } from "../../stores/library-ui";
   import { steamLibrary, importSteamLibrary } from "../../stores/steam-library";
   import { settings } from "../../stores/settings";
   import { markStartup } from "../../utils/startup-metrics";
@@ -97,7 +98,8 @@
       {#snippet actions()}
         <Button label={t("Libreria", $language)} variant="secondary" size="sm" onClick={() => selectSection('library')} />
       {/snippet}
-      <ul class="grid auto-rows-max grid-cols-2 gap-2.5 sm:grid-cols-3">
+      <ul class="grid max-w-[84rem] grid-cols-[repeat(3,minmax(min(100%,var(--library-tile-width)),1fr))] gap-2.5 overflow-x-auto overscroll-x-contain"
+        style:--library-tile-width={coverWidth($libraryView.coverScale)}>
         {#each recent.slice(1, 4) as item (item.game.id)}
           <GameCard
             game={item.game}
@@ -111,6 +113,13 @@
         {/each}
       </ul>
     </Panel>
+    <nav class="compact-recent hidden shrink-0 items-center gap-2 overflow-x-auto overscroll-x-contain" aria-label={t("Giocati di recente", $language)}>
+      <span class="shrink-0 text-xs font-medium text-legio-fg-muted">{t("Recenti", $language)}</span>
+      {#each recent.slice(1, 4) as item (item.game.id)}
+        <button type="button" class="min-h-control-md min-w-0 flex-1 truncate rounded-control bg-legio-fill px-3 text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2"
+          title={item.game.name} onclick={() => openGame(item.game.id)}>{item.game.name}</button>
+      {/each}
+    </nav>
   {/if}
 </div>
 
@@ -125,5 +134,6 @@
   }
   @media (max-height: 700px) {
     :global(.home-recent) { display: none; }
+    .compact-recent { display: flex; }
   }
 </style>
