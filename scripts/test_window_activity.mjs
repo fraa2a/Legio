@@ -16,13 +16,20 @@ let focusChanged;
 let resized;
 let hiddenChanged;
 let removed = 0;
+const registered = { focus: 0, resize: 0, hidden: 0 };
+const queries = { focus: 0, visible: 0, minimized: 0 };
 globalThis.activityWindow = {
-  isFocused: async () => focused,
-  isVisible: async () => visible,
-  isMinimized: async () => minimized,
-  onFocusChanged: async (listener) => { focusChanged = listener; return () => removed++; },
-  onResized: async (listener) => { resized = listener; return () => removed++; },
-  listen: async (_event, listener) => { hiddenChanged = listener; return () => removed++; },
+  isFocused: async () => { queries.focus++; return focused; },
+  isVisible: async () => { queries.visible++; return visible; },
+  isMinimized: async () => { queries.minimized++; return minimized; },
+  onFocusChanged: async (listener) => { registered.focus++; focusChanged = listener; return () => removed++; },
+  onResized: async (listener) => { registered.resize++; resized = listener; return () => removed++; },
+  listen: async (event, listener) => {
+    assert.equal(event, "legio:window-hidden");
+    registered.hidden++;
+    hiddenChanged = listener;
+    return () => removed++;
+  },
   hide: async () => { visible = false; },
   minimize: async () => { minimized = true; },
 };
@@ -31,9 +38,22 @@ const { load } = createModuleLoader({
 });
 const activity = await import(await load("src/lib/services/window.ts"));
 const media = await import(await load("src/lib/services/media-playback.ts"));
+const { windowActive, windowVisible } = await import(await load("src/lib/stores/window-activity.ts"));
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-test("native focus, minimization and tray visibility suspend and restore activity without polling", async () => {
+function holdVisibilityRead(t) {
+  const { promise, resolve } = Promise.withResolvers();
+  const read = activityWindow.isVisible;
+  t.mock.method(activityWindow, "isVisible", async () => {
+    const result = await read();
+    await promise;
+    return result;
+  }, { times: 1 });
+  t.after(resolve);
+  return resolve;
+}
+
+test("native focus, minimize and hide", async (t) => {
   const values = [];
   const stop = activity.onWindowActivity((value) => values.push(value));
   await settle();
@@ -57,20 +77,150 @@ test("native focus, minimization and tray visibility suspend and restore activit
   focusChanged({ payload: true });
   await settle();
   assert.equal(values.at(-1), true);
+  const release = holdVisibilityRead(t);
   focusChanged({ payload: true });
+  await settle();
   focused = false;
   focusChanged({ payload: false });
+  release();
   await settle();
   assert.equal(values.at(-1), false, "a late query cannot undo a newer blur");
   stop();
   assert.equal(removed, 3);
 });
 
+test("stores share listeners and reads", async (t) => {
+  focused = true;
+  visible = true;
+  minimized = false;
+  const before = { ...registered };
+  const removedBefore = removed;
+  Object.assign(queries, { focus: 0, visible: 0, minimized: 0 });
+  const release = holdVisibilityRead(t);
+  const active = [];
+  const shown = [];
+  const stopVisible = windowVisible.subscribe((value) => shown.push(value));
+  t.after(stopVisible);
+  await settle();
+  assert.deepEqual(queries, { focus: 0, visible: 1, minimized: 1 });
+  const stopActive = windowActive.subscribe((value) => active.push(value));
+  t.after(stopActive);
+  release();
+  await settle();
+  assert.deepEqual(queries, { focus: 1, visible: 1, minimized: 1 });
+  assert.deepEqual(registered, { focus: before.focus + 1, resize: before.resize + 1, hidden: before.hidden + 1 });
+  assert.deepEqual(active, [false, true]);
+  assert.deepEqual(shown, [false, true]);
+
+  focused = false;
+  focusChanged({ payload: false });
+  window.dispatchEvent(new Event("blur"));
+  await settle();
+  assert.deepEqual(active, [false, true, false]);
+  assert.deepEqual(shown, [false, true]);
+  assert.deepEqual(queries, { focus: 1, visible: 2, minimized: 2 });
+
+  const releaseBurst = holdVisibilityRead(t);
+  focused = true;
+  resized();
+  focusChanged({ payload: true });
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  assert.deepEqual(queries, { focus: 2, visible: 3, minimized: 3 });
+  minimized = true;
+  resized();
+  resized();
+  await settle();
+  assert.deepEqual(queries, { focus: 2, visible: 3, minimized: 3 }, "no overlapping read");
+  releaseBurst();
+  await settle();
+  assert.deepEqual(queries, { focus: 3, visible: 4, minimized: 4 }, "one follow-up reads the newer state");
+  assert.deepEqual(active, [false, true, false]);
+  assert.deepEqual(shown, [false, true, false]);
+
+  stopActive();
+  assert.equal(removed, removedBefore);
+  minimized = false;
+  resized();
+  await settle();
+  assert.equal(shown.at(-1), true);
+  assert.deepEqual(queries, { focus: 3, visible: 5, minimized: 5 });
+  hiddenChanged();
+  stopVisible();
+  assert.equal(removed, removedBefore + 3);
+});
+
+for (const [name, suspend] of [
+  ["tray hide", () => hiddenChanged()],
+  ["hide", () => activity.hideWindow()],
+  ["minimize", () => activity.minimizeWindow()],
+  ["document hidden", () => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }],
+]) {
+  test(`${name} invalidates a late read`, async (t) => {
+    focused = true;
+    visible = true;
+    minimized = false;
+    t.after(() => { delete document.hidden; });
+    const active = [];
+    const shown = [];
+    t.after(windowActive.subscribe((value) => active.push(value)));
+    t.after(windowVisible.subscribe((value) => shown.push(value)));
+    await settle();
+    const release = holdVisibilityRead(t);
+    resized();
+    await settle();
+    resized();
+    const before = { ...queries };
+    await suspend();
+    release();
+    await settle();
+    assert.deepEqual(active, [false, true, false]);
+    assert.deepEqual(shown, [false, true, false]);
+    assert.deepEqual(queries, before, "inactivity cancels the queued refresh");
+  });
+}
+
+test("query failures fall back independently", async (t) => {
+  focused = true;
+  visible = true;
+  minimized = false;
+  const active = [];
+  const shown = [];
+  t.after(windowActive.subscribe((value) => active.push(value)));
+  t.after(windowVisible.subscribe((value) => shown.push(value)));
+  await settle();
+  const warnings = t.mock.method(console, "warn", () => {});
+  for (const query of ["isFocused", "isVisible", "isMinimized"]) {
+    t.mock.method(activityWindow, query, async () => { throw new Error("Unavailable"); }, { times: 1 });
+    resized();
+    await settle();
+    assert.equal(active.at(-1), false);
+    assert.equal(shown.at(-1), query === "isFocused");
+    resized();
+    await settle();
+    assert.equal(active.at(-1), true);
+    assert.equal(shown.at(-1), true);
+  }
+  assert.equal(warnings.mock.callCount(), 3);
+  hiddenChanged();
+});
+
+test("pending listener registration is cleaned up", async () => {
+  const before = removed;
+  const values = [];
+  activity.onWindowActivity((value) => values.push(value))();
+  await settle();
+  assert.equal(removed, before + 3);
+  assert.deepEqual(values, []);
+});
+
 test("visible rendering stays active across focus loss and suspends only when hidden or minimized", async () => {
   focused = true;
   visible = true;
   minimized = false;
-  const { windowVisible } = await import(await load("src/lib/stores/window-activity.ts"));
   const values = [];
   const stop = media.observeMediaPlayback((listener) => windowVisible.subscribe((value) => {
     values.push(value);
