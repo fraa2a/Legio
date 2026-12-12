@@ -9,6 +9,7 @@ const duration = 280;
 interface Slot {
   left: number;
   top: number;
+  height: number;
   row: number;
 }
 
@@ -26,9 +27,10 @@ function measure(grid: HTMLElement): Map<HTMLElement, Slot> {
   let previousTop = 0;
   for (const child of grid.children) {
     if (!(child instanceof HTMLElement)) continue;
-    if (slots.size > 0 && child.offsetTop - previousTop > 1) row += 1;
-    previousTop = child.offsetTop;
-    slots.set(child, { left: child.offsetLeft, top: child.offsetTop, row });
+    const top = child.offsetTop;
+    if (slots.size > 0 && top - previousTop > 1) row += 1;
+    previousTop = top;
+    slots.set(child, { left: child.offsetLeft, top, height: child.offsetHeight, row });
   }
   return slots;
 }
@@ -74,28 +76,27 @@ export function reflowOnResize(grid: HTMLElement, layout?: Readable<unknown>): {
       if (captured === null || destroyed) return;
       for (const animation of running.values()) animation.cancel();
       running.clear();
-      morph.play(captured);
       slots = measure(grid);
+      morph.play(captured);
     });
   });
 
   function glide(sameSize: boolean): void {
+    const viewport = window.innerHeight;
+    const viewportTop = -grid.getBoundingClientRect().top;
+    const top = viewportTop - viewport;
+    const bottom = viewportTop + 2 * viewport;
+    const nearViewport = (y: number, height: number) => y + height > top && y < bottom;
     const next = measure(grid);
     const glides: Glide[] = [];
-    const viewport = window.innerHeight;
     for (const [card, slot] of next) {
       const previous = slots.get(card);
       if (previous === undefined) continue;
       if (sameSize ? previous.left === slot.left && previous.top === slot.top : previous.row === slot.row) continue;
       const inflight = running.has(card) ? currentOffset(card) : { x: 0, y: 0 };
-      const x = previous.left - slot.left + inflight.x;
-      const y = previous.top - slot.top + inflight.y;
-      if (sameSize) {
-        // A large library reorders many cards at once; off-screen ones move instantly.
-        const { top, bottom } = card.getBoundingClientRect();
-        if (Math.min(bottom, bottom + y) < -viewport || Math.max(top, top + y) > 2 * viewport) continue;
-      }
-      glides.push({ card, x, y });
+      const fromTop = previous.top + inflight.y;
+      if (!nearViewport(fromTop, previous.height) && !nearViewport(slot.top, slot.height)) continue;
+      glides.push({ card, x: previous.left - slot.left + inflight.x, y: fromTop - slot.top });
     }
     slots = next;
     play(glides);
