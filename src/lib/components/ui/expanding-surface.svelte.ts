@@ -76,7 +76,6 @@ export class ExpandingSurface {
   // Closes at once, where the panel would no longer line up with its trigger.
   dismiss = (): void => {
     if (this.#animation) {
-      this.#animation.onfinish = null;
       this.#animation.cancel?.();
       this.#animation = undefined;
     }

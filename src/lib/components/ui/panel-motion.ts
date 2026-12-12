@@ -5,10 +5,7 @@ export function animatePanel(
   panel: HTMLElement, collapsed: Keyframe, current?: Animation, onClose?: () => void,
 ): Animation {
   const start = current || onClose ? { height: `${panel.getBoundingClientRect().height}px` } : collapsed;
-  if (current) {
-    current.onfinish = null;
-    current.cancel?.();
-  }
+  current?.cancel?.();
   const end = onClose ? collapsed : { height: `${panel.offsetHeight}px` };
   const animation = panel.animate([start, end], {
     duration: onClose ? popoverDuration * 0.75 : popoverDuration,
@@ -24,7 +21,7 @@ export function animatePanel(
   animation.oncancel = cleanup;
   animation.onfinish = () => {
     cleanup();
-    onClose?.();
+    if (animation.playState !== "idle") onClose?.();
   };
   return animation;
 }
