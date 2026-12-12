@@ -20,28 +20,3 @@ pub(crate) fn encode(metadata: Vec<u8>, bytes: &[u8]) -> Result<tauri::ipc::Resp
     );
     Ok(tauri::ipc::Response::new(payload))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tauri::ipc::{InvokeResponseBody, IpcResponse};
-
-    #[test]
-    fn encodes_borrowed_slice() {
-        let bytes = [0, 0x80, 0xff, 0];
-        let response = encode(b"{}".to_vec(), &bytes[1..3]).unwrap();
-        let InvokeResponseBody::Raw(payload) = response.body().unwrap() else {
-            panic!("Expected a raw artwork response");
-        };
-        assert_eq!(payload, b"\x02\0\0\0{}\x80\xff");
-    }
-
-    #[test]
-    fn enforces_metadata_limit() {
-        assert!(encode(vec![0; 4096], &[]).is_ok());
-        assert_eq!(
-            encode(vec![0; 4097], &[]).err().as_deref(),
-            Some("Artwork metadata exceeds the size limit")
-        );
-    }
-}

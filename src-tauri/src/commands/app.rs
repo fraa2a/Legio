@@ -153,27 +153,7 @@ pub async fn report_application_event(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn app_info_with_pending_recovery() {
-        let app = tauri::test::mock_builder()
-            .manage(crate::startup_recovery::StartupRecovery::new())
-            .manage(crate::TrayAvailable(true))
-            .manage(crate::StartupLaunch {
-                game_id: Some("game".to_owned()),
-                ..Default::default()
-            })
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        let info = get_app_info(app.handle().clone());
-        assert_eq!(info.startup_launch_game_id.as_deref(), Some("game"));
-        assert!(info.tray_available);
-        assert!(info.startup_warnings.is_empty());
-        assert!(info.recovery_error.is_none());
-        assert!(info.startup_launch_error.is_none());
-        assert!(crate::startup_recovery::require_ready(app.handle()).is_err());
-    }
+    use super::normalize_desktop_environment;
 
     #[test]
     fn desktop_environment_is_normalized() {

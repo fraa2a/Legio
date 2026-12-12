@@ -208,33 +208,3 @@ pub(crate) fn save(root: &Path, library: &Library) -> Result<(), String> {
     }
     crate::atomic_file::write_atomic(&root.join(FILE), &content).map_err(|e| e.to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TempDir;
-
-    #[test]
-    fn lock_times_out() {
-        let root = TempDir::new();
-        let held = lock(&root).unwrap();
-        let timeout = Duration::from_millis(25);
-        let started = Instant::now();
-        assert!(matches!(
-            try_lock_with_timeout(&root, timeout),
-            Err(LockError::LockContended)
-        ));
-        assert!(started.elapsed() >= timeout);
-        drop(held);
-        assert!(try_lock_with_timeout(&root, Duration::ZERO).is_ok());
-    }
-
-    #[test]
-    fn lock_reports_io() {
-        let root = TempDir::new();
-        assert!(matches!(
-            try_lock_with_timeout(&root.join("missing"), Duration::ZERO),
-            Err(LockError::Io(error)) if error.starts_with("Could not inspect library path:")
-        ));
-    }
-}

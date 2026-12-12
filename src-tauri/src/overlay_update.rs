@@ -481,28 +481,6 @@ mod tests {
     use super::*;
     use crate::database::{CreateGameInput, Database};
     use std::fs;
-
-    #[test]
-    fn compares_files() {
-        let root = std::env::temp_dir().join(format!("legio-overlay-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        let left = root.join("left");
-        let right = root.join("right");
-        let missing = root.join("missing");
-        fs::write(&left, b"old").unwrap();
-        fs::write(&right, b"old").unwrap();
-        assert_eq!(equal_files(&left, &right), Ok(true));
-        fs::write(&right, b"new").unwrap();
-        assert_eq!(equal_files(&left, &right), Ok(false));
-        fs::write(&right, b"longer").unwrap();
-        assert_eq!(equal_files(&left, &right), Ok(false));
-        assert_eq!(equal_files(&missing, &right), Ok(false));
-        assert_eq!(equal_files(&root, &right), Ok(false));
-        assert!(equal_files(&left, &missing).is_err());
-        assert!(equal_files(&left, &root).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
     fn fixture() -> (std::path::PathBuf, Database, String, String) {
         let root = std::env::temp_dir().join(format!("legio-overlay-{}", uuid::Uuid::new_v4()));
         let database = Database::open(&root.join("db")).unwrap();

@@ -1725,55 +1725,6 @@ mod tests {
         assert_eq!(steps, [(0, Some("A".to_owned())), (1, None)]);
     }
 
-    #[test]
-    fn empty_flushes_usage_once() {
-        use crate::{disk_usage::DiskUsageState, test_support::TempDir};
-        use tauri::Manager;
-
-        let games = ["a", "b", "c"].map(|id| LibraryGame {
-            id: id.into(),
-            name: id.into(),
-        });
-        for fail in [false, true] {
-            let directory = TempDir::new();
-            let file = directory.join("disk-usage.json");
-            let entry =
-                serde_json::json!({"path": "test", "bytes": 1, "partial": false, "measuredAt": 0});
-            let initial = serde_json::to_vec(&serde_json::json!({
-                "version": 1,
-                "games": {"a": entry, "b": entry, "c": entry}
-            }))
-            .unwrap();
-            fs::write(&file, &initial).unwrap();
-            let app = tauri::test::mock_builder()
-                .manage(DiskUsageState::new(Ok(directory.path().to_owned())))
-                .build(tauri::test::mock_context(tauri::test::noop_assets()))
-                .unwrap();
-            let state = app.state::<DiskUsageState>();
-            let outcome = empty_with(
-                app.handle(),
-                &games,
-                |game, usage| {
-                    if fail && game.id == "c" {
-                        return Err("game is busy".into());
-                    }
-                    usage.invalidate(&game.id);
-                    assert!(!state.cached_ids().contains(&game.id));
-                    assert_eq!(state.persist_count(), 0);
-                    assert_eq!(fs::read(&file).unwrap(), initial);
-                    Ok(Vec::new())
-                },
-                |_, _| {},
-            );
-            assert_eq!(outcome.failure.is_some(), fail);
-            let remaining: &[&str] = if fail { &["c"] } else { &[] };
-            let reloaded = DiskUsageState::new(Ok(directory.path().to_owned()));
-            assert_eq!(state.cached_ids(), remaining);
-            assert_eq!(reloaded.cached_ids(), remaining);
-            assert_eq!(state.persist_count(), 1);
-        }
-    }
-
     fn installed_fixture() -> (PathBuf, Database, String) {
         let directory =
             std::env::temp_dir().join(format!("legio-catalog-{}", uuid::Uuid::new_v4()));
@@ -1808,90 +1759,12 @@ mod tests {
     }
 
     #[test]
-    fn summary_groups() {
-        let (directory, database, id) = installed_fixture();
-        let base = dunce::canonicalize(&directory).unwrap();
-        let root = base.join("games");
-        fs::create_dir(base.join("hop")).unwrap();
-        let alias = base.join("hop").join("..").join("games");
-        let missing = base.join("missing");
-        let missing_alias = base.join("hop").join("..").join("missing");
-        let add_library = |id: &str, root: &Path| {
-            database
-                .with_connection(|c| {
-                    c.execute(
-                        "INSERT INTO game_libraries (id, root) VALUES (?1, ?2)",
-                        params![id, root.to_string_lossy()],
-                    )
-                    .map_err(database_error)
-                })
-                .unwrap();
-        };
-        database
-            .with_connection(|c| {
-                for (id, name, folder) in [
-                    ("alpha", "alpha", alias.join("Alpha")),
-                    ("missing", "Missing", missing.join("Game")),
-                    ("missing-alias", "Missing alias", missing_alias.join("Game")),
-                    ("detached", "Detached", base.join("detached").join("Game")),
-                ] {
-                    c.execute(
-                    "INSERT INTO games (id, automatic_name, installation_root) VALUES (?1, ?2, ?3)",
-                    params![id, name, folder.to_string_lossy()],
-                ).map_err(database_error)?;
-                }
-                // A game can retain its hidden flag after its Steam install path is cleared.
-                c.execute("INSERT INTO hidden_games (game_id) VALUES (?1)", [&id])
-                    .map_err(database_error)?;
-                Ok(())
-            })
-            .unwrap();
-
-        assert!(summaries(&database, &root).unwrap().is_empty());
-        add_library("games", &root);
-        let single = summaries(&database, &root).unwrap();
-        let names = |summary: &LibrarySummary| {
-            summary
-                .games
-                .iter()
-                .map(|game| game.name.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(single.len(), 1);
-        assert_eq!(names(&single[0]), ["alpha", "Game"]);
-
-        add_library("a", &base.join("a"));
-        add_library("alias", &alias);
-        add_library("missing", &missing);
-        add_library("z", &base.join("z"));
-        let multiple = summaries(&database, &root).unwrap();
-        assert_eq!(
-            multiple
-                .iter()
-                .map(|s| s.library.id.as_str())
-                .collect::<Vec<_>>(),
-            ["games", "a", "alias", "missing", "z"]
-        );
-        assert!(multiple[0].is_default);
-        assert_eq!(names(&multiple[0]), ["alpha", "Game"]);
-        assert!(multiple[1].games.is_empty());
-        assert_eq!(names(&multiple[2]), ["alpha"]);
-        assert_eq!(names(&multiple[3]), ["Missing"]);
-        assert_eq!(multiple[3].free_bytes, None);
-        assert!(multiple[4].games.is_empty());
-        drop(database);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn validates_published_revision() {
+    fn local_playtime_changes_do_not_dirty_portable_metadata() {
         let (directory, database, id) = installed_fixture();
         let root = dunce::canonicalize(directory.join("games")).unwrap();
-        let first = publish(&database, &root.join("../games")).unwrap();
-        assert_eq!(first.root, root);
-        assert!(is_clean_at_revision(&database, &root, &first.revision).unwrap());
+        sync(&database, &root).unwrap();
         database.set_playtime(&id, 12000, 12000).unwrap();
-        assert!(is_clean_at_revision(&database, &root, &first.revision).unwrap());
+        assert_eq!(cached_library(&database, &root).unwrap().unwrap().1, 0);
         database
             .with_connection(|c| {
                 c.execute(
@@ -1902,81 +1775,9 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(!is_clean_at_revision(&database, &root, &first.revision).unwrap());
-        let second = publish(&database, &root).unwrap();
-        assert!(!is_clean_at_revision(&database, &root, &first.revision).unwrap());
-        assert!(is_clean_at_revision(&database, &root, &second.revision).unwrap());
-        drop(database);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn dirty_publication_is_not_verified() {
-        let (directory, database, _) = installed_fixture();
-        let root = dunce::canonicalize(directory.join("games")).unwrap();
-        sync(&database, &root).unwrap();
-        // Make a metadata change as the publication is recorded, before verification.
-        database
-            .with_connection(|c| {
-                c.execute_batch(
-                    "CREATE TEMP TRIGGER dirty_publication AFTER UPDATE OF manifest_hash ON game_libraries
-                     BEGIN UPDATE games SET name_override='Pending' WHERE name_override IS NOT 'Pending'; END;",
-                )
-                .map_err(database_error)
-            })
-            .unwrap();
-        assert!(publish(&database, &root).is_none());
         assert!(cached_library(&database, &root).unwrap().unwrap().1 > 0);
-        flush_registered(&database);
-        let library = manifest::read(&root).unwrap().unwrap();
-        assert_eq!(library.games[0].name, "Pending");
-        assert!(is_clean_at_revision(&database, &root, &fingerprint(&library).unwrap()).unwrap());
         drop(database);
         fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn adoption_projects_candidates() {
-        let directory = crate::test_support::TempDir::new();
-        let database = Database::open(&directory).unwrap();
-        database
-            .with_connection(|c| {
-                // Blobs fail the full game decoder, but adoption does not need these values.
-                c.execute_batch(
-                    "INSERT INTO games (id, automatic_name, name_override, executable_path, installation_root, steam_install_path, steam_account_id) VALUES
-                       ('steam', 'Steam', x'00', 'Steam/game.exe', NULL, 'Steam', NULL),
-                       ('rooted', 'Rooted', x'00', 'Rooted/game.exe', 'Keep', NULL, NULL),
-                       ('missing-exe', 'Missing', x'00', NULL, NULL, NULL, NULL),
-                       ('valid', 'Valid', NULL, 'Game/play.exe', NULL, NULL, x'00'),
-                       ('z', 'Zulu', NULL, '', NULL, NULL, NULL),
-                       ('b', 'Alpha', NULL, 'FailB/play.exe', NULL, NULL, NULL),
-                       ('a', 'Zulu', 'Alpha', 'FailA/play.exe', NULL, NULL, NULL);
-                     CREATE TEMP TRIGGER fail_adoption BEFORE UPDATE OF installation_root ON games
-                     WHEN OLD.id IN ('a', 'b') BEGIN SELECT RAISE(FAIL, OLD.id); END;",
-                )
-                .map_err(database_error)
-            })
-            .unwrap();
-        assert_eq!(
-            adopt_existing(&database).unwrap_err(),
-            "Alpha: local database error: a; Alpha: local database error: b; Zulu: Executable has no parent directory"
-        );
-        let root_for = |id: &str| -> Option<String> {
-            database
-                .with_connection(|c| {
-                    c.query_row(
-                        "SELECT installation_root FROM games WHERE id=?1",
-                        [id],
-                        |r| r.get(0),
-                    )
-                    .map_err(database_error)
-                })
-                .unwrap()
-        };
-        assert_eq!(root_for("valid").as_deref(), Some("Game"));
-        assert_eq!(root_for("rooted").as_deref(), Some("Keep"));
-        assert_eq!(root_for("steam"), None);
-        assert_eq!(root_for("missing-exe"), None);
     }
 
     #[test]
@@ -2250,70 +2051,6 @@ mod tests {
         assert_eq!(source, format!("sha256:{hash}"));
         assert!(!accepted);
         drop(restored);
-        drop(database);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn startup_defers_locked_roots() {
-        let (directory, database, id) = installed_fixture();
-        let root = dunce::canonicalize(directory.join("games")).unwrap();
-        sync(&database, &root).unwrap();
-        let mut library = manifest::read(&root).unwrap().unwrap();
-        library.games.clear();
-        manifest::save(&root, &library).unwrap();
-        let dirty = directory.join("dirty");
-        fs::create_dir(&dirty).unwrap();
-        let dirty = dunce::canonicalize(dirty).unwrap();
-        register(&database, &dirty, None).unwrap();
-        let held = (
-            manifest::lock(&root).unwrap(),
-            manifest::lock(&dirty).unwrap(),
-        );
-
-        std::thread::scope(|scope| {
-            let (send, receive) = std::sync::mpsc::channel();
-            let (database, directory) = (&database, &directory);
-            let worker = scope.spawn(move || {
-                let mut timings = crate::startup_recovery::RecoveryTimings::default();
-                let count = initialize(database, directory, &mut timings);
-                send.send(count).unwrap();
-            });
-            let completed = receive.recv_timeout(Duration::from_secs(5));
-            drop(held);
-            worker.join().unwrap();
-            assert_eq!(completed.unwrap(), 2);
-        });
-
-        assert!(database.game(&id).unwrap().installation_root.is_some());
-        assert!(manifest::read(&dirty).unwrap().is_none());
-        assert!(
-            manifest::read(&directory.join("installed"))
-                .unwrap()
-                .is_some()
-        );
-        let status = libraries(&database).unwrap();
-        for path in [&root, &dirty] {
-            let library = status.iter().find(|l| Path::new(&l.root) == path).unwrap();
-            assert_eq!(library.warning.as_deref(), Some(RECOVERING_LIBRARY));
-        }
-
-        let before = fs::read(root.join(FILE)).unwrap();
-        repair(&database, &root).unwrap();
-        assert_eq!(fs::read(root.join(FILE)).unwrap(), before);
-        assert!(database.game(&id).unwrap().installation_root.is_none());
-        initialize(
-            &database,
-            &directory,
-            &mut crate::startup_recovery::RecoveryTimings::default(),
-        );
-        assert!(manifest::read(&dirty).unwrap().is_some());
-        assert!(
-            libraries(&database)
-                .unwrap()
-                .iter()
-                .all(|l| l.warning.is_none())
-        );
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }

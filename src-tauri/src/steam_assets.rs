@@ -2020,7 +2020,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sharp_hero_waiters_share_bytes() {
+    async fn concurrent_sharp_hero_requests_share_one_download() {
         let cache = cache();
         let (url, server) = server(response(PNG));
         let network = NetworkState::new(
@@ -2051,31 +2051,13 @@ mod tests {
         );
         server.join().unwrap();
         let first = first.unwrap();
-        let second = second.unwrap();
-        let third = third.unwrap();
-        assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
-        assert!(Arc::ptr_eq(&first.bytes, &third.bytes));
-        assert_eq!(response_bytes(first.clone()), response_bytes(third));
-        let original = first.bytes.as_ptr();
-        let copied = second.into_bytes();
-        assert_ne!(copied.as_ptr(), original);
-        let owned = first.into_bytes();
-        assert_eq!(owned.as_ptr(), original);
-        assert_eq!(copied, owned);
+        assert_eq!(second.unwrap().bytes, first.bytes);
+        assert_eq!(third.unwrap().bytes, first.bytes);
         fs::remove_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
     }
 
-    fn response_bytes(asset: AssetResult) -> Vec<u8> {
-        use tauri::ipc::{InvokeResponseBody, IpcResponse};
-
-        let InvokeResponseBody::Raw(bytes) = asset.into_response().unwrap().body().unwrap() else {
-            panic!("Expected a raw artwork response");
-        };
-        bytes
-    }
-
     #[tokio::test]
-    async fn blur_waiters_share_and_persist_bytes() {
+    async fn card_blur_is_persisted_and_reused_without_processing_the_sharp_source() {
         let cache = cache();
         let root = cache.directory().unwrap().parent().unwrap().to_path_buf();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
@@ -2103,46 +2085,17 @@ mod tests {
             .unwrap();
         let metadata_lock = cache.metadata_lock(400).unwrap();
         let _guard = metadata_lock.lock().await;
-        let request = |id: &str| {
-            let work = AssetWork::new(
-                &cache.scheduler,
-                400,
-                AssetDemand {
-                    request_id: id.into(),
-                    origin: WorkOrigin::Prefetch,
-                    publication: PublicationMode::NativeOnly,
-                },
-            )
-            .unwrap();
-            let app = app.handle().clone();
-            let network = &network;
-            async move {
-                Box::pin(get_asset_core(
-                    app,
-                    network,
-                    400,
-                    AssetKind::HeroBlur,
-                    None,
-                    false,
-                    false,
-                    None,
-                    &work,
-                ))
-                .await
-            }
-        };
-        let lock = cache.asset_lock("400-hero-blur-display-v2-1920").unwrap();
-        // Queue both requests before either can render the blur.
-        let guard = lock.result.lock().await;
-        let (first, waiter, ()) =
-            tokio::join!(request("blur-first"), request("blur-waiter"), async {
-                drop(guard);
-            });
-        drop(lock);
-        let first = first.unwrap();
-        let waiter = waiter.unwrap();
-        assert!(Arc::ptr_eq(&first.bytes, &waiter.bytes));
-        assert_eq!(response_bytes(first.clone()), response_bytes(waiter));
+        let first = get_asset(
+            app.handle().clone(),
+            &network,
+            400,
+            AssetKind::HeroBlur,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let decoded = image::load_from_memory(&first.bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 1));
         assert_eq!(

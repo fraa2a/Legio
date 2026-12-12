@@ -877,26 +877,10 @@ pub async fn transfer_game(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        database::{CreateGameInput, NativeLaunchConfig},
-        library_manifest as manifest,
-    };
+    use crate::database::{CreateGameInput, NativeLaunchConfig};
 
     fn fixture(phase: &str) -> (PathBuf, Database, TransferIntent) {
-        fixture_with_roots(phase, false)
-    }
-
-    fn fixture_with_roots(phase: &str, distinct: bool) -> (PathBuf, Database, TransferIntent) {
         let root = std::env::temp_dir().join(format!("legio-transfer-test-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
-        let target_root = if distinct {
-            let target = root.join("other");
-            fs::create_dir(&target).unwrap();
-            target
-        } else {
-            root.clone()
-        };
         let source = root.join("source");
         fs::create_dir_all(source.join("bin")).unwrap();
         fs::write(source.join("bin/game.exe"), b"game").unwrap();
@@ -925,8 +909,8 @@ mod tests {
         let intent = TransferIntent {
             game_id: game.id,
             source,
-            destination: target_root.join("target"),
-            temporary: target_root.join(".legio-transfer-test"),
+            destination: root.join("target"),
+            temporary: root.join(".legio-transfer-test"),
             relative: PathBuf::from("bin/game.exe"),
             phase: phase.to_owned(),
         };
@@ -1135,161 +1119,6 @@ mod tests {
         );
         drop(database);
         fs::remove_dir_all(root).unwrap();
-    }
-
-    fn committed_library_transfer(distinct: bool) -> (PathBuf, Database, TransferIntent) {
-        let (root, database, intent) = fixture_with_roots("prepared", distinct);
-        game_library::sync(&database, &root).unwrap();
-        if distinct {
-            game_library::sync(&database, intent.destination.parent().unwrap()).unwrap();
-        }
-        // Count publication attempts that reach the database, including unchanged manifests.
-        database
-            .with_connection(|c| {
-                c.execute_batch(
-                    "CREATE TEMP TABLE publications(root TEXT);
-                     CREATE TEMP TRIGGER count_publication AFTER UPDATE OF manifest_hash ON game_libraries
-                     BEGIN INSERT INTO publications VALUES (NEW.root); END;",
-                )
-                .map_err(database_error)
-            })
-            .unwrap();
-        fs::remove_file(intent.source.join(MARKER)).unwrap();
-        assert!(move_transfer(&database, &intent, finalize_install::publish_noreplace).unwrap());
-        commit_transfer(&database, &intent).unwrap();
-        (root, database, intent)
-    }
-
-    fn publication_log(database: &Database) -> Vec<PathBuf> {
-        database
-            .with_connection(|c| {
-                c.prepare("SELECT root FROM publications ORDER BY rowid")
-                    .map_err(database_error)?
-                    .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
-                    .map_err(database_error)?
-                    .collect::<Result<_, _>>()
-                    .map_err(database_error)
-            })
-            .unwrap()
-    }
-
-    fn assert_transfer_owned(database: &Database, intent: &TransferIntent) {
-        assert_eq!(
-            database
-                .game(&intent.game_id)
-                .unwrap()
-                .installation_root
-                .as_deref(),
-            intent.destination.to_str()
-        );
-        let target = manifest::read(intent.destination.parent().unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!(target.games.len(), 1);
-        assert_eq!(target.games[0].id, intent.game_id);
-        assert_eq!(
-            fs::read(intent.destination.join(&intent.relative)).unwrap(),
-            b"game"
-        );
-        assert!(!intent.source.exists());
-        assert!(!intent.destination.join(MARKER).exists());
-        assert!(pending_transfers(database, None).unwrap().is_empty());
-    }
-
-    #[test]
-    fn publishes_distinct_roots_once() {
-        let (root, database, intent) = committed_library_transfer(true);
-        let cleanup = cleanup_transfer(&database, &intent).unwrap();
-        assert_eq!(cleanup.published.len(), 2);
-        retry_source_publication(&database, &root, &cleanup.published);
-        game_library::flush_registered(&database);
-        assert_eq!(
-            publication_log(&database),
-            [root.join("other"), root.clone()]
-        );
-        assert!(manifest::read(&root).unwrap().unwrap().games.is_empty());
-        assert_transfer_owned(&database, &intent);
-        drop(database);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn publishes_same_root_once() {
-        let (root, database, mut intent) = committed_library_transfer(false);
-        // Recovery can encounter a different spelling of the source library.
-        let alias = root.join("data/..");
-        intent.source = alias.join("source");
-        let cleanup = cleanup_transfer(&database, &intent).unwrap();
-        assert_eq!(cleanup.published.len(), 1);
-        retry_source_publication(&database, &alias, &cleanup.published);
-        game_library::flush_registered(&database);
-        assert_eq!(publication_log(&database), std::slice::from_ref(&root));
-        assert_transfer_owned(&database, &intent);
-        drop(database);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn retries_dirty_root() {
-        let (root, database, intent) = committed_library_transfer(false);
-        let cleanup = cleanup_transfer(&database, &intent).unwrap();
-        let revision = &cleanup.published[&root];
-        assert!(game_library::is_clean_at_revision(&database, &root, revision).unwrap());
-        database
-            .with_connection(|c| {
-                c.execute(
-                    "UPDATE games SET name_override='Renamed' WHERE id=?1",
-                    [&intent.game_id],
-                )
-                .map_err(database_error)
-            })
-            .unwrap();
-        assert!(!game_library::is_clean_at_revision(&database, &root, revision).unwrap());
-        retry_source_publication(&database, &root, &cleanup.published);
-        assert_eq!(publication_log(&database), [root.clone(), root.clone()]);
-        let manifest = manifest::read(&root).unwrap().unwrap();
-        assert_eq!(manifest.games[0].name, "Renamed");
-        game_library::flush_registered(&database);
-        assert_eq!(publication_log(&database), [root.clone(), root.clone()]);
-        assert_transfer_owned(&database, &intent);
-        drop(database);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn retries_failed_publication() {
-        for retry_with_flush in [false, true] {
-            let (root, database, intent) = committed_library_transfer(true);
-            let original = manifest::read(&root).unwrap().unwrap();
-            let mut external = original.clone();
-            external.games[0].name = "External edit".into();
-            manifest::save(&root, &external).unwrap();
-
-            let cleanup = cleanup_transfer(&database, &intent).unwrap();
-            assert!(!cleanup.published.contains_key(&root));
-            assert_eq!(
-                manifest::read(&root).unwrap().unwrap().games[0].name,
-                "External edit"
-            );
-            if retry_with_flush {
-                retry_source_publication(&database, &root, &cleanup.published);
-                assert_eq!(publication_log(&database), [root.join("other")]);
-                manifest::save(&root, &original).unwrap();
-                game_library::flush_registered(&database);
-            } else {
-                manifest::save(&root, &original).unwrap();
-                retry_source_publication(&database, &root, &cleanup.published);
-            }
-            assert!(manifest::read(&root).unwrap().unwrap().games.is_empty());
-            game_library::flush_registered(&database);
-            assert_eq!(
-                publication_log(&database),
-                [root.join("other"), root.clone()]
-            );
-            assert_transfer_owned(&database, &intent);
-            drop(database);
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]

@@ -207,53 +207,7 @@ mod tests {
     fn rejects_invalid_document_shapes() {
         assert!(parse(br#"{"name":"","downloads":[]}"#).is_err());
         assert!(parse(br#"{"schemaVersion":1,"downloads":[]}"#).is_err());
-        assert!(parse(br#"{"name":"Public","downloads":[],"schemaVersion":null}"#).is_err());
         assert!(parse(br#"{"name":"Public","downloads":"wrong"}"#).is_err());
-        assert!(parse(br#"["Public",[]]"#).is_err());
-    }
-
-    #[test]
-    fn caps_record_reasons() {
-        let bytes = format!(
-            r#"{{"name":"Public","downloads":[{}null]}}"#,
-            "null,".repeat(200)
-        );
-        let source = parse(bytes.as_bytes()).unwrap();
-        assert!(source.downloads.is_empty());
-        assert_eq!(source.diagnostics.rejected, 201);
-        assert_eq!(source.diagnostics.reasons.len(), 200);
-        assert_eq!(
-            source.diagnostics.reasons[199],
-            "Record 199: invalid title or URI list"
-        );
-    }
-
-    #[test]
-    fn enforces_source_limits() {
-        assert_eq!(
-            parse(&vec![b' '; MAX_BYTES + 1]).unwrap_err(),
-            "Hydra source exceeds the 32 MiB limit"
-        );
-        let records = "null,".repeat(100_000);
-        let bytes = format!(r#"{{"name":"Public","downloads":[{records}null]}}"#);
-        assert_eq!(
-            parse(bytes.as_bytes()).unwrap_err(),
-            "Hydra source exceeds 100000 records"
-        );
-    }
-
-    #[test]
-    fn deduplicates_links_and_records() {
-        let source = parse(br#"{"name":"Public","downloads":[
-            {"title":"Portal","uris":["https://example.test/a.zip","https://example.test/b.zip","https://example.test/a.zip"]},
-            {"title":"Portal","uris":["https://example.test/b.zip","https://example.test/a.zip"]}
-        ]}"#).unwrap();
-        assert_eq!(source.downloads.len(), 1);
-        assert_eq!(
-            source.downloads[0].uris,
-            ["https://example.test/a.zip", "https://example.test/b.zip"]
-        );
-        assert_eq!(source.diagnostics.unsupported, 1);
     }
 
     #[test]

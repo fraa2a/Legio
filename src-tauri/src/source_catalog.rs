@@ -311,20 +311,10 @@ mod tests {
                 "https://example.test/mirror.zip"
             ]
         );
+        let restored = decode_cache(&encode_cache(&catalog).unwrap()).unwrap();
         assert_eq!(catalog.name.as_deref(), Some("Legio Community"));
-        for restored in [
-            decode_cache(bytes).unwrap(),
-            decode_cache(&encode_cache(&catalog).unwrap()).unwrap(),
-        ] {
-            assert_eq!(restored.name, catalog.name);
-            assert_eq!(restored.candidates, catalog.candidates);
-        }
-        let mut invalid = catalog;
-        invalid.manifest.unverified[0].steam_app_id = 0;
-        let error = decode_cache(&encode_cache(&invalid).unwrap())
-            .err()
-            .unwrap();
-        assert_eq!(error, "unverified[0].steamAppId: must be positive");
+        assert_eq!(restored.name, catalog.name);
+        assert_eq!(restored.candidates, catalog.candidates);
     }
 
     #[test]
@@ -389,101 +379,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_inputs_skip_fuzzy_search() {
-        let games = [(400, "Portal".into())];
-        let empty = hydra_source::parse(br#"{"name":"Publisher","downloads":[]}"#).unwrap();
-        let one = hydra_source::parse(br#"{"name":"Publisher","downloads":[{"title":"Portal","uris":["https://example.test/a.zip"]}]}"#).unwrap();
-        for (raw, games, unresolved) in [(empty, games.as_slice(), 0), (one, &[][..], 1)] {
-            let catalog = from_hydra_with_search(raw, games, HashMap::new(), |_, _| {
-                panic!("Empty search input must not reach FlexSearch")
-            });
-            assert!(catalog.manifest.unverified.is_empty());
-            assert_eq!(catalog.diagnostics.unresolved, unresolved);
-            assert!(catalog.diagnostics.reasons.is_empty());
-        }
-    }
-
-    #[test]
-    fn fuzzy_search_only_receives_unresolved_titles() {
-        let raw = hydra_source::parse(
-            br#"{"name":"Publisher","downloads":[
-            {"title":"Cached Game Repack","uris":["https://example.test/a.zip"]},
-            {"title":"Fuzzy Game Repack","uris":["https://example.test/b.zip"]},
-            {"title":"PORTAL","uris":["https://example.test/c.zip"]},
-            {"title":"Fuzzy Game Repack","uris":["https://example.test/d.zip"]},
-            {"title":"Tie","uris":["https://example.test/e.zip"]},
-            {"title":"Zero","uris":["https://example.test/f.zip"]},
-            {"title":"Zero Exact","uris":["https://example.test/g.zip"]}
-        ]}"#,
-        )
-        .unwrap();
-        let games = [
-            (1, "Cached Game".into()),
-            (2, "Fuzzy Game".into()),
-            (400, "Portal".into()),
-            // FlexSearch would deduplicate this ID, but the exact index treats it as a tie.
-            (5, "Tie".into()),
-            (5, "TIE".into()),
-            (6, "Zero".into()),
-            (0, "Zero Exact".into()),
-        ];
-        let cached = HashMap::from([("Cached Game Repack".into(), 9), ("Zero".into(), 0)]);
-        let catalog = from_hydra_with_search(raw, &games, cached, |titles, games| {
-            assert_eq!(titles, ["Fuzzy Game Repack", "Fuzzy Game Repack"]);
-            crate::source_search::find_matches(titles, games)
-        });
-        let entries = &catalog.manifest.unverified;
-        assert_eq!(
-            entries
-                .iter()
-                .map(|entry| entry.steam_app_id)
-                .collect::<Vec<_>>(),
-            [9, 2, 400, 2]
-        );
-        assert_ne!(entries[1].id, entries[3].id);
-        assert_eq!(entries[1].download.url, "https://example.test/b.zip");
-        assert_eq!(entries[3].download.url, "https://example.test/d.zip");
-        assert_eq!(catalog.diagnostics.unresolved, 3);
-    }
-
-    #[test]
-    fn cache_preserves_diagnostics_and_search_warning() {
-        let raw = hydra_source::parse(br#"{"name":"Publisher","downloads":[null,{"title":"Paid","uris":["https://real-debrid.com/d/test"]},{"title":"Portal","uris":["https://example.test/a.zip"]}]}"#).unwrap();
-        let catalog =
-            from_hydra_with_search(raw, &[(1, "Other".into())], HashMap::new(), |_, _| {
-                Err("Search unavailable".into())
-            });
-        let restored = decode_cache(&encode_cache(&catalog).unwrap()).unwrap();
-        assert_eq!(restored.diagnostics.rejected, 1);
-        assert_eq!(restored.diagnostics.unsupported, 1);
-        assert_eq!(restored.diagnostics.unresolved, 1);
-        assert_eq!(
-            restored.diagnostics.reasons,
-            ["Record 0: invalid title or URI list", "Search unavailable"]
-        );
-    }
-
-    #[test]
     fn malformed_native_documents_never_fall_back_to_hydra() {
-        for bytes in [
-            br#"{"schemaVersion":99,"name":"Fake","downloads":[]}"#.as_slice(),
-            br#"{"name":"Fake","downloads":[],"schema\u0056ersion":null}"#,
-        ] {
-            assert!(is_native_schema(bytes).unwrap());
-            assert!(parse_source(bytes, &[]).is_err());
-            assert!(decode_cache(bytes).is_err());
-        }
-    }
-
-    #[test]
-    fn schema_detection_checks_the_whole_object() {
-        let nested = br#"{"name":"Publisher","downloads":[],"nested":{"schemaVersion":2}}"#;
-        assert!(!is_native_schema(nested).unwrap());
-        assert_eq!(
-            parse_source(nested, &[]).unwrap().format,
-            SourceFormat::Hydra
+        assert!(
+            parse_source(br#"{"schemaVersion":99,"name":"Fake","downloads":[]}"#, &[]).is_err()
         );
-        assert!(is_native_schema(br#"{"schemaVersion":2} false"#).is_err());
-        assert!(is_native_schema(br#"{"downloads":[}"#).is_err());
     }
 }

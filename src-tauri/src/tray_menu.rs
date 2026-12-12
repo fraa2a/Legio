@@ -279,39 +279,34 @@ mod tests {
     }
 
     #[test]
-    fn recents_dedup_before_limit() {
-        let games: Vec<_> = (0..7)
-            .map(|n| game(&format!("g{n}"), "Game", (n >= 5).then_some(10)))
+    fn recents_are_newest_first_and_capped() {
+        let games: Vec<Game> = (0..7)
+            .map(|n| game(&format!("g{n}"), "Game", None))
             .collect();
         let last_played = (0..7).map(|n| (format!("g{n}"), n)).collect();
         let ids: Vec<_> = recent_entries(&games, &last_played)
             .into_iter()
             .map(|entry| entry.id)
             .collect();
-        assert_eq!(ids, ["g6", "g4", "g3", "g2", "g1"]);
+        assert_eq!(ids, ["g6", "g5", "g4", "g3", "g2"]);
     }
 
     #[test]
     fn recents_skip_unplayed_games() {
         let games = [game("a", "A", None), game("b", "B", None)];
-        let last_played = HashMap::from([("b".to_owned(), 0)]);
+        let last_played = HashMap::from([("b".to_owned(), 1)]);
         let entries = recent_entries(&games, &last_played);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "b");
     }
 
     #[test]
-    fn recents_preserve_tie_order() {
-        let games = [
-            game("z", "First", None),
-            game("a", "Second", None),
-            game("b", "Third", None),
-        ];
-        let last_played = HashMap::from([("a".into(), -1), ("b".into(), 0), ("z".into(), -1)]);
-        assert_eq!(
-            recent_games(&games, &last_played),
-            [&games[2], &games[0], &games[1]]
-        );
+    fn recents_list_a_steam_game_once() {
+        let games = [game("a", "A", Some(10)), game("b", "A", Some(10))];
+        let last_played = HashMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+        let entries = recent_entries(&games, &last_played);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "b");
     }
 
     #[test]

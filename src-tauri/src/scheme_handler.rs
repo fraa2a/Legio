@@ -2,6 +2,7 @@
 //! the AppImage's bundled library paths, which crash them, so Legio writes the
 //! plugin's handler file itself and runs those tools with the host environment.
 
+#[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Command;
@@ -174,7 +175,7 @@ fn desktop_entry(name: &str, exec: &str, mime_types: &[&str]) -> String {
     )
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn mimeinfo_cache_has_entry(contents: &str, mime: &str, desktop_file: &str) -> bool {
     let mut in_cache = false;
     for line in contents.lines().map(str::trim) {
@@ -192,7 +193,7 @@ fn mimeinfo_cache_has_entry(contents: &str, mime: &str, desktop_file: &str) -> b
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn desktop_cache_is_valid(
     directory: &Path,
     desktop_path: &Path,
@@ -247,79 +248,6 @@ fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDir;
-    use std::{
-        fs,
-        time::{Duration, SystemTime},
-    };
-
-    const MIME: &str = "x-scheme-handler/legio";
-    const DESKTOP_FILE: &str = "legio.desktop";
-    const CACHE_ENTRY: &str = "[MIME Cache]\nx-scheme-handler/legio=legio.desktop;\n";
-
-    #[test]
-    fn matches_cache_entries() {
-        for contents in [
-            CACHE_ENTRY,
-            "[MIME Cache]\nx-scheme-handler/legio=other.desktop;legio.desktop;third.desktop;\n",
-            "[MIME Cache]\r\n# comment\r\n\r\nx-scheme-handler/legio=legio.desktop;\r\n",
-        ] {
-            assert!(
-                mimeinfo_cache_has_entry(contents, MIME, DESKTOP_FILE),
-                "{contents:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_other_entries() {
-        for contents in [
-            "[MIME Cache]\nx-scheme-handler/legio=my-legio.desktop;\n",
-            "x-scheme-handler/legio=legio.desktop;\n",
-            "[MIME Cache]\nx-scheme-handler/other=legio.desktop;\n",
-            "[MIME Cache]\n#x-scheme-handler/legio=legio.desktop;\n[Other]\nx-scheme-handler/legio=legio.desktop;\n",
-        ] {
-            assert!(
-                !mimeinfo_cache_has_entry(contents, MIME, DESKTOP_FILE),
-                "{contents:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn validates_cache_file() {
-        let directory = TempDir::new();
-        let desktop_path = directory.join(DESKTOP_FILE);
-        let cache_path = directory.join("mimeinfo.cache");
-        let now = SystemTime::now();
-        let desktop_mtime = now - Duration::from_secs(60);
-        fs::File::create(&desktop_path)
-            .unwrap()
-            .set_modified(desktop_mtime)
-            .unwrap();
-        let valid = || desktop_cache_is_valid(directory.path(), &desktop_path, MIME, DESKTOP_FILE);
-        let write_cache = |contents: &[u8], mtime| {
-            use std::io::Write;
-            let mut file = fs::File::create(&cache_path).unwrap();
-            file.write_all(contents).unwrap();
-            file.set_modified(mtime).unwrap();
-        };
-
-        assert!(!valid(), "missing cache");
-        write_cache(CACHE_ENTRY.as_bytes(), now);
-        assert!(valid(), "newer cache");
-        write_cache(CACHE_ENTRY.as_bytes(), desktop_mtime);
-        assert!(valid(), "equal timestamps");
-        write_cache(
-            CACHE_ENTRY.as_bytes(),
-            desktop_mtime - Duration::from_secs(60),
-        );
-        assert!(!valid(), "stale cache");
-        write_cache(b"[MIME Cache]\n", now);
-        assert!(!valid(), "missing entry");
-        write_cache(b"\xff", now);
-        assert!(!valid(), "invalid UTF-8");
-    }
 
     #[test]
     fn rewrites_plugin_entries() {

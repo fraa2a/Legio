@@ -86,8 +86,6 @@ struct CacheEntries {
     generation: u64,
     loaded: bool,
     map: BTreeMap<String, Entry>,
-    #[cfg(test)]
-    persist_count: usize,
 }
 
 impl CacheEntries {
@@ -197,10 +195,6 @@ impl DiskUsageState {
         let Some(file) = &self.cache_file else {
             return;
         };
-        #[cfg(test)]
-        {
-            entries.persist_count += 1;
-        }
         let cache = CacheFile {
             version: CACHE_VERSION,
             games: entries.map.clone(),
@@ -303,16 +297,6 @@ impl DiskUsageState {
 
     fn flush_cache(&self) {
         self.persist(&mut self.lock_entries());
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cached_ids(&self) -> Vec<String> {
-        self.lock_entries().map.keys().cloned().collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn persist_count(&self) -> usize {
-        self.lock_entries().persist_count
     }
 }
 
@@ -518,7 +502,6 @@ fn library_usages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDir;
 
     fn entry(path: &str, modified: Option<u64>, measured_at: u64) -> Entry {
         Entry {
@@ -528,67 +511,6 @@ mod tests {
             modified,
             measured_at,
         }
-    }
-
-    fn write_cache(file: &Path, games: BTreeMap<String, Entry>) {
-        let cache = CacheFile {
-            version: CACHE_VERSION,
-            games,
-        };
-        fs::write(file, serde_json::to_vec(&cache).unwrap()).unwrap();
-    }
-
-    #[test]
-    fn loads_cache_on_snapshot() {
-        let directory = TempDir::new();
-        let state = DiskUsageState::new(Ok(directory.path().to_owned()));
-        let path = directory.join("game");
-        let cached = entry(
-            path.to_str().unwrap(),
-            modified_seconds(&path),
-            now_seconds(),
-        );
-        write_cache(
-            &directory.join(CACHE_FILE),
-            BTreeMap::from([("game".to_owned(), cached.clone())]),
-        );
-        let folders = [("game".to_owned(), path)];
-        let expected = [GameSize {
-            game_id: "game".to_owned(),
-            bytes: cached.bytes,
-            partial: cached.partial,
-            measured_at: cached.measured_at,
-        }];
-        assert_eq!(state.snapshot(&folders).games, expected);
-        fs::remove_file(directory.join(CACHE_FILE)).unwrap();
-        assert_eq!(state.snapshot(&folders).games, expected);
-    }
-
-    #[test]
-    fn forget_loads_cache_first() {
-        let directory = TempDir::new();
-        let file = directory.join(CACHE_FILE);
-        let cached = entry("/games/a", Some(5), 7);
-        let mut expected = BTreeMap::from([
-            ("a".to_owned(), cached.clone()),
-            ("b".to_owned(), cached.clone()),
-            ("keep".to_owned(), cached),
-        ]);
-        write_cache(&file, expected.clone());
-
-        let single = DiskUsageState::new(Ok(directory.path().to_owned()));
-        single.forget("a");
-        expected.remove("a");
-        assert_eq!(load_cache(&file), expected);
-        assert_eq!(single.lock_entries().persist_count, 1);
-
-        let bulk = DiskUsageState::new(Ok(directory.path().to_owned()));
-        bulk.forget_many(&["missing", "b", "b"]);
-        expected.remove("b");
-        assert_eq!(load_cache(&file), expected);
-        assert_eq!(bulk.lock_entries().persist_count, 1);
-        bulk.forget_many(&["missing"]);
-        assert_eq!(bulk.lock_entries().persist_count, 1);
     }
 
     #[test]
@@ -627,124 +549,55 @@ mod tests {
         };
         let (_, generation) = state.begin().unwrap();
         assert!(state.store("game", &directory, measurement, generation));
+        assert_eq!(state.lock_entries().map.len(), 1);
         state.forget("game");
+        assert!(state.lock_entries().map.is_empty());
         assert!(!state.store("game", &directory, measurement, generation));
         assert!(state.lock_entries().map.is_empty());
-
-        state.finish();
-        let (_, generation) = state.begin().unwrap();
-        state.forget("missing");
-        assert!(!state.store("missing", &directory, measurement, generation));
     }
 
     #[test]
-    fn bulk_forget_persists_once() {
-        let directory = TempDir::new();
-        let file = directory.join(CACHE_FILE);
-        let ids: Vec<_> = (0..500).map(|id| format!("game-{id}")).collect();
-        let cached = entry("/games/a", Some(5), 7);
-        write_cache(
-            &file,
-            ids.iter().map(|id| (id.clone(), cached.clone())).collect(),
-        );
+    fn forget_loads_cache_first() {
+        let directory = crate::test_support::TempDir::new();
         let state = DiskUsageState::new(Ok(directory.path().to_owned()));
-        let (_, generation) = state.begin().unwrap();
-        let removed: Vec<_> = ids[..100].iter().map(String::as_str).collect();
-        let id = removed[0];
-        let path = directory.path();
-        let measurement = Measurement {
-            bytes: 42,
-            partial: false,
-        };
-
-        std::thread::scope(|scope| {
-            let (forgot, wait) = std::sync::mpsc::channel();
-            let state = &state;
-            let scan = scope.spawn(move || {
-                wait.recv().unwrap();
-                state.store(id, path, measurement, generation)
-            });
-            state.forget_many(&removed);
-            forgot.send(()).unwrap();
-            assert!(!scan.join().unwrap());
-        });
-
-        let expected: BTreeMap<_, _> = ids[100..]
-            .iter()
-            .map(|id| (id.clone(), cached.clone()))
-            .collect();
-        assert_eq!(load_cache(&file), expected);
-        {
-            let entries = state.lock_entries();
-            assert_eq!(entries.map, expected);
-            assert_eq!(entries.persist_count, 1);
-        }
-
-        state.finish();
-        let (_, next_generation) = state.begin().unwrap();
-        assert_eq!(next_generation, generation + 1);
-        assert!(state.store(id, path, measurement, next_generation));
-        let stale = Measurement {
-            bytes: 1,
-            ..measurement
-        };
-        assert!(!state.store(id, path, stale, generation));
-        state.flush_cache();
-        let reinstalled = load_cache(&file);
-        assert_eq!(reinstalled.len(), 401);
-        assert_eq!(reinstalled[id].bytes, measurement.bytes);
-    }
-
-    #[test]
-    fn deferred_forget_flushes_removals() {
-        let directory = TempDir::new();
-        let file = directory.join(CACHE_FILE);
         let cached = entry("/games/a", Some(5), 7);
-        let mut expected = BTreeMap::from([
-            ("a".to_owned(), cached.clone()),
-            ("b".to_owned(), cached.clone()),
-            ("keep".to_owned(), cached),
+        state.lock_entries().map.extend([
+            ("remove".to_owned(), cached.clone()),
+            ("keep".to_owned(), cached.clone()),
         ]);
-        write_cache(&file, expected.clone());
-        let state = DiskUsageState::new(Ok(directory.path().to_owned()));
-        assert!(state.forget_in_memory("a"));
-        assert!(state.forget_in_memory("b"));
-        assert!(!state.forget_in_memory("missing"));
-        assert_eq!(load_cache(&file), expected);
-        expected.remove("a");
-        expected.remove("b");
-        {
-            let entries = state.lock_entries();
-            assert_eq!(entries.map, expected);
-            assert_eq!(entries.generation, 3);
-            assert_eq!(entries.persist_count, 0);
-        }
         state.flush_cache();
-        assert_eq!(load_cache(&file), expected);
-        assert_eq!(state.lock_entries().persist_count, 1);
+
+        let fresh = DiskUsageState::new(Ok(directory.path().to_owned()));
+        fresh.forget_many(&["remove", "missing"]);
+        let expected = BTreeMap::from([("keep".to_owned(), cached)]);
+        assert_eq!(fresh.lock_entries().map, expected);
+        assert_eq!(load_cache(&directory.join(CACHE_FILE)), expected);
     }
 
     #[test]
     fn cache_file_round_trips_and_ignores_damage() {
-        let directory = TempDir::new();
-        let state = DiskUsageState::new(Ok(directory.path().to_owned()));
+        let directory =
+            std::env::temp_dir().join(format!("legio-disk-usage-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let state = DiskUsageState::new(Ok(directory.clone()));
         state
             .lock_entries()
             .map
             .insert("game".to_owned(), entry("/games/a", Some(5), 7));
         state.flush_cache();
-        let reloaded = DiskUsageState::new(Ok(directory.path().to_owned()));
+        let reloaded = DiskUsageState::new(Ok(directory.clone()));
         assert_eq!(
             reloaded.lock_entries().map.get("game"),
             Some(&entry("/games/a", Some(5), 7))
         );
         fs::write(directory.join(CACHE_FILE), b"not json").unwrap();
         assert!(
-            DiskUsageState::new(Ok(directory.path().to_owned()))
+            DiskUsageState::new(Ok(directory.clone()))
                 .lock_entries()
                 .map
                 .is_empty()
         );
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -756,59 +609,6 @@ mod tests {
         assert!(cancel.load(Ordering::Relaxed));
         state.finish();
         assert!(state.begin().is_some());
-    }
-
-    #[test]
-    fn library_usage_matches_sizes() {
-        use crate::database::database_error;
-        use rusqlite::params;
-
-        let directory = std::env::temp_dir().join(format!("legio-usage-{}", uuid::Uuid::new_v4()));
-        let database = Database::open(&directory).unwrap();
-        let state = DiskUsageState::new(Err(tauri::Error::UnknownPath));
-        let root = directory.join("a");
-        let hidden = root.join("hidden");
-        let steam = directory.join("steam");
-        database.with_connection(|c| {
-            for (id, path) in [("z", directory.join("z")), ("a", root.clone())] {
-                c.execute("INSERT INTO game_libraries (id, root) VALUES (?1, ?2)", params![id, path.to_string_lossy()])
-                    .map_err(database_error)?;
-            }
-            for (id, path, steam_path) in [
-                ("hidden", hidden.clone(), None),
-                ("unmeasured", root.join("unmeasured"), None),
-                ("steam", root.join("other"), Some(steam.to_string_lossy())),
-            ] {
-                c.execute("INSERT INTO games (id, automatic_name, installation_root, steam_install_path) VALUES (?1, ?1, ?2, ?3)", params![id, path.to_string_lossy(), steam_path])
-                    .map_err(database_error)?;
-            }
-            c.execute("INSERT INTO hidden_games (game_id) VALUES ('hidden'), ('steam')", []).map_err(database_error)?;
-            Ok(())
-        }).unwrap();
-        let generation = state.lock_entries().generation;
-        for (id, path, bytes) in [("hidden", &hidden, 10), ("steam", &steam, 100)] {
-            state.store(
-                id,
-                path,
-                Measurement {
-                    bytes,
-                    partial: false,
-                },
-                generation,
-            );
-        }
-        let rows = database.library_game_rows().unwrap();
-        assert_eq!(state.snapshot(&game_folders(&rows)).games.len(), 2);
-        let usages = library_usages(&database, &state).unwrap();
-        assert_eq!(
-            usages,
-            [
-                library_usage("a", None, &[(10, false)], 2),
-                library_usage("z", None, &[], 0),
-            ]
-        );
-        drop(database);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

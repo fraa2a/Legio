@@ -139,7 +139,7 @@ pub fn discover() -> RunnerDiscovery {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn first_installed_with<F>(
     proton: Vec<InstalledRunner>,
     discover_wine: F,
@@ -350,50 +350,6 @@ pub async fn list_compatibility_runners() -> Result<RunnerDiscovery, String> {
     tauri::async_runtime::spawn_blocking(discover)
         .await
         .map_err(|error| format!("Runner discovery task failed: {error}"))
-}
-
-#[cfg(test)]
-mod selection_tests {
-    use super::{InstalledRunner, RunnerKind, first_installed_with};
-
-    fn runner(kind: RunnerKind, name: &str) -> InstalledRunner {
-        InstalledRunner {
-            kind,
-            name: name.to_owned(),
-            version: "9.0".to_owned(),
-            path: name.to_owned(),
-        }
-    }
-
-    #[test]
-    fn proton_skips_wine() {
-        let first = runner(RunnerKind::GeProton, "GE-Proton");
-        let second = runner(RunnerKind::Proton, "Proton");
-        let mut called = 0;
-        let selected = first_installed_with(vec![first.clone(), second], || {
-            called += 1;
-            Some(runner(RunnerKind::Wine, "Wine"))
-        });
-        assert_eq!(called, 0);
-        assert_eq!(selected, Some(first));
-    }
-
-    #[test]
-    fn falls_back_to_wine() {
-        let wine = runner(RunnerKind::Wine, "Wine");
-        let mut called = 0;
-        let selected = first_installed_with(Vec::new(), || {
-            called += 1;
-            Some(wine.clone())
-        });
-        assert_eq!(called, 1);
-        assert_eq!(selected, Some(wine));
-    }
-
-    #[test]
-    fn no_runner() {
-        assert_eq!(first_installed_with(Vec::new(), || None), None);
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

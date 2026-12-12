@@ -142,18 +142,6 @@ struct AttemptState {
 struct AttemptTracker(std::sync::Mutex<AttemptState>);
 
 impl AttemptTracker {
-    #[cfg(test)]
-    fn current(&self, id: &str) -> Result<u64, String> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|_| "Download attempt lock was poisoned".to_owned())?
-            .by_job
-            .get(id)
-            .copied()
-            .unwrap_or(0))
-    }
-
     fn advance(&self, id: &str) -> Result<u64, String> {
         let mut state = self
             .0
@@ -254,11 +242,6 @@ impl DownloadQueueState {
         &self,
     ) -> tokio::sync::watch::Receiver<Option<DownloadProgressDelta>> {
         self.progress_changes.subscribe()
-    }
-
-    #[cfg(test)]
-    pub(super) fn attempt_id(&self, id: &str) -> Result<u64, String> {
-        self.attempts.current(id)
     }
 
     pub(super) fn advance_attempt(&self, id: &str) -> Result<u64, String> {

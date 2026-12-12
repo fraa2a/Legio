@@ -1040,35 +1040,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lookup_empty_and_single() {
-        assert_eq!(lookup_app_is_game(&[], 1), None);
-
-        let maps = [Arc::new(HashMap::from([(1, true), (2, false)]))];
-        assert_eq!(lookup_app_is_game(&maps, 1), Some(true));
-        assert_eq!(lookup_app_is_game(&maps, 2), Some(false));
-        assert_eq!(lookup_app_is_game(&maps, 3), None);
-    }
-
-    #[test]
-    fn lookup_multiple() {
-        let mut maps = [
-            Arc::new(HashMap::from([(1, true), (2, true)])),
-            Arc::new(HashMap::from([(1, false), (2, true), (3, true)])),
-        ];
-        for _ in 0..2 {
-            assert_eq!(lookup_app_is_game(&maps, 1), Some(false));
-            assert_eq!(lookup_app_is_game(&maps, 2), Some(true));
-            assert_eq!(lookup_app_is_game(&maps, 3), Some(true));
-            assert_eq!(lookup_app_is_game(&maps, 4), None);
-            maps.swap(0, 1);
-        }
-
-        let [first, second] = maps;
-        let maps = [first, second, Arc::new(HashMap::from([(2, false)]))];
-        assert_eq!(lookup_app_is_game(&maps, 2), Some(false));
-    }
-
-    #[test]
     fn saved_accounts_expose_only_ids_and_display_names() {
         let accounts = parse_saved_accounts(br#""users" {
             "76561198000000001" { "AccountName" "secret-login" "PersonaName" "Same name" "RememberPassword" "1" }

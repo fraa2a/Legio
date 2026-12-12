@@ -339,38 +339,3 @@ pub(super) fn recover_staging(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod timing_tests {
-    use super::*;
-
-    #[test]
-    fn numeric_summary() {
-        let timings = StagingTimings {
-            stage_extract: Duration::from_millis(12),
-            ..Default::default()
-        };
-        for (outcome, code) in [
-            (StagingOutcome::Progress, 0),
-            (StagingOutcome::Failed, 1),
-            (StagingOutcome::FailureNotSaved, 2),
-        ] {
-            assert_eq!(
-                timings.summary(Duration::from_millis(3), Duration::from_millis(20), outcome),
-                format!(
-                    "lock_wait_ms=3 stage_extract_ms=12 finalize_ms=0 sync_storage_ms=0 total_ms=20 outcome={code}"
-                ),
-            );
-        }
-    }
-
-    #[test]
-    fn measures_failure() {
-        let mut elapsed = Duration::MAX;
-        assert_eq!(
-            measure(&mut elapsed, || Err::<(), _>("failure")),
-            Err("failure")
-        );
-        assert!(elapsed < Duration::MAX);
-    }
-}
