@@ -21,7 +21,7 @@
   let open = $state(untrack(() => defaultOpen));
 </script>
 
-<section class="flex flex-col rounded-panel legio-glass p-inset-wide @max-[28rem]/dialog:p-3">
+<section class="flex min-w-0 flex-col rounded-panel legio-glass p-inset-wide @max-[28rem]/dialog:p-3">
   {#snippet iconBadge()}
     {#if icon}
       <span
@@ -35,12 +35,12 @@
     <h3 class="text-sm font-semibold text-legio-fg">
       <button
         type="button"
-        class="group flex w-full cursor-pointer items-center gap-3 text-start"
+        class="group flex w-full cursor-pointer items-center gap-3 rounded-control text-start transition-colors hover:bg-legio-fill"
         aria-expanded={open}
         onclick={() => { open = !open; }}
       >
         <span
-          class="flex min-w-0 items-center gap-3 rounded-control transition-colors hover:bg-legio-fill"
+          class="flex min-w-0 items-center gap-3 [overflow-wrap:anywhere]"
         >
           {@render iconBadge()}
           <span class="min-w-0">{title}</span>

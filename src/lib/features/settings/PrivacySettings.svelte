@@ -27,7 +27,7 @@
   }
 </script>
 
-<section class="flex flex-col gap-6">
+<section class="flex flex-col gap-rhythm-group">
   <p class="text-sm text-legio-fg">{t("Ecco gli indirizzi che Legio contatta e perché. Legio non invia telemetria né statistiche d'uso.", $language)}</p>
   {#if error}<ErrorBanner message={error} />{/if}
   {#each networkDestinations as destination (destination.id)}

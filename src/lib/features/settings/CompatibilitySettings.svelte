@@ -173,7 +173,7 @@
   }
 </script>
 
-<section class="flex flex-col gap-6">
+<section class="flex flex-col gap-rhythm-group">
   {#if loading}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Caricamento dei runner e dei default...", $language)}</p>
   {:else if $appInfo.status === "error"}

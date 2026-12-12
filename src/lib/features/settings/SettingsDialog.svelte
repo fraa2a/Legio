@@ -47,7 +47,7 @@
 
     {#key active}
       <div class="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 lg:p-6">
-        <h2 class="mb-4 hidden text-lg @min-[38rem]/dialog:block font-semibold text-legio-fg">{categories.find(category => category.id === active)?.label}</h2>
+        <h2 class="mb-rhythm-row hidden text-lg font-semibold text-legio-fg @min-[38rem]/dialog:block">{categories.find(category => category.id === active)?.label}</h2>
         {#if active === "general"}
           <GeneralSettings />
         {:else}
@@ -67,7 +67,7 @@
               {:else if loaded.kind === "advanced"}
                 {@const AdvancedPanel = loaded.advanced}
                 {@const ModCachePanel = loaded.modCache}
-                <div class="flex flex-col gap-6">
+                <div class="flex flex-col gap-rhythm-group">
                   <AdvancedPanel />
                   <ModCachePanel />
                 </div>
