@@ -8,7 +8,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, Instant},
 };
+
+const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_millis(100);
+const RECOVERING_LIBRARY: &str = "This library is recovering because its catalog is locked. Close the other app using it, then use Repair catalog or restart Legio to retry.";
 
 /// Coordinates per-library removal so new downloads or transfers cannot be
 /// admitted into a library while it is being emptied and removed.
@@ -1189,37 +1193,32 @@ fn register(
 }
 
 pub(crate) fn import(database: &Database, root: &Path) -> Result<(), String> {
-    import_with_timings(database, root, None)
-}
-
-fn import_with_timings(
-    database: &Database,
-    root: &Path,
-    mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
-) -> Result<(), String> {
-    use crate::startup_recovery::RecoveryTimings;
-
     if !root.is_absolute() {
         return Err("Library directory must be absolute".into());
     }
     let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
-    let _lock = RecoveryTimings::measure(
-        timings.as_deref_mut(),
-        "library_lock",
-        || manifest::lock(&root),
-        |_| 1,
-    )?;
+    let _lock = manifest::lock(&root)?;
+    import_locked(database, &root, None)
+}
+
+fn import_locked(
+    database: &Database,
+    root: &Path,
+    timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
+) -> Result<(), String> {
+    use crate::startup_recovery::RecoveryTimings;
+
     let library = RecoveryTimings::measure(
         timings,
         "library_manifest_load",
-        || load(database, &root),
+        || load(database, root),
         manifest_entries,
     )?
     .ok_or("No library.ldf in the selected directory")?;
-    if cached_library(database, &root)?.is_some_and(|(_, dirty)| dirty != 0) {
+    if cached_library(database, root)?.is_some_and(|(_, dirty)| dirty != 0) {
         return Err("Publish pending local changes before importing this library".into());
     }
-    if cached_library(database, &root)?.is_some_and(|(id, _)| id != library.library_id) {
+    if cached_library(database, root)?.is_some_and(|(id, _)| id != library.library_id) {
         return Err("Library identity changed".into());
     }
     let conflict: Option<String> = database.with_connection(|c| {
@@ -1234,8 +1233,8 @@ fn import_with_timings(
     if conflict.is_some_and(|path| Path::new(&path).exists()) {
         return Err("This library is already registered at another location".into());
     }
-    index(database, &root, &library, true)?;
-    let id = register(database, &root, Some(&library))?;
+    index(database, root, &library, true)?;
+    let id = register(database, root, Some(&library))?;
     if id != library.library_id {
         return Err("Library identity changed".into());
     }
@@ -1275,6 +1274,16 @@ fn sync_with_timings(
         || manifest::lock(root),
         |_| 1,
     )?;
+    sync_locked(database, root, timings)
+}
+
+fn sync_locked(
+    database: &Database,
+    root: &Path,
+    mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
+) -> Result<Option<String>, String> {
+    use crate::startup_recovery::RecoveryTimings;
+
     let existing = RecoveryTimings::measure(
         timings.as_deref_mut(),
         "library_manifest_load",
@@ -1385,17 +1394,21 @@ fn publish_with_timings(
     {
         crate::application_log::failure("library_registration", register_error);
     }
-    if let Err(persist) = database.with_connection(|c| {
+    record_library_warning(database, &root, &error);
+    None
+}
+
+fn record_library_warning(database: &Database, root: &Path, warning: &str) {
+    if let Err(error) = database.with_connection(|c| {
         c.execute(
             "UPDATE game_libraries SET warning=?2 WHERE root=?1",
-            params![root.to_string_lossy(), error],
+            params![root.to_string_lossy(), warning],
         )
         .map_err(database_error)?;
         Ok(())
     }) {
-        crate::application_log::failure("library_publication_warning", persist);
+        crate::application_log::failure("library_warning", error);
     }
-    None
 }
 
 pub(crate) fn sync_default<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
@@ -1409,15 +1422,6 @@ pub(crate) fn sync_storage(
     database: &Database,
     storage: &Path,
     published: Option<&PublishedRoot>,
-) -> Result<(), String> {
-    sync_storage_with_timings(database, storage, published, None)
-}
-
-fn sync_storage_with_timings(
-    database: &Database,
-    storage: &Path,
-    published: Option<&PublishedRoot>,
-    mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
 ) -> Result<(), String> {
     match crate::finalize_install::install_root(database, storage) {
         Ok(root) => {
@@ -1437,29 +1441,28 @@ fn sync_storage_with_timings(
                     })
             });
             if !current {
-                publish_with_timings(database, &root, timings.as_deref_mut());
+                publish(database, &root);
             }
         }
         Err(error) => crate::application_log::failure("library_directory", error),
     }
-    flush_registered_with_timings(database, timings);
+    flush_registered(database);
     Ok(())
 }
 
 pub(crate) fn flush_registered(database: &Database) {
-    flush_registered_with_timings(database, None);
+    flush_dirty(database, false, |root| {
+        publish(database, root);
+    });
 }
 
-fn flush_registered_with_timings(
-    database: &Database,
-    mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
-) {
+fn flush_dirty(database: &Database, skip_recovering: bool, mut flush: impl FnMut(&Path)) {
     let pending = database.with_connection(|c| {
         let mut query = c
-            .prepare("SELECT root FROM game_libraries WHERE dirty != 0 ORDER BY root")
+            .prepare("SELECT root FROM game_libraries WHERE dirty != 0 AND (?1 = 0 OR warning IS NOT ?2) ORDER BY root")
             .map_err(database_error)?;
         query
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map(params![skip_recovering, RECOVERING_LIBRARY], |row| row.get::<_, String>(0))
             .map_err(database_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(database_error)
@@ -1467,10 +1470,71 @@ fn flush_registered_with_timings(
     match pending {
         Ok(roots) => {
             for root in roots {
-                publish_with_timings(database, Path::new(&root), timings.as_deref_mut());
+                flush(Path::new(&root));
             }
         }
         Err(error) => crate::application_log::failure("library_index", error),
+    }
+}
+
+fn refresh_locked(
+    database: &Database,
+    root: &Path,
+    mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
+) -> Result<(), String> {
+    use crate::startup_recovery::RecoveryTimings;
+
+    let known = RecoveryTimings::measure(
+        timings.as_deref_mut(),
+        "library_cache_lookup",
+        || cached_library(database, root),
+        |_| 1,
+    )?;
+    if matches!(known, Some((_, 0))) && root.join(FILE).is_file() {
+        let started = Instant::now();
+        let result = import_locked(database, root, timings.as_deref_mut());
+        if let Some(timings) = timings {
+            timings.record("library_import", started, 1);
+        }
+        result
+    } else {
+        sync_locked(database, root, timings).map(|_| ())
+    }
+}
+
+fn refresh_on_startup(
+    database: &Database,
+    registered_root: &Path,
+    default_root: Option<&Path>,
+    timings: &mut crate::startup_recovery::RecoveryTimings,
+) {
+    use crate::startup_recovery::RecoveryTimings;
+    use manifest::LockError;
+
+    let result = (|| {
+        let root = dunce::canonicalize(registered_root)
+            .map_err(|error| format!("Could not inspect library directory: {error}"))?;
+        let _lock = RecoveryTimings::measure(
+            Some(timings),
+            "library_lock",
+            || {
+                if Some(root.as_path()) == default_root {
+                    manifest::lock(&root).map_err(LockError::Io)
+                } else {
+                    manifest::try_lock_with_timeout(&root, STARTUP_LOCK_TIMEOUT)
+                }
+            },
+            |_| 1,
+        )
+        .map_err(|error| match error {
+            LockError::LockContended => RECOVERING_LIBRARY.to_owned(),
+            LockError::Io(error) => error,
+        })?;
+        refresh_locked(database, &root, Some(timings))
+    })();
+    if let Err(warning) = result {
+        crate::application_log::failure("library_startup", &warning);
+        record_library_warning(database, registered_root, &warning);
     }
 }
 
@@ -1479,40 +1543,27 @@ pub(crate) fn initialize(
     storage: &Path,
     timings: &mut crate::startup_recovery::RecoveryTimings,
 ) -> usize {
-    use crate::startup_recovery::RecoveryTimings;
-    use std::time::Instant;
-
+    let default_root = crate::finalize_install::install_root(database, storage)
+        .and_then(|root| dunce::canonicalize(root).map_err(|error| error.to_string()))
+        .map_err(|error| crate::application_log::failure("library_directory", error))
+        .ok();
     let mut count = 0;
     match libraries(database) {
         Ok(libraries) => {
             count = libraries.len();
             for library in libraries {
-                let root = Path::new(&library.root);
-                match RecoveryTimings::measure(
-                    Some(timings),
-                    "library_cache_lookup",
-                    || cached_library(database, root),
-                    |_| 1,
-                ) {
-                    Ok(Some((_, 0))) if root.join(FILE).is_file() => {
-                        let started = Instant::now();
-                        let result = import_with_timings(database, root, Some(timings));
-                        timings.record("library_import", started, 1);
-                        if let Err(error) = result {
-                            crate::application_log::failure("library_import", error);
-                        }
-                    }
-                    _ => {
-                        publish_with_timings(database, root, Some(timings));
-                    }
-                }
+                refresh_on_startup(database, Path::new(&library.root), default_root.as_deref(), timings);
             }
         }
         Err(error) => crate::application_log::failure("library_index", error),
     }
-    if let Err(error) = sync_storage_with_timings(database, storage, None, Some(timings)) {
-        crate::application_log::failure("library_startup", error);
+    if let Some(root) = &default_root {
+        publish_with_timings(database, root, Some(timings));
     }
+    // Do not immediately retry a dirty root that already timed out in this pass.
+    flush_dirty(database, true, |root| {
+        refresh_on_startup(database, root, default_root.as_deref(), timings);
+    });
     count
 }
 
@@ -1526,6 +1577,22 @@ pub(crate) fn repair(database: &Database, root: &Path) -> Result<(), String> {
     }
     {
         let _lock = manifest::lock(&root)?;
+        let recovering: bool = database.with_connection(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM game_libraries WHERE root=?1 AND warning=?2)",
+                params![root.to_string_lossy(), RECOVERING_LIBRARY],
+                |r| r.get(0),
+            )
+            .map_err(database_error)
+        })?;
+        if recovering {
+            // Retry the deferred import or publication without replacing the catalog.
+            let result = refresh_locked(database, &root, None);
+            if let Err(error) = &result {
+                record_library_warning(database, &root, error);
+            }
+            return result;
+        }
         if root.join(FILE).exists() {
             let backup = root.join(format!("library.ldf.backup-{}", uuid::Uuid::new_v4()));
             fs::rename(root.join(FILE), backup).map_err(|e| e.to_string())?;
@@ -1535,24 +1602,32 @@ pub(crate) fn repair(database: &Database, root: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn adopt_existing(database: &Database) -> Result<usize, String> {
+    let candidates: Vec<(String, String, String)> = database.with_connection(|connection| {
+        let mut query = connection.prepare(
+            "SELECT id, COALESCE(name_override, automatic_name), executable_path
+             FROM games
+             WHERE steam_install_path IS NULL AND installation_root IS NULL AND executable_path IS NOT NULL
+             ORDER BY COALESCE(name_override, automatic_name), id",
+        ).map_err(database_error)?;
+        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(database_error)?
+            .collect::<Result<_, _>>()
+            .map_err(database_error)
+    })?;
     let mut errors = Vec::new();
-    let mut count = 0;
-    for game in database.games()? {
-        if game.steam_install_path.is_some() || game.installation_root.is_some() {
-            continue;
-        }
-        let Some(executable) = game.executable_path else {
-            continue;
-        };
-        count += 1;
+    let mut count = candidates.len();
+    for (id, name, executable) in candidates {
         let adopted = game_root(Path::new(&executable)).and_then(|root| {
             database.with_connection(|connection| {
-                connection.execute("UPDATE games SET installation_root = ?2 WHERE id = ?1 AND installation_root IS NULL", rusqlite::params![game.id, root.to_string_lossy()]).map_err(database_error)?;
+                connection.execute(
+                    "UPDATE games SET installation_root = ?2 WHERE id = ?1 AND installation_root IS NULL AND steam_install_path IS NULL AND executable_path = ?3",
+                    params![id, root.to_string_lossy(), executable],
+                ).map_err(database_error)?;
                 Ok(())
             })
         });
         if let Err(error) = adopted {
-            errors.push(format!("{}: {error}", game.name));
+            errors.push(format!("{name}: {error}"));
         }
     }
     let completed: Vec<(String, String, String)> = database.with_connection(|connection| {
@@ -1855,6 +1930,46 @@ mod tests {
     }
 
     #[test]
+    fn adoption_projects_candidates() {
+        let directory = crate::test_support::TempDir::new();
+        let database = Database::open(&directory).unwrap();
+        database
+            .with_connection(|c| {
+                // Blobs fail the full game decoder, but adoption does not need these values.
+                c.execute_batch(
+                    "INSERT INTO games (id, automatic_name, name_override, executable_path, installation_root, steam_install_path, steam_account_id) VALUES
+                       ('steam', 'Steam', x'00', 'Steam/game.exe', NULL, 'Steam', NULL),
+                       ('rooted', 'Rooted', x'00', 'Rooted/game.exe', 'Keep', NULL, NULL),
+                       ('missing-exe', 'Missing', x'00', NULL, NULL, NULL, NULL),
+                       ('valid', 'Valid', NULL, 'Game/play.exe', NULL, NULL, x'00'),
+                       ('z', 'Zulu', NULL, '', NULL, NULL, NULL),
+                       ('b', 'Alpha', NULL, 'FailB/play.exe', NULL, NULL, NULL),
+                       ('a', 'Zulu', 'Alpha', 'FailA/play.exe', NULL, NULL, NULL);
+                     CREATE TEMP TRIGGER fail_adoption BEFORE UPDATE OF installation_root ON games
+                     WHEN OLD.id IN ('a', 'b') BEGIN SELECT RAISE(FAIL, OLD.id); END;",
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(
+            adopt_existing(&database).unwrap_err(),
+            "Alpha: local database error: a; Alpha: local database error: b; Zulu: Executable has no parent directory"
+        );
+        let root_for = |id: &str| -> Option<String> {
+            database
+                .with_connection(|c| {
+                    c.query_row("SELECT installation_root FROM games WHERE id=?1", [id], |r| r.get(0))
+                        .map_err(database_error)
+                })
+                .unwrap()
+        };
+        assert_eq!(root_for("valid").as_deref(), Some("Game"));
+        assert_eq!(root_for("rooted").as_deref(), Some("Keep"));
+        assert_eq!(root_for("steam"), None);
+        assert_eq!(root_for("missing-exe"), None);
+    }
+
+    #[test]
     fn adoption_continues_past_failures_and_clears_tokens() {
         let (directory, database, id) = installed_fixture();
         let root = directory.join("games/Game");
@@ -2125,6 +2240,58 @@ mod tests {
         assert_eq!(source, format!("sha256:{hash}"));
         assert!(!accepted);
         drop(restored);
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn startup_defers_locked_roots() {
+        let (directory, database, id) = installed_fixture();
+        let root = dunce::canonicalize(directory.join("games")).unwrap();
+        sync(&database, &root).unwrap();
+        let mut library = manifest::read(&root).unwrap().unwrap();
+        library.games.clear();
+        manifest::save(&root, &library).unwrap();
+        let dirty = directory.join("dirty");
+        fs::create_dir(&dirty).unwrap();
+        let dirty = dunce::canonicalize(dirty).unwrap();
+        register(&database, &dirty, None).unwrap();
+        let held = (manifest::lock(&root).unwrap(), manifest::lock(&dirty).unwrap());
+
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let (database, directory) = (&database, &directory);
+            let worker = scope.spawn(move || {
+                let mut timings = crate::startup_recovery::RecoveryTimings::default();
+                let count = initialize(database, directory, &mut timings);
+                send.send(count).unwrap();
+            });
+            let completed = receive.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            worker.join().unwrap();
+            assert_eq!(completed.unwrap(), 2);
+        });
+
+        assert!(database.game(&id).unwrap().installation_root.is_some());
+        assert!(manifest::read(&dirty).unwrap().is_none());
+        assert!(manifest::read(&directory.join("installed")).unwrap().is_some());
+        let status = libraries(&database).unwrap();
+        for path in [&root, &dirty] {
+            let library = status.iter().find(|l| Path::new(&l.root) == path).unwrap();
+            assert_eq!(library.warning.as_deref(), Some(RECOVERING_LIBRARY));
+        }
+
+        let before = fs::read(root.join(FILE)).unwrap();
+        repair(&database, &root).unwrap();
+        assert_eq!(fs::read(root.join(FILE)).unwrap(), before);
+        assert!(database.game(&id).unwrap().installation_root.is_none());
+        initialize(
+            &database,
+            &directory,
+            &mut crate::startup_recovery::RecoveryTimings::default(),
+        );
+        assert!(manifest::read(&dirty).unwrap().is_some());
+        assert!(libraries(&database).unwrap().iter().all(|l| l.warning.is_none()));
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
