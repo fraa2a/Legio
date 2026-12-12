@@ -16,6 +16,7 @@
   import ProtonDbPanel from "./ProtonDbPanel.svelte";
   import { gameLinks } from "./game-links";
   import { badgeTier } from "./protondb";
+  import { markStartupCover } from "../../utils/startup-metrics";
 
   // The page layout shared by store and library games: hero artwork with the page actions,
   // the Steam description and the side panels.
@@ -75,7 +76,11 @@
   <section class="relative isolate z-20 aspect-[1920/620] min-h-80 w-full rounded-panel">
     <div class="absolute inset-0 overflow-hidden rounded-panel bg-legio-fill {launching ? 'legio-cover-launching' : ''}">
       {#if customBannerUrl !== null}
-        <img src={customBannerUrl} alt={t("Banner personalizzato di {0}", $language, [name])} class="absolute inset-0 size-full object-cover" onload={(event) => publishArtColor(`custom:${artworkGameId}`, artworkKey, event.currentTarget as HTMLImageElement)} />
+        <img src={customBannerUrl} alt={t("Banner personalizzato di {0}", $language, [name])} class="absolute inset-0 size-full object-cover" onload={(event) => {
+          const image = event.currentTarget as HTMLImageElement;
+          markStartupCover(image);
+          publishArtColor(`custom:${artworkGameId}`, artworkKey, image);
+        }} />
       {:else if steamAppId !== null}
         <SteamArtwork
           {steamAppId}

@@ -8,8 +8,8 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 };
-const empty = { manifest: null, cachedAt: null, stale: false, warning: null, sources: [] };
-const installed = { ...empty, manifest: { schemaVersion: 1, generatedAt: "2026-09-22T00:00:00Z", verified: [], unverified: [] }, sources: [{ id: "one", url: "https://example.invalid/games.json", cachedAt: 100, stale: false, warning: null, gameCount: 0 }] };
+const empty = { manifest: null, contentRevision: "none", availabilityRevision: "none", cachedAt: null, stale: false, warning: null, sources: [] };
+const installed = { ...empty, manifest: { schemaVersion: 1, generatedAt: "2026-09-22T00:00:00Z", verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", sources: [{ id: "one", url: "https://example.invalid/games.json", cachedAt: 100, stale: false, warning: null, gameCount: 0 }] };
 
 function fixture(name, invoke, listen = async () => () => {}) {
   globalThis[name] = { invoke, listen, sections: [], invalidations: 0 };
@@ -106,5 +106,52 @@ test("theme links queue a profile for confirmation and never open the sources pa
   assert.deepEqual(globalThis.themeLinks.sections, ["sources"]);
   links.dismissThemeLink();
   assert.equal(get(links.currentThemeLink), null);
+});
+
+test("freshness and content-only refreshes skip catalog availability invalidation", async () => {
+  const snapshots = [
+    {
+      ...installed,
+      manifest: { ...installed.manifest, generatedAt: "2026-09-23T00:00:00Z" },
+      cachedAt: 200,
+      stale: false,
+    },
+    {
+      ...installed,
+      manifest: { ...installed.manifest, generatedAt: "2026-09-24T00:00:00Z" },
+      contentRevision: "content-2",
+      availabilityRevision: "avail-1",
+      cachedAt: 201,
+      stale: false,
+    },
+    {
+      ...installed,
+      manifest: { ...installed.manifest, generatedAt: "2026-09-25T00:00:00Z" },
+      contentRevision: "content-3",
+      availabilityRevision: "avail-2",
+      cachedAt: 202,
+      stale: false,
+    },
+  ];
+  const { load } = fixture("sourceRevisions", async (command) => {
+    if (command === "refresh_legio_source") return snapshots.shift();
+    throw new Error(command);
+  });
+  const store = await import(await load("src/lib/stores/source.ts"));
+  store.source.set({ ...installed, cachedAt: 100, stale: true });
+  assert.equal(globalThis.sourceRevisions.invalidations, 1);
+
+  await store.refreshSource();
+  assert.equal(get(store.source).data.cachedAt, 200);
+  assert.equal(get(store.source).data.stale, false);
+  assert.equal(globalThis.sourceRevisions.invalidations, 1);
+
+  await store.refreshSource();
+  assert.equal(get(store.source).data.contentRevision, "content-2");
+  assert.equal(globalThis.sourceRevisions.invalidations, 1);
+
+  await store.refreshSource();
+  assert.equal(get(store.source).data.availabilityRevision, "avail-2");
+  assert.equal(globalThis.sourceRevisions.invalidations, 2);
 });
 

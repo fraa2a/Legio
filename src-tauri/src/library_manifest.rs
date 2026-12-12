@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub(crate) const FILE: &str = "library.ldf";
@@ -79,7 +80,7 @@ fn inspect(path: &Path, file: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn lock(root: &Path) -> Result<fs::File, String> {
+fn open_lock(root: &Path) -> Result<fs::File, String> {
     inspect(root, false)?;
     let path = root.join(".legio-library.lock");
     let mut options = fs::OpenOptions::new();
@@ -98,9 +99,43 @@ pub(crate) fn lock(root: &Path) -> Result<fs::File, String> {
         .open(&path)
         .map_err(|e| format!("Could not lock library: {e}"))?;
     inspect(&path, true)?;
+    Ok(file)
+}
+
+pub(crate) fn lock(root: &Path) -> Result<fs::File, String> {
+    let file = open_lock(root)?;
     file.lock()
         .map_err(|e| format!("Could not lock library: {e}"))?;
     Ok(file)
+}
+
+#[derive(Debug)]
+pub(crate) enum LockError {
+    LockContended,
+    Io(String),
+}
+
+pub(crate) fn try_lock_with_timeout(root: &Path, timeout: Duration) -> Result<fs::File, LockError> {
+    let file = open_lock(root).map_err(LockError::Io)?;
+    // Only contention is bounded; filesystem calls can still wait on the drive.
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(LockError::Io(format!("Could not lock library: {error}")));
+            }
+            Err(fs::TryLockError::WouldBlock) => {}
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(LockError::LockContended);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        if started.elapsed() >= timeout {
+            return Err(LockError::LockContended);
+        }
+    }
 }
 
 pub(crate) fn read(root: &Path) -> Result<Option<Library>, String> {
@@ -172,4 +207,34 @@ pub(crate) fn save(root: &Path, library: &Library) -> Result<(), String> {
         return Err("Library manifest exceeds 16 MiB".into());
     }
     crate::atomic_file::write_atomic(&root.join(FILE), &content).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn lock_times_out() {
+        let root = TempDir::new();
+        let held = lock(&root).unwrap();
+        let timeout = Duration::from_millis(25);
+        let started = Instant::now();
+        assert!(matches!(
+            try_lock_with_timeout(&root, timeout),
+            Err(LockError::LockContended)
+        ));
+        assert!(started.elapsed() >= timeout);
+        drop(held);
+        assert!(try_lock_with_timeout(&root, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn lock_reports_io() {
+        let root = TempDir::new();
+        assert!(matches!(
+            try_lock_with_timeout(&root.join("missing"), Duration::ZERO),
+            Err(LockError::Io(error)) if error.starts_with("Could not inspect library path:")
+        ));
+    }
 }

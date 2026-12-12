@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { updateState } from "./app-updater";
 import { toMessage } from "../utils/errors";
-import { downloads, retryJob } from "./downloads";
+import { downloadSnapshot, retryJob } from "./downloads";
 import { dropNotificationRetry, recordNotification } from "./notifications";
 import { refreshSource, sourceRefreshError } from "./source";
 import { showToast } from "./toast";
@@ -11,7 +11,7 @@ export function startNotificationEvents(): () => void {
   // Null until the first loaded list, so outcomes from before the session are not replayed.
   let known: Map<string, string> | null = null;
   const failedDownloads = new Map<string, number>();
-  const stopDownloads = downloads.subscribe((state) => {
+  const stopDownloads = downloadSnapshot.subscribe((state) => {
     if (state.status !== "ready" && state.status !== "empty") return;
     const next = new Map(state.data.map((job) => [job.id, job.status]));
     for (const job of known === null ? [] : state.data) {

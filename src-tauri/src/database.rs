@@ -530,6 +530,7 @@ pub struct Database {
     // Lock order: connection, then settings_cache. Never the reverse.
     settings_cache: Arc<Mutex<Option<Settings>>>,
     pub(crate) source_cache: Mutex<Option<crate::legio_source_cache::CachedSource>>,
+    pub(crate) catalog_index: Mutex<crate::catalog::CatalogIndexCache>,
     downloads_changed: tokio::sync::watch::Sender<()>,
     library_changed: tokio::sync::watch::Sender<()>,
     suppress_download_events: Arc<std::sync::atomic::AtomicBool>,
@@ -555,6 +556,7 @@ impl Database {
             connection: Mutex::new(connection),
             settings_cache: Arc::new(Mutex::new(None)),
             source_cache: Mutex::new(None),
+            catalog_index: Mutex::default(),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,
             suppress_download_events: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -617,6 +619,7 @@ impl Database {
             connection: Mutex::new(connection),
             settings_cache,
             source_cache: Mutex::new(None),
+            catalog_index: Mutex::default(),
             downloads_changed,
             library_changed,
             suppress_download_events,
@@ -739,6 +742,7 @@ pub(crate) fn database_error(error: rusqlite::Error) -> String {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use std::collections::HashMap;
 
     #[test]
     fn library_cover_scale_is_validated_on_save() {
@@ -1516,6 +1520,7 @@ mod tests {
             connection: Mutex::new(connection),
             settings_cache: Arc::new(Mutex::new(None)),
             source_cache: Mutex::new(None),
+            catalog_index: Mutex::default(),
             downloads_changed: tokio::sync::watch::channel(()).0,
             library_changed: tokio::sync::watch::channel(()).0,
             suppress_download_events: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2033,6 +2038,43 @@ mod tests {
         assert_eq!(untouched_summary.last_played_at, None);
 
         drop(database);
+    }
+
+    #[test]
+    fn last_played_matches_playtime_summaries() {
+        let directory = TempDir::new();
+        let database = Database::open(&directory).unwrap();
+        let create = |name: &str| {
+            database
+                .create_game(CreateGameInput {
+                    name: name.to_owned(),
+                    steam_app_id: None,
+                })
+                .unwrap()
+        };
+        let active = create("Active");
+        let finished = create("Finished");
+        let unplayed = create("Unplayed");
+        database.start_game_session(&active.id, -10).unwrap();
+        database.end_game_session(&active.id, -5).unwrap();
+        database.start_game_session(&active.id, 0).unwrap();
+        database.heartbeat_game_session(&active.id, 5).unwrap();
+        database.start_game_session(&finished.id, -4).unwrap();
+        database.end_game_session(&finished.id, 2).unwrap();
+        database.set_playtime(&unplayed.id, 100, 10).unwrap();
+
+        let last_played = database.last_played_by_game().unwrap();
+        assert_eq!(
+            last_played,
+            HashMap::from([(active.id, 0), (finished.id, -4)])
+        );
+        let from_summaries: HashMap<_, _> = database
+            .playtime_summaries(10)
+            .unwrap()
+            .into_iter()
+            .filter_map(|summary| summary.last_played_at.map(|at| (summary.game_id, at)))
+            .collect();
+        assert_eq!(last_played, from_summaries);
     }
 
     #[test]
@@ -2620,8 +2662,17 @@ mod tests {
             })
             .unwrap();
         assert!(database.set_game_hidden(&manual.id, true).is_err());
+        database.start_game_session(&manual.id, 1_000).unwrap();
+        database.start_game_session(&steam.id, 2_000).unwrap();
         database.set_game_hidden(&steam.id, true).unwrap();
-        assert_eq!(database.visible_games().unwrap(), vec![manual.clone()]);
+        let visible = database.visible_games().unwrap();
+        assert_eq!(visible, vec![manual.clone()]);
+        let last_played = database.last_played_by_game().unwrap();
+        assert_eq!(last_played.get(&steam.id), Some(&2_000));
+        assert_eq!(
+            crate::tray_menu::recent_games(&visible, &last_played),
+            [&manual]
+        );
         assert_eq!(
             database.games().unwrap(),
             vec![manual.clone(), steam.clone()]

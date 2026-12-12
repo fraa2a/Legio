@@ -22,6 +22,8 @@ export interface SourceManifest {
 
 export interface SourceSnapshot {
   manifest: SourceManifest | null;
+  contentRevision?: string;
+  availabilityRevision?: string;
   cachedAt: number | null;
   stale: boolean;
   warning: string | null;

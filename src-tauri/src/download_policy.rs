@@ -1,22 +1,35 @@
 use crate::{
-    database::{Database, DatabaseState},
+    database::{Database, DatabaseState, Game},
     download_queue::{
         DownloadQueueState, DownloadStatus, PauseReason,
         store::{self, PolicyRow, PolicyTransition},
     },
     game_lifecycle::{GameLaunchManager, GameStatus},
+    game_process::ProcessPathSnapshot,
 };
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, Runtime};
+use tokio::sync::watch;
+
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
+
+fn shares_root(game: &Game, root: &Path) -> bool {
+    game.installation_root.as_deref().map(Path::new) == Some(root)
+        || game
+            .executable_path
+            .as_deref()
+            .is_some_and(|path| Path::new(path).starts_with(root))
+}
 
 fn managed_busy(
     database: &Database,
     manager: &GameLaunchManager,
     game_id: &str,
-    root: Option<&std::path::Path>,
+    root: Option<&Path>,
 ) -> Result<bool, String> {
     for state in manager.list()? {
         if state.status == GameStatus::Idle {
@@ -27,14 +40,7 @@ fn managed_busy(
         }
         if let Some(root) = root
             && let Ok(other) = database.game(&state.game_id)
-            && (other
-                .installation_root
-                .as_deref()
-                .is_some_and(|path| std::path::Path::new(path) == root)
-                || other
-                    .executable_path
-                    .as_deref()
-                    .is_some_and(|path| std::path::Path::new(path).starts_with(root)))
+            && shares_root(&other, root)
         {
             return Ok(true);
         }
@@ -169,6 +175,22 @@ fn interruptions(jobs: &[PolicyRow], transitions: &[PolicyTransition]) -> Vec<St
         .collect()
 }
 
+fn cached_target_busy(
+    active: &HashMap<String, Option<Game>>,
+    game_id: &str,
+    root: Option<&Path>,
+    external: bool,
+) -> bool {
+    external
+        || active.contains_key(game_id)
+        || root.is_some_and(|root| {
+            active
+                .values()
+                .flatten()
+                .any(|game| shares_root(game, root))
+        })
+}
+
 pub(crate) fn sync(
     database: &Database,
     manager: &GameLaunchManager,
@@ -183,26 +205,56 @@ pub(crate) fn sync(
         .filter_map(|job| job.target.as_deref())
         .collect();
     // Run OS process enumeration before acquiring the global launch operations mutex.
-    let mut external_checks: HashMap<String, Result<(Option<std::path::PathBuf>, bool), String>> =
-        HashMap::with_capacity(targets.len());
-    for game_id in &targets {
+    let mut snapshot = None;
+    let mut root_checks = HashMap::new();
+    let mut external_checks = HashMap::with_capacity(targets.len());
+    for game_id in targets {
         let checked = database.game(game_id).and_then(|game| {
-            let root = game.installation_root.map(std::path::PathBuf::from);
-            let is_external_busy = match root.as_deref() {
-                Some(root) => external_busy(root)?,
+            let root = game.installation_root.map(PathBuf::from);
+            let is_external_busy = match &root {
+                Some(root) => root_checks
+                    .entry(root.clone())
+                    .or_insert_with(|| {
+                        let canonical_root =
+                            std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+                        snapshot
+                            .get_or_insert_with(ProcessPathSnapshot::capture)
+                            .as_ref()
+                            .map(|snapshot| {
+                                !snapshot.pids_in_canonical_root(&canonical_root).is_empty()
+                            })
+                            .map_err(String::clone)
+                    })
+                    .clone()?,
                 None => false,
             };
             Ok((root, is_external_busy))
         });
-        external_checks.insert((*game_id).to_owned(), checked);
+        external_checks.insert(game_id, checked);
     }
     let _operation = manager.operation()?;
-    let playing = manager.any_active()?;
     let jobs = store::policy_jobs(database)?;
     if jobs.is_empty() {
         return Ok(false);
     }
     let settings = database.settings()?;
+    let needs_paths = external_checks
+        .values()
+        .any(|check| matches!(check, Ok((Some(_), false))));
+    let active: HashMap<_, _> = manager
+        .list()?
+        .into_iter()
+        .filter(|state| state.status != GameStatus::Idle)
+        .map(|state| {
+            // A missing library row does not make the active game itself idle.
+            let game = if needs_paths {
+                database.game(&state.game_id).ok()
+            } else {
+                None
+            };
+            (state.game_id, game)
+        })
+        .collect();
     let mut blocked = HashSet::new();
     // A target that cannot be checked, such as a removed game or a deleted
     // folder, fails its own updates instead of stopping the whole queue.
@@ -213,13 +265,12 @@ pub(crate) fn sync(
         .collect();
     for game in targets {
         let check = match external_checks.get(game) {
-            Some(Ok((root, is_external_busy))) => {
-                if *is_external_busy {
-                    Ok(true)
-                } else {
-                    managed_busy(database, manager, game, root.as_deref())
-                }
-            }
+            Some(Ok((root, is_external_busy))) => Ok(cached_target_busy(
+                &active,
+                game,
+                root.as_deref(),
+                *is_external_busy,
+            )),
             Some(Err(error)) => Err(error.clone()),
             None => busy(database, manager, game),
         };
@@ -239,7 +290,7 @@ pub(crate) fn sync(
     let transitions = decide(
         &jobs,
         &PolicyInputs {
-            playing: playing || !blocked.is_empty(),
+            playing: !active.is_empty() || !blocked.is_empty(),
             blocked: &blocked,
             unavailable: &unavailable,
             automatic_updates: settings.automatic_game_updates,
@@ -313,7 +364,23 @@ pub(crate) fn processable(
     Ok(!database.settings()?.defer_extraction_while_playing || !manager.any_active()?)
 }
 
-pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
+async fn wait_for_wakeup(
+    games: &mut watch::Receiver<()>,
+    jobs: &mut watch::Receiver<()>,
+    polling: bool,
+) -> Result<(), watch::error::RecvError> {
+    tokio::select! {
+        result = games.changed() => result?,
+        result = jobs.changed() => result?,
+        () = tokio::time::sleep(WATCHDOG_INTERVAL), if polling => {},
+    }
+    // Fold both channels into one pass. Updates during the pass stay unseen.
+    games.borrow_and_update();
+    jobs.borrow_and_update();
+    Ok(())
+}
+
+pub(crate) fn start<R: Runtime>(app: AppHandle<R>) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::startup_recovery::wait(&app).await {
             crate::application_log::failure("start_download_policy", error);
@@ -324,11 +391,7 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
         };
         let mut changes = manager.subscribe_changes();
         let mut jobs = app.state::<DownloadQueueState>().policy_changes.subscribe();
-        let mut polling = true;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _ = tick.tick(), if polling => {}, result = changes.changed() => { if result.is_err() { return; } }, result = jobs.changed() => { if result.is_err() { return; } } }
             let worker = app.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let database = worker.state::<DatabaseState>();
@@ -342,23 +405,30 @@ pub(crate) fn start<R: Runtime>(app: AppHandle<R>) {
                 Ok::<_, String>((changed, pending))
             })
             .await;
-            match result {
+            let polling = match result {
                 Ok(Ok((changed, pending))) => {
-                    polling = pending;
                     if changed {
                         crate::download_queue::notify(&app);
                         crate::download_queue::kick(app.clone());
                     }
                     if pending {
-                        crate::download_queue::schedule_installations(&app);
+                        crate::download_queue::schedule_installations(&app).await;
                     }
+                    pending
                 }
                 other => {
-                    crate::application_log::failure("download_game_policy", format!("{other:?}"))
+                    crate::application_log::failure("download_game_policy", format!("{other:?}"));
+                    true
                 }
+            };
+            if wait_for_wakeup(&mut changes, &mut jobs, polling)
+                .await
+                .is_err()
+            {
+                return;
             }
         }
-    });
+    })
 }
 
 #[cfg(test)]
@@ -366,6 +436,44 @@ mod tests {
     use super::*;
     use crate::database::database_error;
     use rusqlite::params;
+    use tokio::time::{Instant, timeout};
+
+    #[tokio::test(start_paused = true)]
+    async fn events_wake_immediately() {
+        let (game_event, mut games) = watch::channel(());
+        let (job_event, mut jobs) = watch::channel(());
+        let now = Instant::now();
+        for event in [&job_event, &game_event] {
+            event.send_replace(());
+            wait_for_wakeup(&mut games, &mut jobs, true).await.unwrap();
+            assert_eq!(Instant::now(), now);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_coalesce() {
+        let (game_event, mut games) = watch::channel(());
+        let (job_event, mut jobs) = watch::channel(());
+        job_event.send_replace(());
+        wait_for_wakeup(&mut games, &mut jobs, false).await.unwrap();
+
+        // Events that arrive during sync or scheduling need one more pass.
+        for _ in 0..3 {
+            game_event.send_replace(());
+            job_event.send_replace(());
+        }
+        let now = Instant::now();
+        wait_for_wakeup(&mut games, &mut jobs, true).await.unwrap();
+        assert_eq!(Instant::now(), now);
+        assert!(
+            timeout(
+                WATCHDOG_INTERVAL / 2,
+                wait_for_wakeup(&mut games, &mut jobs, true),
+            )
+            .await
+            .is_err()
+        );
+    }
 
     fn job(status: DownloadStatus, pause_reason: Option<PauseReason>) -> PolicyRow {
         PolicyRow {
@@ -521,83 +629,229 @@ mod tests {
         assert_eq!(interruptions(&jobs, &transitions), ["broken", "running"]);
     }
 
-    #[test]
-    fn removed_update_target_fails_only_its_job() {
-        let root =
-            std::env::temp_dir().join(format!("legio-removed-target-{}", uuid::Uuid::new_v4()));
-        let database = Database::open(&root).unwrap();
-        let manifest = br#"{"schemaVersion":1,"generatedAt":"2026-09-22T00:00:00Z","verified":[{"steamAppId":400,"name":"Portal","release":{"version":"1","publishedAt":"2026-09-22T00:00:00Z"},"download":{"url":"https://example.invalid/portal.zip","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","sizeBytes":10}}],"unverified":[]}"#;
-        database.with_connection(|c| {
-            c.execute("INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('test-source', 'https://example.invalid/games.json', ?1, 1)", [manifest.as_slice()]).map_err(database_error)?;
-            Ok(())
-        }).unwrap();
-        for _ in 0..2 {
-            let offer = crate::download_queue::DownloadOffer::resolve(
-                &database,
-                400,
-                "https://example.invalid/portal.zip",
-                "1",
-                None,
-                false,
-            )
+    fn test_directory() -> PathBuf {
+        std::env::temp_dir().join(format!("legio-download-policy-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn queue_pair(database: &Database, target: &str, other_target: Option<&str>) {
+        store::TestDownload::new("update", DownloadStatus::Queued)
+            .update_of(target)
+            .insert(database)
             .unwrap();
-            crate::download_queue::enqueue(
-                &database,
-                crate::download_queue::NewDownload {
-                    offer,
-                    update: None,
-                    library_id: None,
-                },
-            )
-            .unwrap();
-        }
-        let ids: Vec<String> = database
-            .with_connection(|c| {
-                let mut query = c
-                    .prepare("SELECT id FROM downloads ORDER BY queue_position")
-                    .map_err(database_error)?;
-                query
-                    .query_map([], |row| row.get(0))
-                    .map_err(database_error)?
-                    .collect::<Result<_, _>>()
-                    .map_err(database_error)
-            })
-            .unwrap();
-        let (update, other) = (&ids[0], &ids[1]);
+        let other = store::TestDownload::new("other", DownloadStatus::Queued);
+        let other = match other_target {
+            Some(target) => other.update_of(target),
+            None => other,
+        };
+        other.insert(database).unwrap();
+    }
+
+    fn insert_game(database: &Database, root: &Path) -> String {
+        let game_id = uuid::Uuid::new_v4().to_string();
         database
             .with_connection(|c| {
                 c.execute(
-                    "UPDATE downloads SET target_game_id = ?2 WHERE id = ?1",
-                    params![update, uuid::Uuid::new_v4().to_string()],
+                    "INSERT INTO games (id, automatic_name, installation_root) VALUES (?1, ?1, ?2)",
+                    params![game_id, root.to_str().unwrap()],
                 )
                 .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
+        game_id
+    }
+
+    fn row(database: &Database, id: &str) -> (String, Option<String>) {
+        database
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT status, error FROM downloads WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(database_error)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn removed_target() {
+        let root = test_directory();
+        let database = Database::open(&root).unwrap();
+        queue_pair(&database, &uuid::Uuid::new_v4().to_string(), None);
         let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
 
         assert!(sync(&database, &GameLaunchManager::default(), &queue).unwrap());
-
-        let row = |id: &str| {
-            database
-                .with_connection(|c| {
-                    c.query_row(
-                        "SELECT status, error FROM downloads WHERE id = ?1",
-                        [id],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-                    )
-                    .map_err(database_error)
-                })
-                .unwrap()
-        };
         assert_eq!(
-            row(update),
+            row(&database, "update"),
             (
                 "failed".to_owned(),
                 Some("Update target is unavailable: game was not found".to_owned())
             )
         );
-        assert_eq!(row(other), ("queued".to_owned(), None));
+        assert_eq!(row(&database, "other"), ("queued".to_owned(), None));
+        drop(database);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn moved_root() {
+        let root = test_directory();
+        let database = Database::open(&root).unwrap();
+        let old = root.join("old");
+        let moved = root.join("moved");
+        std::fs::create_dir(&old).unwrap();
+        let old_game = insert_game(&database, &old);
+        std::fs::rename(&old, &moved).unwrap();
+        let moved_game = insert_game(&database, &moved);
+        queue_pair(&database, &old_game, Some(&moved_game));
+        let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+
+        assert!(sync(&database, &GameLaunchManager::default(), &queue).unwrap());
+        let (status, error) = row(&database, "update");
+        assert_eq!(status, "failed");
+        assert!(error.unwrap().starts_with("Update target is unavailable: "));
+        assert_eq!(row(&database, "other"), ("queued".to_owned(), None));
+        drop(database);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn watchdog_resumes_update() {
+        use std::process::{Child, Stdio};
+
+        struct ChildGuard(Child);
+
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Err(error) = self.0.kill().and_then(|()| self.0.wait()) {
+                    eprintln!("Could not clean up watchdog test process: {error}");
+                }
+            }
+        }
+
+        let root = test_directory();
+        let database = Database::open(&root).unwrap();
+        let game_root = root.join("game");
+        let sibling = root.join("game2");
+        std::fs::create_dir(&game_root).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        let game_id = insert_game(&database, &game_root);
+        let sibling_id = insert_game(&database, &sibling);
+        queue_pair(&database, &game_id, Some(&sibling_id));
+        let manager = GameLaunchManager::default();
+        let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+        let snapshot = ProcessPathSnapshot::capture().unwrap();
+        let canonical_root = std::fs::canonicalize(&game_root).unwrap();
+        assert!(snapshot.pids_in_canonical_root(&canonical_root).is_empty());
+
+        // Both children block on stdin without a console or a fixed lifetime.
+        #[cfg(windows)]
+        let mut command = {
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+            let executable = canonical_root.join("findstr.exe");
+            std::fs::copy(system.join("System32").join("findstr.exe"), &executable).unwrap();
+            let mut command = crate::background_process::command(executable);
+            command.arg("legio-watchdog");
+            command
+        };
+        #[cfg(target_os = "linux")]
+        let mut command = std::process::Command::new("cat");
+        let mut child = ChildGuard(
+            command
+                .current_dir(&canonical_root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        // A successful spawn does not guarantee visibility to the OS process scan.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                panic!("Watchdog test process exited before detection: {status}");
+            }
+            if busy(&database, &manager, &game_id).unwrap() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Watchdog test process was not detected"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!processable(&database, &manager, "update").unwrap());
+        assert!(snapshot.pids_in_canonical_root(&canonical_root).is_empty());
+        assert!(sync(&database, &manager, &queue).unwrap());
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        let jobs = store::policy_jobs(&database).unwrap();
+        assert!(jobs.iter().any(|job| {
+            job.id == "update" && job.pause_reason == Some(PauseReason::GameRunning)
+        }));
+        assert_eq!(row(&database, "other"), ("queued".to_owned(), None));
+
+        // The unmanaged process exit publishes neither a game nor a queue event.
+        let mut games = manager.subscribe_changes();
+        let mut jobs = queue.policy_changes.subscribe();
+        let polling = store::has_jobs_in_progress(&database).unwrap();
+        assert!(polling);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let now = Instant::now();
+                wait_for_wakeup(&mut games, &mut jobs, polling)
+                    .await
+                    .unwrap();
+                assert_eq!(Instant::now() - now, WATCHDOG_INTERVAL);
+            });
+        assert!(sync(&database, &manager, &queue).unwrap());
+        assert_eq!(row(&database, "update"), ("queued".to_owned(), None));
+        assert!(processable(&database, &manager, "update").unwrap());
+        drop(database);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn managed_hold() {
+        let root = test_directory();
+        let database = Database::open(&root).unwrap();
+        let running = insert_game(&database, &root);
+        let game = database.game(&running).unwrap();
+        let active = HashMap::from([(running.clone(), Some(game))]);
+        assert!(cached_target_busy(&active, &running, None, false));
+        assert!(!cached_target_busy(
+            &active,
+            "game",
+            Some(&root.join("other")),
+            false
+        ));
+
+        for (active, external) in [(&active, false), (&HashMap::new(), true)] {
+            let blocked = cached_target_busy(active, "game", Some(&root), external);
+            let blocked = blocked.then(|| "game".to_owned()).into_iter().collect();
+            assert_eq!(
+                decide(
+                    &[job(DownloadStatus::Queued, None)],
+                    &PolicyInputs {
+                        playing: true,
+                        blocked: &blocked,
+                        unavailable: &HashMap::new(),
+                        automatic_updates: true,
+                        download_while_playing: true,
+                    },
+                ),
+                [PolicyTransition::Hold {
+                    id: "job".to_owned(),
+                    reason: PauseReason::GameRunning,
+                    interrupted: true,
+                }],
+            );
+        }
         drop(database);
         std::fs::remove_dir_all(root).unwrap();
     }

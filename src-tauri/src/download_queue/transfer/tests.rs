@@ -1123,3 +1123,224 @@ fn a_plan_saved_by_the_previous_version_still_downloads() {
     drop(database);
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn mirror_switch_advances_attempt_id_and_emits_zero_reset_delta() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let first = format!("http://{}/first", listener.local_addr().unwrap());
+    let second = format!("http://{}/second", listener.local_addr().unwrap());
+    let payload = b"PK\x03\x04second-archive";
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        for index in 0..6 {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("Mirror request {index} was not received: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            if index < 4 {
+                let text = String::from_utf8(request).unwrap().to_lowercase();
+                let offset = text
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|value| value.split('-').next())
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let remaining = 10 - offset;
+                let range = if offset > 0 {
+                    format!("Content-Range: bytes {offset}-9/10\r\n")
+                } else {
+                    String::new()
+                };
+                let status = if offset > 0 {
+                    "206 Partial Content"
+                } else {
+                    "200 OK"
+                };
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\n{range}ETag: \"first\"\r\nContent-Length: {remaining}\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                socket
+                    .write_all(&b"bad"[..remaining.saturating_sub(1).min(3)])
+                    .unwrap();
+            } else {
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                socket.write_all(payload).unwrap();
+            }
+        }
+    });
+
+    let (database, directory) = database_with_source();
+    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    let plan =
+        crate::download_selection::MirrorPlan::new(vec![first.clone(), second.clone()], None);
+    database
+        .with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE downloads SET url=?2,mirror_plan=?3,published_size_bytes=NULL WHERE id=?1",
+                    params![job.id, first, serde_json::to_string(&plan).unwrap()],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+        .unwrap();
+    let database = std::sync::Arc::new(database);
+    let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
+    let mut progress_rx = queue.subscribe_progress();
+    let claimed_job = claim(&database).unwrap().unwrap();
+
+    let observed = tauri::async_runtime::block_on(async {
+        let deltas = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collector = deltas.clone();
+        let watcher = tokio::spawn(async move {
+            while progress_rx.changed().await.is_ok() {
+                if let Some(delta) = progress_rx.borrow_and_update().clone() {
+                    collector.lock().unwrap().push(delta);
+                }
+            }
+        });
+        transfer_job(
+            &queue,
+            database.clone(),
+            &claimed_job,
+            &HttpLinks(&queue.client),
+            online,
+        )
+        .await
+        .unwrap();
+        watcher.abort();
+        deltas.lock().unwrap().clone()
+    });
+    server.join().unwrap();
+
+    let final_attempt = queue.attempt_id(&job.id).unwrap();
+    assert!(
+        final_attempt > 1,
+        "mirror switch must strictly increment attempt_id"
+    );
+    let last_delta = queue.subscribe_progress().borrow().clone().unwrap();
+    assert_eq!(last_delta.attempt_id, final_attempt);
+    assert_eq!(last_delta.downloaded_bytes, payload.len() as u64);
+    assert!(
+        observed
+            .iter()
+            .any(|delta| delta.attempt_id == final_attempt && delta.downloaded_bytes == 0),
+        "mirror switch must emit a byte-zero reset delta on the new attempt: {observed:?}"
+    );
+
+    let mut listed = list(&database).unwrap();
+    queue.apply_attempt_ids(&mut listed).unwrap();
+    assert_eq!(listed[0].attempt_id, final_attempt);
+
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn resume_rejection_advances_attempt_id_when_restarting_from_zero() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/archive", listener.local_addr().unwrap());
+    let payload = b"PK\x03\x04fresh-file";
+    let server = thread::spawn(move || {
+        for index in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            if index == 0 {
+                // Reject range resume by returning 200 OK instead of 206 Partial Content.
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+            } else {
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                socket.write_all(payload).unwrap();
+            }
+        }
+    });
+
+    let (database, directory) = database_with_source();
+    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    database
+        .with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE downloads SET url=?2, size_bytes=?3, published_size_bytes=?3, downloaded_bytes=5, etag='\"old\"', mirror_plan=NULL WHERE id=?1",
+                    params![job.id, url, payload.len() as i64],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+        .unwrap();
+    let database = std::sync::Arc::new(database);
+    let queue = DownloadQueueState::new(Ok(directory.clone()), "test").unwrap();
+    fs::write(queue.path(&job.id, "part").unwrap(), b"stale").unwrap();
+    let claimed_job = claim(&database).unwrap().unwrap();
+    tauri::async_runtime::block_on(transfer_job(
+        &queue,
+        database.clone(),
+        &claimed_job,
+        &HttpLinks(&queue.client),
+        online,
+    ))
+    .unwrap();
+    server.join().unwrap();
+
+    // Claim started attempt 1; resume rejection forced restart from zero on attempt 2.
+    assert_eq!(queue.attempt_id(&job.id).unwrap(), 2);
+    let last_delta = queue.subscribe_progress().borrow().clone().unwrap();
+    assert_eq!(last_delta.attempt_id, 2);
+    assert_eq!(last_delta.downloaded_bytes, payload.len() as u64);
+
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}

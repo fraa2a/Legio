@@ -39,7 +39,7 @@ pub async fn get_mod_icon(
         content_type: format.content_type(),
     })
     .map_err(|error| error.to_string())?;
-    crate::image_response::encode(metadata, bytes)
+    crate::image_response::encode(metadata, &bytes)
 }
 
 /// Returns the cached icon for `url`, downloading and caching it on a miss.

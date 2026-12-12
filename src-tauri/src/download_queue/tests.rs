@@ -93,8 +93,9 @@ fn startup_schedules_completed_downloads_and_preserves_queued_and_failed_jobs() 
     set_status(&database, &failed.id, DownloadStatus::Failed);
     let app = test_app(&directory);
 
-    schedule_installations(app.handle());
+    let policy = crate::download_policy::start(app.handle().clone());
     wait_for_installation(&app, &database, &completed.id);
+    policy.abort();
 
     let game = database.game(&completed.id).unwrap();
     assert_eq!(
@@ -223,6 +224,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(60)).await;
@@ -243,6 +245,7 @@ async fn waiting_download_waits_for_connectivity_retry() {
         .expect("connectivity retry should resume the waiting download");
     assert!(request.starts_with("GET /archive HTTP/1.1"));
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     server.join().unwrap();
 
     crate::database::close_test_database(&app.state::<DatabaseState>());
@@ -315,6 +318,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .unwrap();
 
     let app_handle = app.handle().clone();
+    let policy = crate::download_policy::start(app_handle.clone());
     kick(app_handle.clone());
     let (index, request) = request_received
         .recv_timeout(Duration::from_secs(3))
@@ -351,6 +355,7 @@ async fn remote_download_waits_then_retries_after_connectivity() {
         .expect("manual retry should issue one request");
     assert_eq!(index, 2);
     wait_for_installation(&app, &database, &job.id);
+    policy.abort();
     assert!(retry_download(app_handle, job.id.clone()).await.is_err());
     assert_eq!(
         status(&database, &job.id).unwrap(),
@@ -460,4 +465,105 @@ fn unfinished_work_ignores_failures_and_user_decided_states() {
     }
     queue.processing.lock().unwrap().insert(job.id.clone());
     assert!(has_unfinished_work(&queue, &database).unwrap());
+}
+
+#[test]
+fn terminal_transitions_notify_immediately_while_progress_stays_quiet() {
+    let (database, directory) = database_with_source();
+    let mut changes = database.subscribe_downloads_changes();
+    let first = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    let claimed = claim(&database).unwrap().unwrap();
+    assert_eq!(claimed.id, first.id);
+    changes.borrow_and_update();
+
+    update_progress(&database, &first.id, 5, 1, Some(2), None).unwrap();
+    assert!(
+        !changes.has_changed().unwrap(),
+        "byte progress updates must stay on the quiet path"
+    );
+
+    finish(&database, &first.id, DownloadStatus::Downloaded, None).unwrap();
+    assert!(
+        changes.has_changed().unwrap(),
+        "transition to downloaded must notify immediately"
+    );
+    changes.borrow_and_update();
+
+    let second =
+        queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    let claimed = claim(&database).unwrap().unwrap();
+    assert_eq!(claimed.id, second.id);
+    changes.borrow_and_update();
+    finish(
+        &database,
+        &second.id,
+        DownloadStatus::Failed,
+        Some("disk full".to_owned()),
+    )
+    .unwrap();
+    assert!(
+        changes.has_changed().unwrap(),
+        "transition to failed must notify immediately"
+    );
+    changes.borrow_and_update();
+
+    let third = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    changes.borrow_and_update();
+    change_status(
+        &database,
+        &third.id,
+        &[DownloadStatus::Queued],
+        DownloadStatus::Cancelled,
+    )
+    .unwrap();
+    assert!(
+        changes.has_changed().unwrap(),
+        "transition to cancelled must notify immediately"
+    );
+
+    drop(database);
+    remove_directory(directory);
+}
+
+#[tokio::test]
+async fn attempt_id_serializes_camel_case_and_advances_across_retry() {
+    let (database, directory) = database_with_source();
+    let job = queue_release(&database, "https://example.invalid/portal.zip", "1", false).unwrap();
+    assert_eq!(job.attempt_id, 0);
+    let serialized_job = serde_json::to_value(&job).unwrap();
+    assert_eq!(serialized_job["attemptId"], serde_json::json!(0));
+
+    let delta = DownloadProgressDelta {
+        id: job.id.clone(),
+        attempt_id: 7,
+        downloaded_bytes: 256,
+        speed_bps: 128,
+        eta_seconds: Some(4),
+    };
+    let serialized_delta = serde_json::to_value(&delta).unwrap();
+    assert_eq!(serialized_delta["attemptId"], serde_json::json!(7));
+
+    set_status(&database, &job.id, DownloadStatus::Failed);
+    let app = test_app(&directory);
+    let queue = app.state::<DownloadQueueState>();
+    // Keep kick from starting a transfer, which would advance attemptId again.
+    queue.starting.store(true, Ordering::Release);
+    let first_attempt = queue.advance_attempt(&job.id).unwrap();
+    assert_eq!(first_attempt, 1);
+
+    retry_download(app.handle().clone(), job.id.clone())
+        .await
+        .unwrap();
+    let after_retry = queue.attempt_id(&job.id).unwrap();
+    assert_eq!(after_retry, first_attempt + 1);
+
+    let mut listed = list(&database).unwrap();
+    queue.apply_attempt_ids(&mut listed).unwrap();
+    assert_eq!(listed[0].status, DownloadStatus::Queued);
+    assert_eq!(listed[0].attempt_id, after_retry);
+
+    crate::database::close_test_database(&app.state::<DatabaseState>());
+    drop(app);
+    drop(database);
+    remove_directory(directory);
 }

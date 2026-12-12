@@ -9,6 +9,7 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import type { LibrarySortKey, LibraryViewMode, LibraryViewPreferences } from "../../services/local-state";
   import { games } from "../../stores/games";
+  import { markStartup } from "../../utils/startup-metrics";
   import { addGameDialogOpen, libraryPortrait, libraryQuery, libraryView, updateLibraryView } from "../../stores/library-ui";
   import { libraryOrganization, organizationByGame, setFavorite } from "../../stores/library-organization";
   import { launchStateByGame } from "../../stores/launch";
@@ -26,7 +27,7 @@
   import LibraryFilterMenu from "./LibraryFilterMenu.svelte";
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";
   import { reflowOnResize } from "./grid-reflow";
-  import { libraryGroups, libraryItems } from "./library-model";
+  import { filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
   import { collectionMembership, filterEntries, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
 
   onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
@@ -40,11 +41,12 @@
   let organizingId = $state<string | null>(null);
   let collectionsOpen = $state(false);
 
-  const groups = $derived(libraryGroups($games.data, $libraryQuery));
+  const allGroups = $derived(groupLibraryGames($games.data));
+  const groups = $derived(filterLibraryGroups(allGroups, $libraryQuery));
   const summaries = $derived(new Map($playtime.data.map((summary) => [summary.gameId, summary])));
   const collections = $derived($libraryOrganization.data.collections);
   const entries = $derived(libraryEntries(
-    libraryItems(groups, $libraryQuery, summaries, $launchStateByGame),
+    libraryItemsUnsorted(groups, $libraryQuery, summaries, $launchStateByGame),
     summaries,
     $organizationByGame,
     collectionMembership(collections),
@@ -60,8 +62,13 @@
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
   const tileWidth = $derived(`${($libraryPortrait ? 11 : 18) * $libraryView.coverScale / 100}rem`);
   const listStatus = $derived(
-    $steamLibrary.importing && $games.data.length === 0 ? "loading" : $games.status,
+    $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0) ? "loading" : $games.status,
   );
+
+  $effect(() => {
+    if ($activeSection === "library" && $selectedGameId === null
+      && (listStatus === "ready" || listStatus === "empty")) markStartup("route-usable");
+  });
 
   function reportError(error: unknown): void {
     showToast(toMessage(error), "error");

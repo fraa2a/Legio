@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ const CACHE_LIMIT: u32 = 20_000;
 const MAX_QUERY_BYTES: usize = 200;
 const STALE_SECONDS: i64 = 24 * 60 * 60;
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogGame {
     pub steam_app_id: u32,
@@ -61,9 +61,12 @@ pub struct CatalogOptions {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSearch {
+    pub generation: u64,
+    pub offset: u32,
     pub games: Vec<CatalogGame>,
     pub total: u32,
-    pub next_offset: Option<usize>,
+    pub next_offset: Option<u32>,
+    pub next_remote_offset: Option<usize>,
     pub cached_at: Option<i64>,
     pub stale: bool,
 }
@@ -330,6 +333,8 @@ fn store(
     page: &CatalogPage,
     fetched_at: i64,
 ) -> Result<(), CatalogError> {
+    // Serialize index acquisition with commit and invalidation, not with the search scan.
+    let mut cache = database.catalog_index.lock().map_err(|_| index_error())?;
     database.with_connection(|connection| {
         let transaction = connection.unchecked_transaction().map_err(sql_error)?;
         {
@@ -339,18 +344,74 @@ fn store(
             }
         }
         transaction.execute("INSERT INTO catalog_cache (provider, query, fetched_at, remote_count) VALUES ('hydra', ?1, ?2, ?3) ON CONFLICT (provider) DO UPDATE SET query = excluded.query, fetched_at = excluded.fetched_at, remote_count = excluded.remote_count", params![query, fetched_at, page.remote_count]).map_err(sql_error)?;
-        transaction.execute("DELETE FROM catalog_games WHERE steam_app_id IN (SELECT steam_app_id FROM catalog_games ORDER BY fetched_at DESC, steam_app_id LIMIT -1 OFFSET ?1)", [CACHE_LIMIT]).map_err(sql_error)?;
+        let count: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM catalog_games", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        let excess = count - i64::from(CACHE_LIMIT);
+        if excess > 0 {
+            transaction
+                .execute(
+                    "DELETE FROM catalog_games WHERE steam_app_id IN (
+                        SELECT steam_app_id FROM catalog_games
+                        ORDER BY fetched_at ASC, steam_app_id DESC LIMIT ?1
+                    )",
+                    [excess],
+                )
+                .map_err(sql_error)?;
+        }
         transaction.commit().map_err(sql_error)
-    }).map_err(CatalogError::database)
+    }).map_err(CatalogError::database)?;
+    cache.index = None;
+    Ok(())
 }
 
-fn search_with_options(
-    database: &Database,
-    query: &str,
-    current_time: i64,
-    limit: u32,
-    options: CatalogOptions,
-) -> Result<CatalogSearch, CatalogError> {
+#[derive(Default)]
+pub(crate) struct CatalogIndexCache {
+    generation: u64,
+    index: Option<Arc<SearchIndex>>,
+}
+
+struct SearchIndex {
+    generation: u64,
+    source_revisions: Option<(String, String)>,
+    last_refresh: Option<i64>,
+    rows: Vec<IndexedGame>,
+}
+
+struct IndexedGame {
+    game: CatalogGame,
+    search_name: String,
+    // Source-only games use the current source freshness without rebuilding the index.
+    fetched_at: Option<i64>,
+}
+
+fn index_error() -> CatalogError {
+    CatalogError::new(
+        CatalogErrorKind::Internal,
+        "Catalog search index is unavailable.",
+    )
+}
+
+fn search_index(database: &Database) -> Result<(Arc<SearchIndex>, Option<i64>), CatalogError> {
+    let mut cache = database.catalog_index.lock().map_err(|_| index_error())?;
+    let source = legio_source_cache::cached(database).map_err(CatalogError::database)?;
+    let fetched_at = source.as_ref().map(|source| source.fetched_at);
+    let revisions = source.as_ref().map(|source| {
+        // Content can change a source-only title without changing its trust level.
+        (&source.availability_revision, &source.content_revision)
+    });
+    if let Some(index) = &cache.index
+        && index
+            .source_revisions
+            .as_ref()
+            .map(|(availability, content)| (availability, content))
+            == revisions
+    {
+        return Ok((Arc::clone(index), fetched_at));
+    }
+
+    let manifest = source.as_ref().map(|source| &*source.manifest);
+    let availability_of = source_availability(manifest);
     let (last_refresh, mut rows) = database
         .with_connection(|connection| {
             let last_refresh: Option<i64> = connection
@@ -366,12 +427,16 @@ fn search_with_options(
                 .map_err(sql_error)?;
             let rows = statement
                 .query_map([], |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
+                    let steam_app_id = row.get(0)?;
+                    Ok(IndexedGame {
+                        game: CatalogGame {
+                            steam_app_id,
+                            name: row.get(1)?,
+                            availability: availability_of(steam_app_id),
+                        },
+                        search_name: row.get(2)?,
+                        fetched_at: Some(row.get(3)?),
+                    })
                 })
                 .map_err(sql_error)?
                 .collect::<Result<Vec<_>, _>>()
@@ -379,79 +444,111 @@ fn search_with_options(
             Ok((last_refresh, rows))
         })
         .map_err(CatalogError::database)?;
-    let source = legio_source_cache::cached(database).map_err(CatalogError::database)?;
-    if let Some(source) = &source {
-        let mut known: HashSet<_> = rows.iter().map(|row| row.0).collect();
-        for entry in source
-            .manifest
-            .verified
-            .iter()
-            .chain(&source.manifest.unverified)
-        {
+    if let Some(manifest) = manifest {
+        let mut known: HashSet<_> = rows.iter().map(|row| row.game.steam_app_id).collect();
+        for entry in manifest.verified.iter().chain(&manifest.unverified) {
             if known.insert(entry.steam_app_id) {
-                rows.push((
-                    entry.steam_app_id,
-                    entry.name.clone(),
-                    entry.name.to_lowercase(),
-                    source.fetched_at,
-                ));
+                rows.push(IndexedGame {
+                    game: CatalogGame {
+                        steam_app_id: entry.steam_app_id,
+                        name: entry.name.clone(),
+                        availability: availability_of(entry.steam_app_id),
+                    },
+                    search_name: entry.name.to_lowercase(),
+                    fetched_at: None,
+                });
             }
         }
     }
+    cache.generation += 1;
+    let index = Arc::new(SearchIndex {
+        generation: cache.generation,
+        source_revisions: revisions
+            .map(|(availability, content)| (availability.clone(), content.clone())),
+        last_refresh,
+        rows,
+    });
+    cache.index = Some(Arc::clone(&index));
+    Ok((index, fetched_at))
+}
+
+fn search_with_options(
+    database: &Database,
+    query: &str,
+    current_time: i64,
+    limit: u32,
+    options: CatalogOptions,
+    offset: u32,
+) -> Result<CatalogSearch, CatalogError> {
+    let (index, source_fetched_at) = search_index(database)?;
     let normalized_query = query.to_lowercase();
     let query_words: Vec<_> = normalized_query.split_whitespace().collect();
-    let availability_of = source_availability(source.as_ref().map(|source| &*source.manifest));
+    let compare = |(left, left_rank): &(&IndexedGame, SearchRank),
+                   (right, right_rank): &(&IndexedGame, SearchRank)| {
+        let order = match options.sort {
+            CatalogSort::Relevance => left_rank
+                .cmp(right_rank)
+                .then_with(|| left.search_name.cmp(&right.search_name)),
+            CatalogSort::NameAsc => left.search_name.cmp(&right.search_name),
+            CatalogSort::NameDesc => right.search_name.cmp(&left.search_name),
+        };
+        order.then_with(|| left.game.steam_app_id.cmp(&right.game.steam_app_id))
+    };
     let mut ranked = Vec::new();
     let mut oldest = None;
-    for (steam_app_id, name, search_name, fetched_at) in rows {
-        if !query_words.is_empty() && !query_words.iter().any(|word| search_name.contains(word)) {
-            continue;
-        }
-        let availability = availability_of(steam_app_id);
+    let mut total = 0;
+    let limit = limit as usize;
+    for row in &index.rows {
         let included = match options.availability {
             CatalogAvailability::All => true,
             CatalogAvailability::Available => matches!(
-                availability,
+                row.game.availability,
                 SourceAvailability::Verified | SourceAvailability::Unverified
             ),
-            CatalogAvailability::Verified => availability == SourceAvailability::Verified,
+            CatalogAvailability::Verified => row.game.availability == SourceAvailability::Verified,
         };
-        if !included {
+        if !included
+            || (!query_words.is_empty()
+                && !query_words
+                    .iter()
+                    .any(|word| row.search_name.contains(word)))
+        {
             continue;
         }
-        if let Some(rank) = rank_normalized(&search_name, &normalized_query, &query_words) {
-            oldest = Some(oldest.map_or(fetched_at, |value: i64| value.min(fetched_at)));
-            ranked.push((
-                rank,
-                search_name,
-                steam_app_id,
-                CatalogGame {
-                    steam_app_id,
-                    name,
-                    availability,
-                },
-            ));
+        if let Some(rank) = rank_normalized(&row.search_name, &normalized_query, &query_words) {
+            total += 1;
+            if let Some(fetched_at) = row.fetched_at.or(source_fetched_at) {
+                oldest = Some(oldest.map_or(fetched_at, |value: i64| value.min(fetched_at)));
+            }
+            ranked.push((row, rank));
+            // Bound first-page scratch space without losing counts or freshness.
+            if offset == 0 && ranked.len() == limit.saturating_mul(2) {
+                ranked.select_nth_unstable_by(limit, compare);
+                ranked.truncate(limit);
+            }
         }
     }
-    let total = ranked.len() as u32;
-    let cached_at = oldest.or(last_refresh);
-    ranked.sort_unstable_by(|left, right| {
-        let order = match options.sort {
-            CatalogSort::Relevance => left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)),
-            CatalogSort::NameAsc => left.1.cmp(&right.1),
-            CatalogSort::NameDesc => right.1.cmp(&left.1),
-        };
-        order.then_with(|| left.2.cmp(&right.2))
-    });
-    let games = ranked
-        .into_iter()
-        .take(limit as usize)
-        .map(|entry| entry.3)
-        .collect();
+    let start = (offset as usize).min(ranked.len());
+    let end = start.saturating_add(limit).min(ranked.len());
+    if end < ranked.len() {
+        ranked.select_nth_unstable_by(end, compare);
+    }
+    let page = &mut ranked[..end];
+    if start > 0 && start < end {
+        page.select_nth_unstable_by(start, compare);
+    }
+    let page = &mut page[start..];
+    page.sort_unstable_by(compare);
+    let games = page.iter().map(|(row, _)| row.game.clone()).collect();
+    let cached_at = oldest.or(index.last_refresh);
+    let next = offset.saturating_add(page.len() as u32);
     Ok(CatalogSearch {
+        generation: index.generation,
+        offset,
         games,
         total,
-        next_offset: None,
+        next_offset: (next < total).then_some(next),
+        next_remote_offset: None,
         cached_at,
         stale: cached_at.is_none_or(|time| {
             time > current_time || current_time.saturating_sub(time) >= STALE_SECONDS
@@ -509,6 +606,7 @@ fn search_with_limit(
         current_time,
         limit,
         CatalogOptions::default(),
+        0,
     )
 }
 
@@ -526,9 +624,10 @@ pub async fn search_catalog<R: Runtime>(
     value: String,
     limit: Option<u32>,
     options: Option<CatalogOptions>,
+    offset: Option<u32>,
 ) -> Result<CatalogSearch, CatalogError> {
     let query = query(&value)?.to_owned();
-    let limit = limit.unwrap_or(LOCAL_LIMIT).max(1);
+    let limit = limit.unwrap_or(LOCAL_LIMIT).clamp(1, LOCAL_LIMIT);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DatabaseState>();
         let database = state.database().map_err(CatalogError::database)?;
@@ -539,6 +638,7 @@ pub async fn search_catalog<R: Runtime>(
             current_time,
             limit,
             options.unwrap_or_default(),
+            offset.unwrap_or_default(),
         )
     })
     .await
@@ -552,6 +652,7 @@ pub async fn refresh_catalog(
     skip: Option<usize>,
     limit: Option<u32>,
     options: Option<CatalogOptions>,
+    offset: Option<u32>,
 ) -> Result<CatalogSearch, CatalogError> {
     let query = query(&value)?.to_owned();
     let skip = skip.unwrap_or(0);
@@ -561,7 +662,7 @@ pub async fn refresh_catalog(
             "Catalog page is outside the cache limit.",
         ));
     }
-    let limit = limit.unwrap_or(LOCAL_LIMIT).max(1);
+    let limit = limit.unwrap_or(LOCAL_LIMIT).clamp(1, LOCAL_LIMIT);
     let body = serde_json::to_vec(&HydraRequest {
         title: &query,
         take: REMOTE_LIMIT,
@@ -575,14 +676,20 @@ pub async fn refresh_catalog(
         let database = state.database().map_err(CatalogError::database)?;
         let now = now()?;
         store(database, &query, &page, now)?;
-        let mut result =
-            search_with_options(database, &query, now, limit, options.unwrap_or_default())?;
+        let mut result = search_with_options(
+            database,
+            &query,
+            now,
+            limit,
+            options.unwrap_or_default(),
+            offset.unwrap_or_default(),
+        )?;
         let next = skip.saturating_add(page.fetched_count);
         if page.fetched_count > 0
             && next < page.remote_count as usize
             && next < CACHE_LIMIT as usize
         {
-            result.next_offset = Some(next);
+            result.next_remote_offset = Some(next);
         }
         Ok(result)
     })
@@ -627,7 +734,7 @@ mod tests {
             ).map_err(sql_error)?;
             Ok(())
         }).unwrap();
-        let result = search_catalog(app.handle().clone(), "source".into(), Some(1), None)
+        let result = search_catalog(app.handle().clone(), "source".into(), Some(1), None, None)
             .await
             .unwrap();
         assert_eq!(result.total, 1);
@@ -703,10 +810,15 @@ mod tests {
                 serde_json::json!({ "sort": sort, "availability": availability }),
             )
             .unwrap();
-            let result =
-                search_catalog(app.handle().clone(), "game".into(), Some(2), Some(options))
-                    .await
-                    .unwrap();
+            let result = search_catalog(
+                app.handle().clone(),
+                "game".into(),
+                Some(2),
+                Some(options),
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 result
                     .games
@@ -730,11 +842,12 @@ mod tests {
                 sort: CatalogSort::NameDesc,
                 availability: CatalogAvailability::All,
             }),
+            None,
         )
         .await
         .unwrap();
         assert_eq!(result.games[0].steam_app_id, 404);
-        let alias = search_catalog(app.handle().clone(), "different".into(), None, None)
+        let alias = search_catalog(app.handle().clone(), "different".into(), None, None, None)
             .await
             .unwrap();
         assert!(
@@ -775,6 +888,7 @@ mod tests {
                 sort: CatalogSort::Relevance,
                 availability: CatalogAvailability::Available,
             }),
+            None,
         )
         .await
         .unwrap();
@@ -819,12 +933,25 @@ mod tests {
             connection.execute("INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('source', 'https://example.invalid/store.json', ?1, 100)", [serde_json::to_vec(&manifest).unwrap()]).map_err(sql_error)?;
             Ok(())
         }).unwrap();
-        let result = search_catalog(app.handle().clone(), "".into(), Some(CACHE_LIMIT + 1), None)
+        let first = search_catalog(app.handle().clone(), "".into(), Some(u32::MAX), None, None)
             .await
             .unwrap();
+        assert_eq!(first.games.len(), LOCAL_LIMIT as usize);
+        let result = search_catalog(
+            app.handle().clone(),
+            "".into(),
+            Some(20),
+            None,
+            Some(CACHE_LIMIT),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.generation, first.generation);
         assert_eq!(result.total, CACHE_LIMIT + 1);
-        assert_eq!(result.games.len(), (CACHE_LIMIT + 1) as usize);
-        assert_eq!(result.games.last().unwrap().steam_app_id, 30000);
+        assert_eq!(result.offset, CACHE_LIMIT);
+        assert_eq!(result.next_offset, None);
+        assert_eq!(result.games.len(), 1);
+        assert_eq!(result.games[0].steam_app_id, 30000);
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         std::fs::remove_dir_all(directory).unwrap();
@@ -1008,7 +1135,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_catalog(app.handle().clone(), "risk rain".into(), None, None)
+        let result = search_catalog(app.handle().clone(), "risk rain".into(), None, None, None)
             .await
             .unwrap();
         assert_eq!(result.games, page.games);
@@ -1051,10 +1178,221 @@ mod tests {
             remote_count: 2,
             fetched_count: 2,
         };
+        let (index, _) = search_index(database).unwrap();
         assert!(store(database, "changed", &invalid, 200).is_err());
         let result = search(database, "", 201).unwrap();
+        assert_eq!(result.generation, index.generation);
         assert_eq!(result.games, original.games);
         assert_eq!(result.cached_at, Some(100));
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn game_page(ids: std::ops::RangeInclusive<u32>) -> CatalogPage {
+        let games: Vec<_> = ids
+            .map(|id| CatalogGame {
+                steam_app_id: id,
+                name: format!("Game {id:05}"),
+                availability: SourceAvailability::Unknown,
+            })
+            .collect();
+        CatalogPage {
+            remote_count: games.len() as u32,
+            fetched_count: games.len(),
+            games,
+        }
+    }
+
+    #[test]
+    fn pages_keep_order_and_metadata() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&directory).unwrap();
+        let mut titles = game_page(1..=44);
+        for game in &mut titles.games[..42] {
+            game.name = if game.steam_app_id % 2 == 0 {
+                "É"
+            } else {
+                "é"
+            }
+            .into();
+        }
+        titles.games[42].name = "É Z".into();
+        titles.games[43].name = "A É".into();
+        let mut old = game_page(45..=45);
+        old.games[0].name = "BÉ".into();
+        store(&database, "é", &old, 10).unwrap();
+        store(&database, "é", &titles, 20).unwrap();
+
+        let ties = 1..=42;
+        for (sort, ids) in [
+            (
+                CatalogSort::Relevance,
+                ties.clone().chain([43, 44, 45]).collect::<Vec<_>>(),
+            ),
+            (
+                CatalogSort::NameAsc,
+                [44, 45]
+                    .into_iter()
+                    .chain(ties.clone())
+                    .chain([43])
+                    .collect(),
+            ),
+            (
+                CatalogSort::NameDesc,
+                [43].into_iter().chain(ties).chain([45, 44]).collect(),
+            ),
+        ] {
+            let options = CatalogOptions {
+                sort,
+                ..CatalogOptions::default()
+            };
+            let mut generation = None;
+            for offset in [0, 20, 40, 20, 0, u32::MAX] {
+                let result =
+                    search_with_options(&database, "É", 20 + STALE_SECONDS, 20, options, offset)
+                        .unwrap();
+                let start = (offset as usize).min(ids.len());
+                let end = (start + 20).min(ids.len());
+                assert_eq!(
+                    result
+                        .games
+                        .iter()
+                        .map(|game| game.steam_app_id)
+                        .collect::<Vec<_>>(),
+                    ids[start..end]
+                );
+                assert_eq!(result.offset, offset);
+                assert_eq!(result.next_offset, (end < ids.len()).then_some(end as u32));
+                assert_eq!(result.next_remote_offset, None);
+                assert_eq!(result.total, 45);
+                assert_eq!(result.cached_at, Some(10));
+                assert!(result.stale);
+                assert_eq!(
+                    result.generation,
+                    *generation.get_or_insert(result.generation)
+                );
+            }
+        }
+        let exact = search_with_limit(&database, "É Z", 21, 1).unwrap();
+        assert_eq!(exact.games[0].steam_app_id, 43);
+        let missing = search(&database, "missing", 21).unwrap();
+        assert_eq!(missing.total, 0);
+        assert_eq!(missing.cached_at, Some(20));
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn index_tracks_catalog_and_source_changes() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&directory).unwrap();
+        let (empty, _) = search_index(&database).unwrap();
+        assert!(Arc::ptr_eq(&empty, &search_index(&database).unwrap().0));
+        store(&database, "fixture", &game_page(1..=2), 100).unwrap();
+        let (catalog, _) = search_index(&database).unwrap();
+        assert!(catalog.generation > empty.generation);
+        assert!(empty.rows.is_empty());
+        let set_source = |id, name, fetched_at: i64| {
+            let manifest = serde_json::json!({
+                "schemaVersion": 1, "generatedAt": "2026-10-10T00:00:00Z", "verified": [],
+                "unverified": [{ "steamAppId": id, "name": name,
+                    "release": { "version": "1", "publishedAt": "2026-10-10T00:00:00Z" },
+                    "download": { "url": "https://example.invalid/source.zip", "sizeBytes": 1 } }]
+            });
+            let mut cache = database.source_cache.lock().unwrap();
+            database.with_connection(|connection| {
+                connection.execute("INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('source', 'https://example.invalid/store.json', ?1, ?2) ON CONFLICT(id) DO UPDATE SET manifest = excluded.manifest, fetched_at = excluded.fetched_at", params![serde_json::to_vec(&manifest).unwrap(), fetched_at]).map_err(sql_error)?;
+                Ok(())
+            }).unwrap();
+            *cache = None;
+        };
+        set_source(3, "Source", 90);
+        let (source, _) = search_index(&database).unwrap();
+        assert!(source.generation > catalog.generation);
+        assert_eq!(search(&database, "", 101).unwrap().cached_at, Some(90));
+        set_source(3, "Source", 102);
+        let refreshed = search(&database, "source", 103).unwrap();
+        assert_eq!(refreshed.generation, source.generation);
+        assert_eq!(refreshed.cached_at, Some(102));
+        set_source(3, "Renamed", 102);
+        let renamed = search(&database, "renamed", 103).unwrap();
+        assert!(renamed.generation > refreshed.generation);
+        assert_eq!(
+            renamed.games[0].availability,
+            SourceAvailability::Unverified
+        );
+        set_source(1, "Alias", 102);
+        let changed = search(&database, "", 103).unwrap();
+        assert!(changed.generation > renamed.generation);
+        assert_eq!(changed.total, 2);
+        assert_eq!(
+            changed.games[0].availability,
+            SourceAvailability::Unverified
+        );
+        assert_eq!(
+            changed.games[1].availability,
+            SourceAvailability::Unavailable
+        );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn keeps_rows_below_cap() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let state = DatabaseState::new(Ok(directory.clone()));
+        let database = state.database().unwrap();
+        store(database, "first", &game_page(1..=2), 100).unwrap();
+        store(database, "second", &game_page(3..=4), 200).unwrap();
+        assert_eq!(
+            search(database, "", 201).unwrap().games,
+            game_page(1..=4).games
+        );
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_prune_rolls_back() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
+        let state = DatabaseState::new(Ok(directory.clone()));
+        let database = state.database().unwrap();
+        let original = game_page(1..=CACHE_LIMIT);
+        store(database, "original", &original, 100).unwrap();
+        database
+            .with_connection(|connection| {
+                // FAIL does not undo the deletion itself; the transaction must roll it back.
+                connection
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER fail_prune AFTER DELETE ON catalog_games
+                         BEGIN SELECT RAISE(FAIL, 'prune blocked'); END;",
+                    )
+                    .map_err(sql_error)
+            })
+            .unwrap();
+        let new_id = CACHE_LIMIT + 1;
+        let error = store(database, "new", &game_page(new_id..=new_id), 200).unwrap_err();
+        assert_eq!(error.kind, CatalogErrorKind::Database);
+        assert!(error.message.contains("prune blocked"));
+        let result = search_with_limit(database, "", 201, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(result.games, original.games);
+        let cache: (String, i64, u32) = database
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT query, fetched_at, remote_count FROM catalog_cache
+                         WHERE provider = 'hydra'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(sql_error)
+            })
+            .unwrap();
+        assert_eq!(cache, ("original".into(), 100, CACHE_LIMIT));
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -1065,18 +1403,17 @@ mod tests {
             std::env::temp_dir().join(format!("legio-catalog-test-{}", uuid::Uuid::new_v4()));
         let state = DatabaseState::new(Ok(directory.clone()));
         let database = state.database().unwrap();
-        let page = CatalogPage {
-            games: (1..=CACHE_LIMIT + 1)
-                .map(|id| CatalogGame {
-                    steam_app_id: id,
-                    name: format!("Game {id:05}"),
-                    availability: SourceAvailability::Unknown,
-                })
-                .collect(),
-            remote_count: CACHE_LIMIT + 1,
-            fetched_count: (CACHE_LIMIT + 1) as usize,
-        };
-        store(database, "", &page, 100).unwrap();
+        let page = game_page(1..=CACHE_LIMIT + 1);
+        store(database, "", &page, -100).unwrap();
+        let expected = &page.games[..CACHE_LIMIT as usize];
+        let tied = search_with_limit(database, "", 0, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(tied.games, expected);
+
+        let overlap = game_page(1..=2);
+        store(database, "overlap", &overlap, -75).unwrap();
+        let overlapped = search_with_limit(database, "", 0, CACHE_LIMIT + 1).unwrap();
+        assert_eq!(overlapped.games, expected);
+        assert_eq!(search(database, "00001", 0).unwrap().cached_at, Some(-75));
         let newer = CatalogPage {
             games: vec![CatalogGame {
                 steam_app_id: CACHE_LIMIT + 2,
@@ -1086,21 +1423,18 @@ mod tests {
             remote_count: 1,
             fetched_count: 1,
         };
-        store(database, "newest", &newer, 200).unwrap();
-        let result = search(database, "", 201).unwrap();
+        store(database, "newest", &newer, -50).unwrap();
+        let result = search(database, "", 0).unwrap();
         assert_eq!(result.total, CACHE_LIMIT);
         assert_eq!(result.games.len(), LOCAL_LIMIT as usize);
         assert_eq!(
-            search_with_limit(database, "", 201, 120)
-                .unwrap()
-                .games
-                .len(),
+            search_with_limit(database, "", 0, 120).unwrap().games.len(),
             120
         );
-        let ranked = search(database, "Game 19999", 201).unwrap();
+        let ranked = search(database, "Game 19999", 0).unwrap();
         assert_eq!(ranked.games[0].name, "Game 19999");
-        assert_eq!(search(database, "newest", 201).unwrap().games, newer.games);
-        assert_eq!(result.cached_at, Some(100));
+        assert_eq!(search(database, "newest", 0).unwrap().games, newer.games);
+        assert_eq!(result.cached_at, Some(-100));
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
     }

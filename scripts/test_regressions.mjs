@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import ts from "typescript";
 import { get, writable } from "svelte/store";
 import { artworkPacket, createModuleLoader } from "./test_module_loader.mjs";
@@ -191,32 +192,46 @@ test("binary artwork response retains metadata and views bytes without a second 
   assert.throws(() => decodeImageResponse(new ArrayBuffer(2)));
 });
 
-test("catalog load more requests the next remote page", async () => {
-  const pages = [];
-  const game = { steamAppId: 400, name: "Portal", availability: "unavailable" };
-  const result = (games, nextOffset, total = games.length) => ({ games, total, nextOffset, cachedAt: 1, stale: false });
-  globalThis.legioCatalogMock = {
-    cachedCatalogSearch: () => null,
-    searchCatalog: async (_query, limit) => result(limit ? [game, { ...game, steamAppId: 401 }] : [game], null),
-    refreshCatalogCached: async () => result([game], 50, 2),
-    refreshCatalogPage: async (_query, skip) => { pages.push(skip); return result([game, { ...game, steamAppId: 401 }, { ...game, steamAppId: 402 }], null); },
-    rememberCatalogSearch: () => {},
+test("catalog remote cursor survives a refresh that cannot fill the requested page", async () => {
+  const calls = [];
+  let generation = 1;
+  let total = 35;
+  globalThis.legioCatalogMock = async (command, { offset, limit, skip }) => {
+    calls.push([command, offset, limit, skip]);
+    let nextRemoteOffset = null;
+    if (command === "refresh_catalog") {
+      generation++;
+      if (skip === 50) total = 39;
+      if (skip === 100) total = 41;
+      nextRemoteOffset = skip < 100 ? skip + 50 : null;
+    }
+    const games = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => ({
+      steamAppId: offset + index + 1, name: "Portal", availability: "unavailable",
+    }));
+    return { generation, offset, games, total, nextRemoteOffset, nextOffset: offset + limit < total ? offset + limit : null, cachedAt: 1, stale: false };
   };
-  const service = dataModule("export const cachedCatalogSearch = (...args) => globalThis.legioCatalogMock.cachedCatalogSearch(...args); export const searchCatalog = (...args) => globalThis.legioCatalogMock.searchCatalog(...args); export const refreshCatalogCached = (...args) => globalThis.legioCatalogMock.refreshCatalogCached(...args); export const refreshCatalogPage = (...args) => globalThis.legioCatalogMock.refreshCatalogPage(...args); export const rememberCatalogSearch = (...args) => globalThis.legioCatalogMock.rememberCatalogSearch(...args);");
-  globalThis.legioSourceFixture = writable({ data: { manifest: null, stale: false } });
   const { load } = createModuleLoader({
-    "src/lib/services/catalog": service,
+    "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioCatalogMock(...args);"),
     "src/lib/utils/errors": errors,
-    "src/lib/stores/source": dataModule("export const source = globalThis.legioSourceFixture;"),
+    "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const source = writable({ data: { manifest: null } });`),
   });
-  const { catalog: state, runCatalogSearch, loadMoreCatalog } = await import(await load("src/lib/stores/catalog.ts"));
+  const { catalog: state, runCatalogSearch, loadCatalogPage } = await import(await load("src/lib/stores/catalog.ts"));
   await runCatalogSearch("portal");
-  assert.equal(get(state).nextOffset, 50);
-  await loadMoreCatalog("portal", 40);
-  assert.equal(get(state).nextOffset, 50);
-  await loadMoreCatalog("portal", 60);
-  assert.deepEqual(pages, [50]);
-  assert.equal(get(state).results.length, 3);
+  await loadCatalogPage(2);
+  assert.equal(get(state).results.length, 15);
+  assert.equal(get(state).nextRemoteOffset, 50);
+  await loadCatalogPage(3);
+  assert.equal(get(state).offset, 20);
+  assert.equal(get(state).results.length, 19);
+  assert.equal(get(state).nextRemoteOffset, 100);
+  await loadCatalogPage(3);
+  assert.equal(get(state).offset, 40);
+  assert.deepEqual(get(state).results.map(game => game.steamAppId), [41]);
+  assert.equal(get(state).nextRemoteOffset, null);
+  assert.deepEqual(calls, [
+    ["search_catalog", 0, 20, undefined], ["refresh_catalog", 0, 20, 0], ["search_catalog", 20, 20, undefined],
+    ["refresh_catalog", 40, 20, 50], ["search_catalog", 20, 20, undefined], ["refresh_catalog", 40, 20, 100],
+  ]);
 });
 
 test("library groups preserve matching versions and sum all installations through the summary index", async () => {
@@ -312,22 +327,89 @@ test("native launch events invalidate stale reads and reduce polling during game
   }
 });
 
-test("hydration waits for startup recovery before loading games and displays failures without a shortcut", async () => {
+test("root updates wait for startup recovery", async () => {
+  for (const [module, command] of [["library", "update_game"], ["settings", "save_settings"]]) {
+    const source = await readFile(new URL(`../src-tauri/src/commands/${module}.rs`, import.meta.url), "utf8");
+    const body = source.split(`pub async fn ${command}(`)[1]?.split("{")[1];
+    assert.match(body ?? "", /^\s*(?:\/\/[^\n]*\n\s*)*crate::startup_recovery::wait\(&app\)\.await\?;/, command);
+  }
+});
+
+test("first mount uses the configured route", { timeout: 5000 }, async (t) => {
+  globalThis.document = { documentElement: {}, getElementById: () => ({}) };
+  globalThis.requestAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.requestAnimationFrame;
+  });
+  for (const [launchInLibrary, gameId, section] of [
+    [false, null, "home"], [true, null, "library"], [false, "shortcut", "library"], [true, "shortcut", "library"],
+  ]) {
+    const config = deferred();
+    const requested = deferred();
+    const mounted = deferred();
+    const settings = writable({ status: "idle", data: {} });
+    globalThis.legioEntry = {
+      settings: { ...settings, load: async () => settings.set({ status: "ready", data: await config.promise }) },
+      invoke: async (command) => {
+        assert.equal(command, "get_app_info");
+        requested.resolve();
+        return { systemLanguage: "it", startupLaunchGameId: gameId, startupWarnings: [], startupLaunchError: null, recoveryError: null };
+      },
+    };
+    try {
+      const { load } = createModuleLoader({
+        "svelte": dataModule("export const mount = () => globalThis.legioEntry.mount();"),
+        "src/lib/i18n": `${localeUrl}#entry-${launchInLibrary}-${gameId}`,
+        "src/app.css": dataModule(""),
+        "src/App.svelte": dataModule("export default () => {};"),
+        "src/lib/services/invoke": dataModule("export const invoke = command => globalThis.legioEntry.invoke(command);"),
+        "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {}; export const installApplicationLogging = () => () => {}; export const describeApplicationError = String; export const applicationErrorStack = () => undefined;"),
+        "src/lib/stores/settings": `${dataModule("export const settings = globalThis.legioEntry.settings;")}#${launchInLibrary}-${gameId}`,
+      });
+      const navigation = await import(await load("src/lib/stores/navigation.ts"));
+      const atMount = [];
+      globalThis.legioEntry.mount = () => {
+        atMount.push(get(navigation.activeSection), get(navigation.selectedGameId), document.documentElement.lang);
+        mounted.resolve();
+      };
+      await import(await load("src/main.ts"));
+      await requested.promise;
+      assert.deepEqual(atMount, [], "the shell waits for settings even after static app info is available");
+      config.resolve({ launchInLibrary, language: "system" });
+      await mounted.promise;
+      assert.deepEqual(atMount, [section, gameId, "it"]);
+      navigation.selectSection("downloads");
+      settings.set({ status: "ready", data: { launchInLibrary: true, language: "en" } });
+      assert.equal(get(navigation.activeSection), "downloads", "a later settings update cannot replay startup navigation");
+    } finally {
+      delete globalThis.legioEntry;
+    }
+  }
+});
+
+test("hydration waits for recovery and separates startup errors", async () => {
   const ready = deferred();
   const calls = [];
   const resource = (name) => ({ ...writable({ data: [] }), load: async () => { calls.push(name); } });
-  const appInfo = { ...writable({ data: { startupLaunchGameId: null, startupLaunchError: "Startup recovery failed: marker conflict", startupWarnings: ["Download recovery: stage locked"] } }), load: () => { calls.push("appInfo"); return ready.promise; } };
+  const appInfo = { ...writable({ status: "ready", data: { startupLaunchGameId: null } }), load: async () => { calls.push("appInfo"); } };
   const settings = writable({ status: "ready", data: { launchInLibrary: false, steamLibraryPollMinutes: 30, syncSteamGames: false } });
   const launchError = writable(null);
-  globalThis.legioBootstrap = { appInfo, settings, launchError, listeners: [],
+  globalThis.legioBootstrap = { appInfo, settings, launchError, listeners: [], calls, toasts: [],
     games: resource("games"), downloads: resource("downloads"), bandwidthLimit: resource("bandwidth"), installedFolder: resource("folder"),
     source: resource("source"), network: resource("network"), launchStates: resource("launch"), playtime: resource("playtime"),
-    hasPendingLaunch: writable(false), activeSection: writable("home"),
+    hasPendingLaunch: writable(false),
+    databaseFailure: { ...writable({ data: null }), load: async () => {} },
+    status: () => { calls.push("get_startup_recovery_status"); return ready.promise; },
   };
   const fromGlobal = (...names) => dataModule(names.map((name) => `export const ${name} = globalThis.legioBootstrap.${name};`).join("\n"));
   const { load } = createModuleLoader({
     "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
     "src/lib/services/game-updates": dataModule("export const listenDownloadsChanged = async () => { globalThis.legioBootstrap.listeners.push('downloads'); return () => {}; }; export const listenGameUpdatesChanged = async () => { globalThis.legioBootstrap.listeners.push('updates'); return () => {}; };"),
+    "src/lib/services/invoke": dataModule("export const invoke = command => { if (command !== 'get_startup_recovery_status') throw new Error(command); return globalThis.legioBootstrap.status(); };"),
+    "src/lib/utils/startup-metrics": dataModule("export const markStartup = phase => globalThis.legioBootstrap.calls.push(phase);"),
+    "src/lib/stores/database-recovery": fromGlobal("databaseFailure"),
+    "src/lib/stores/changelog": dataModule("export const loadChangelog = async () => {};"),
     "src/lib/stores/app-info": fromGlobal("appInfo"),
     "src/lib/stores/settings": fromGlobal("settings"),
     "src/lib/stores/games": fromGlobal("games"),
@@ -340,7 +422,6 @@ test("hydration waits for startup recovery before loading games and displays fai
     "src/lib/stores/network": dataModule("export const network = globalThis.legioBootstrap.network; export const checkConnectivity = async () => {};"),
     "src/lib/stores/launch": dataModule(["hasPendingLaunch", "launchError", "launchStates"].map((name) => `export const ${name} = globalThis.legioBootstrap.${name};`).join("\n") + "export const startLaunchEvents = async () => {};"),
     "src/lib/stores/steam-library": dataModule("export const importSteamLibrary = async () => { globalThis.legioBootstrap.calls.push('steamImport'); };"),
-    "src/lib/stores/navigation": dataModule("export const activeSection = globalThis.legioBootstrap.activeSection; export const openGame = () => {};"),
     "src/lib/stores/toast": dataModule("export const showToast = (message, tone) => globalThis.legioBootstrap.toasts.push([message, tone]);"),
     "src/lib/stores/update-notes": dataModule("export const MAX_NOTES_CHARS = 100; export const rememberPendingNotes = async () => {}; export const announceInstalledVersion = async () => {};"),
     "src/lib/i18n": dataModule('export const t = (value, _language, args = []) => value.replace(/\\{(\\d+)\\}/g, (_, index) => args[index]);'),
@@ -350,21 +431,26 @@ test("hydration waits for startup recovery before loading games and displays fai
   const intervals = [];
   globalThis.setInterval = () => { const timer = { cleared: false }; intervals.push(timer); return timer; };
   globalThis.clearInterval = timer => { timer.cleared = true; };
-  globalThis.legioBootstrap.calls = calls;
-  globalThis.legioBootstrap.toasts = [];
   try {
     const { hydrateApp, configureSteamScanInterval } = await import(await load("src/lib/stores/bootstrap.ts"));
     const hydration = hydrateApp();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(calls, ["appInfo"], "game and folder operations wait for native recovery");
-    ready.resolve();
+    assert.deepEqual(calls, ["get_startup_recovery_status"], "game and folder operations wait for native recovery");
+    ready.resolve({ recoveryError: "Startup recovery failed: marker conflict", startupLaunchError: null,
+      startupWarnings: ["Download recovery: stage locked"], revision: 1 });
     await hydration;
-    await hydrateApp();
-    assert.deepEqual(globalThis.legioBootstrap.listeners, ["queue", "downloads", "updates"], "a retried hydration registers listeners once");
-    assert.ok(calls.includes("games"));
+    assert.deepEqual(calls.slice(1, 3), ["recovery-ready", "games"]);
     assert.ok(calls.includes("folder"));
-    assert.equal(get(launchError), "Startup recovery failed: marker conflict");
-    assert.deepEqual(globalThis.legioBootstrap.toasts, [["Alcuni dati non sono stati caricati all'avvio: Download recovery: stage locked", "warning"]]);
+    assert.equal(get(launchError), null);
+    assert.deepEqual(globalThis.legioBootstrap.toasts, [
+      ["Startup recovery failed: marker conflict", "error"],
+      ["Alcuni dati non sono stati caricati all'avvio: Download recovery: stage locked", "warning"],
+    ]);
+    globalThis.legioBootstrap.status = async () => ({ recoveryError: null, startupLaunchError: "Shortcut failed", startupWarnings: [], revision: 2 });
+    await hydrateApp();
+    assert.equal(get(launchError), "Shortcut failed");
+    assert.equal(globalThis.legioBootstrap.toasts.length, 2);
+    assert.deepEqual(globalThis.legioBootstrap.listeners, ["queue", "downloads", "updates"], "a retried hydration registers listeners once");
     assert.equal(calls.includes("steamImport"), false, "disabled Steam sync skips startup scan");
     assert.equal(intervals.length, 0, "disabled Steam sync has no polling timer");
     settings.set({ status: "ready", data: { launchInLibrary: false, steamLibraryPollMinutes: 30, syncSteamGames: true } });
@@ -575,7 +661,6 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     hasPendingLaunch: writable(false),
     launchError: writable(null),
     launchStates: { load: async () => {} },
-    activeSection: writable("home"),
     subscriptions: [],
     startQueueShutdown: async () => {
       globalThis.legioBootstrapRetry.subscriptions.push("queue");
@@ -610,7 +695,7 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     "src/lib/stores/launch": dataModule("export const hasPendingLaunch = globalThis.legioBootstrapRetry.hasPendingLaunch; export const launchError = globalThis.legioBootstrapRetry.launchError; export const launchStates = globalThis.legioBootstrapRetry.launchStates; export const startLaunchEvents = async () => {};"),
     "src/lib/stores/playtime": dataModule("export const playtime = globalThis.legioBootstrapRetry.playtime;"),
     "src/lib/stores/steam-library": dataModule("export const importSteamLibrary = async () => {};"),
-    "src/lib/stores/navigation": dataModule("export const activeSection = globalThis.legioBootstrapRetry.activeSection; export const openGame = () => {};"),
+    "src/lib/services/app": dataModule("export const getStartupRecoveryStatus = async () => ({ startupWarnings: [], recoveryError: null, startupLaunchError: null, revision: 1 });"),
     "src/lib/stores/toast": dataModule("export const showToast = () => {};"),
     "src/lib/stores/update-notes": dataModule("export const MAX_NOTES_CHARS = 100; export const rememberPendingNotes = async () => {}; export const announceInstalledVersion = async () => {};"),
     "src/lib/i18n": dataModule("export const t = (v) => v;"),
@@ -640,4 +725,230 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     globalThis.clearTimeout = originalClearTimeout;
     delete globalThis.legioBootstrapRetry;
   }
+});
+
+async function loaderFixture(t, filename) {
+  const directory = await mkdtemp(new URL("./loader-cache-", import.meta.url));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return {
+    path: `scripts/${basename(directory)}/${filename}`,
+    write: (source) => writeFile(join(directory, filename), source),
+  };
+}
+
+test("loader cache isolates mocks and state", async (t) => {
+  const fixture = await loaderFixture(t, "state.ts");
+  await fixture.write(`
+    import { value } from "fixture-dependency";
+    export { value };
+    export let count: number = 0;
+    export const increment = () => ++count;
+  `);
+  const load = (value) => createModuleLoader({
+    "fixture-dependency": dataModule(`export const value = ${value};`),
+  }).load(fixture.path);
+
+  const firstUrl = await load(1);
+  const first = await import(firstUrl);
+  first.increment();
+  const secondUrl = await load(2);
+  const second = await import(secondUrl);
+  assert.notEqual(new URL(".", firstUrl).href, new URL(".", secondUrl).href);
+  assert.equal(first.value, 1);
+  assert.equal(second.value, 2);
+  assert.equal(first.count, 1);
+  assert.equal(second.count, 0);
+});
+
+test("loader cache invalidates edited sources", async (t) => {
+  const fixture = await loaderFixture(t, "value.svelte.ts");
+  const load = async () => import(await createModuleLoader({}).load(fixture.path));
+  await fixture.write("export const value: number = 1;");
+  assert.equal((await load()).value, 1);
+  await fixture.write("export const value: number = 2;");
+  assert.equal((await load()).value, 2);
+});
+
+test("loader cache recovers from compile errors", async (t) => {
+  const fixture = await loaderFixture(t, "Broken.svelte");
+  const load = () => createModuleLoader({}).load(fixture.path);
+  await fixture.write("<p></div>");
+  await assert.rejects(load(), { name: "CompileError" });
+  await fixture.write("<p>Fixed</p>");
+  assert.equal(typeof (await import(await load())).default, "function");
+});
+
+test("loader cache leaves package modules shared", async () => {
+  const path = "node_modules/@lucide/svelte/dist/icons/check.js";
+  const first = await createModuleLoader({}).load(path);
+  const second = await createModuleLoader({}).load(path);
+  assert.equal(second, first);
+  assert.equal(typeof (await import(second)).default, "function");
+});
+
+test("download progress attemptId resets on mirror switch or retry, ignores stale deltas, prunes finished jobs, and decouples structural derivations", async () => {
+  let snapshotJobs = [];
+  let progressHandler;
+  let gamesReloads = 0;
+  let updatesReloads = 0;
+  globalThis.legioAttemptFixture = {
+    windowVisible: writable(true),
+    invoke: async (command) => {
+      assert.equal(command, "list_downloads");
+      return { jobs: snapshotJobs, hasUnfinishedWork: snapshotJobs.some((job) => job.status === "downloading") };
+    },
+    listenProgress: async (handler) => {
+      progressHandler = handler;
+      return () => {};
+    },
+    reloadGames: async () => { gamesReloads += 1; },
+    reloadUpdates: async () => { updatesReloads += 1; },
+  };
+  const { load } = createModuleLoader({
+    "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioAttemptFixture.invoke(...args);"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = (handler) => globalThis.legioAttemptFixture.listenProgress(handler);"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: () => globalThis.legioAttemptFixture.reloadUpdates() };"),
+    "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: () => globalThis.legioAttemptFixture.reloadGames() };"),
+    "src/lib/stores/window-activity": dataModule("export const windowVisible = globalThis.legioAttemptFixture.windowVisible;"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = () => ({});
+  globalThis.clearInterval = () => {};
+  try {
+    const store = await import(await load("src/lib/stores/downloads.ts"));
+    snapshotJobs = [
+      { id: "job-a", status: "downloading", attemptId: 1, downloadedBytes: 500, speedBps: 10, etaSeconds: 5, updatedAt: 10 },
+      { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+    ];
+    store.startDownloadProgressPolling();
+    await new Promise((resolve) => setImmediate(resolve));
+    await store.downloads.load();
+    assert.equal(gamesReloads, 1);
+    assert.equal(updatesReloads, 1);
+
+    let structuralNotifications = 0;
+    let activeCountNotifications = 0;
+    let finishedCountNotifications = 0;
+    let downloadsNotifications = 0;
+    const stopStructural = store.downloadSnapshot.subscribe(() => { structuralNotifications += 1; });
+    const stopActiveCount = store.activeDownloadCount.subscribe(() => { activeCountNotifications += 1; });
+    const stopFinishedCount = store.finishedDownloadCount.subscribe(() => { finishedCountNotifications += 1; });
+    const stopDownloads = store.downloads.subscribe(() => { downloadsNotifications += 1; });
+    try {
+      // Advance within attempt 1, then verify out-of-order smaller byte count is ignored.
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 800, speedBps: 100, etaSeconds: 2 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 800);
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 600, speedBps: 50, etaSeconds: 5 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 800);
+      assert.equal(get(store.downloads).data[0].speedBps, 100);
+
+      // Mirror switch or retry with strictly newer attemptId resets downloadedBytes to 0.
+      progressHandler({ id: "job-a", attemptId: 2, downloadedBytes: 0, speedBps: 0, etaSeconds: null });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 0);
+      assert.equal(get(store.downloads).data[0].attemptId, 2);
+      assert.equal(get(store.activeDownloads)[0].downloadedBytes, 0);
+      assert.equal(get(store.currentDownload).downloadedBytes, 0);
+
+      // Progress advances on attempt 2, while a late delta from attempt 1 is ignored.
+      progressHandler({ id: "job-a", attemptId: 2, downloadedBytes: 150, speedBps: 75, etaSeconds: 10 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 150);
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 950, speedBps: 200, etaSeconds: 1 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 150);
+      assert.equal(get(store.downloads).data[0].attemptId, 2);
+      assert.equal(get(store.currentDownload).downloadedBytes, 150);
+
+      // Byte progress ticks must not re-fire structural stores or installedRevision reloads.
+      assert.equal(structuralNotifications, 1);
+      assert.equal(activeCountNotifications, 1);
+      assert.equal(finishedCountNotifications, 1);
+      assert.equal(gamesReloads, 1);
+      assert.equal(updatesReloads, 1);
+      assert.ok(downloadsNotifications >= 4);
+
+      // Completed and removed jobs are pruned from progressById when snapshot updates.
+      snapshotJobs = [
+        { id: "job-a", status: "installed", attemptId: 2, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 2000 },
+        { id: "job-b", status: "downloading", downloadedBytes: 50, speedBps: 10, etaSeconds: 5, updatedAt: 20 },
+        { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+      ];
+      await store.downloads.reload();
+      assert.equal(gamesReloads, 2, "newly installed job triggers installedRevision reload");
+      assert.equal(updatesReloads, 2);
+      assert.equal(get(store.activeDownloadCount), 1);
+      assert.equal(get(store.finishedDownloadCount), 2);
+
+      // Record live progress for job-b (omitting attemptId like legacy stubs), then remove job-b.
+      progressHandler({ id: "job-b", downloadedBytes: 400, speedBps: 40, etaSeconds: 1 });
+      assert.equal(get(store.downloads).data[1].downloadedBytes, 400);
+      snapshotJobs = [
+        { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+      ];
+      await store.downloads.reload();
+
+      // Re-introducing job-a and job-b at 0 bytes without attemptId proves old progress entries were pruned.
+      snapshotJobs = [
+        { id: "job-a", status: "downloading", downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 30 },
+        { id: "job-b", status: "downloading", downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 30 },
+      ];
+      await store.downloads.reload();
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 0);
+      assert.equal(get(store.downloads).data[1].downloadedBytes, 0);
+    } finally {
+      stopStructural();
+      stopActiveCount();
+      stopFinishedCount();
+      stopDownloads();
+    }
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    delete globalThis.legioAttemptFixture;
+  }
+});
+
+test("currentDownload single-pass scan preserves exact status rank and tie-break order", async () => {
+  const { load } = createModuleLoader({
+    "@tauri-apps/api/core": dataModule("export const invoke = async () => ({ jobs: [], hasUnfinishedWork: false });"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = async () => () => {};"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/window-activity": dataModule("export const windowVisible = { subscribe: (fn) => { fn(false); return () => {}; } };"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const store = await import(await load("src/lib/stores/downloads.ts"));
+  const job = (id, status) => ({ id, status, downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 1 });
+
+  store.downloads.set([]);
+  assert.equal(get(store.currentDownload), null);
+
+  store.downloads.set([job("f", "failed"), job("i", "installed"), job("c", "cancelled")]);
+  assert.equal(get(store.currentDownload), null);
+
+  store.downloads.set([job("f", "failed"), job("p1", "paused"), job("p2", "paused")]);
+  assert.equal(get(store.currentDownload)?.id, "p1");
+
+  // Active jobs always beat paused jobs even when staged has higher numeric rank (4 > 2).
+  store.downloads.set([job("p", "paused"), job("s", "staged")]);
+  assert.equal(get(store.currentDownload)?.id, "s");
+
+  store.downloads.set([job("s", "staged"), job("q", "queued")]);
+  assert.equal(get(store.currentDownload)?.id, "q");
+
+  // Ties at the same rank preserve input order.
+  store.downloads.set([job("w", "waiting"), job("q", "queued")]);
+  assert.equal(get(store.currentDownload)?.id, "w");
+
+  store.downloads.set([job("q", "queued"), job("d", "downloading"), job("st", "staging")]);
+  assert.equal(get(store.currentDownload)?.id, "d");
+
+  store.downloads.set([job("st", "staging"), job("d", "downloading")]);
+  assert.equal(get(store.currentDownload)?.id, "st");
+
+  store.downloads.set([job("fin", "finalizing"), job("dn", "downloaded"), job("d", "downloading")]);
+  assert.equal(get(store.currentDownload)?.id, "fin");
+
+  store.downloads.set([job("u", "unknown_future_status"), job("p", "paused")]);
+  assert.equal(get(store.currentDownload)?.id, "p");
 });

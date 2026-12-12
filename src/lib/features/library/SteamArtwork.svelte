@@ -9,6 +9,7 @@
     steamImageRevision,
     peekSteamImage,
     retainSteamImage,
+    subscribeSteamImage,
     type RetainedSteamImage,
     type SteamAssetKind,
   } from "../../services/steam-details";
@@ -17,6 +18,7 @@
   import { artworkDisplayWidth } from "../../stores/artwork-display";
   import { isArtworkCancelled, type ArtworkWork } from "../../services/artwork-work";
   import { logApplicationEvent } from "../../services/application-log";
+  import { markStartupCover } from "../../utils/startup-metrics";
 
   let {
     steamAppId,
@@ -48,7 +50,9 @@
 
   const demand = artworkDemand();
   const request = $derived({ steamAppId, asset, fallbackAsset, index, full, screenshotIdentity, displayWidth: $artworkDisplayWidth });
+  let assetRevision = $state(0);
   const cached = $derived.by(() => {
+    void assetRevision;
     void $steamImageRevision;
     return peekSteamImage(request);
   });
@@ -65,6 +69,12 @@
   const visibleStale = $derived(publishedImage?.stale ?? stale);
   const visibleWarning = $derived(publishedImage ? publishedImage.cacheWarning : warning);
   const displayedUrl = $derived(candidateUrl === failedUrl ? null : candidateUrl);
+
+  function imageLoaded(event: Event): void {
+    const image = event.currentTarget as HTMLImageElement;
+    if (asset !== "logo" && asset !== "screenshot" && asset !== "client_icon") markStartupCover(image);
+    onLoad?.(image, steamAppId);
+  }
 
   function imageFailed(event: Event): void {
     failedUrl = (event.currentTarget as HTMLImageElement).src;
@@ -91,14 +101,26 @@
   });
   $effect(() => {
     void $steamImageRevision;
-    const retained = retainSteamImage(request);
+    const current = request;
+    let retained = retainSteamImage(current);
     publishedImage = retained ?? null;
-    return () => retained?.release();
+    const unsubscribe = subscribeSteamImage(current, () => {
+      const next = retainSteamImage(current);
+      retained?.release();
+      retained = next;
+      publishedImage = next ?? null;
+      assetRevision += 1;
+    });
+    return () => {
+      unsubscribe();
+      retained?.release();
+      retained = undefined;
+    };
   });
 </script>
 
 {#if displayedUrl !== null}
-  <img draggable="false" src={displayedUrl} {alt} class={className} onerror={imageFailed} onload={(event) => onLoad?.(event.currentTarget as HTMLImageElement, steamAppId)} in:fade={{ duration: cached !== undefined || fromCache ? 0 : fadeDuration }} />
+  <img draggable="false" src={displayedUrl} {alt} class={className} onerror={imageFailed} onload={imageLoaded} in:fade={{ duration: cached !== undefined || fromCache ? 0 : fadeDuration }} />
 {:else if placeholder !== undefined}
   {@render placeholder()}
 {:else if error !== null || (candidateUrl !== null && candidateUrl === failedUrl)}

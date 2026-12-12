@@ -14,28 +14,61 @@ export interface PaletteItem {
 
 const fold = (value: string): string => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
+interface IndexedPaletteItem<T extends PaletteItem> {
+  readonly item: T;
+  readonly foldedLabel: string;
+  readonly words: readonly string[];
+  readonly foldedKeywords: string | undefined;
+}
+
+export type PaletteIndex<T extends PaletteItem> = readonly IndexedPaletteItem<T>[];
+
+export function createPaletteIndex<T extends PaletteItem>(items: readonly T[]): PaletteIndex<T> {
+  return items.map((item) => {
+    const foldedLabel = fold(item.label);
+    return { item, foldedLabel, words: foldedLabel.split(/[\s\-_:.]+/), foldedKeywords: item.keywords === undefined ? undefined : fold(item.keywords) };
+  });
+}
+
 // Lower is better; null means the query does not match.
-function score(item: PaletteItem, query: string): number | null {
-  const label = fold(item.label);
-  if (label.startsWith(query)) return 0;
-  if (label.split(/[\s\-_:.]+/).some((word) => word.startsWith(query))) return 1;
-  if (label.includes(query)) return 2;
-  if (item.keywords !== undefined && fold(item.keywords).includes(query)) return 3;
+function score({ foldedLabel, words, foldedKeywords }: IndexedPaletteItem<PaletteItem>, query: string): 0 | 1 | 2 | 3 | 4 | null {
+  if (foldedLabel.startsWith(query)) return 0;
+  if (words.some((word) => word.startsWith(query))) return 1;
+  if (foldedLabel.includes(query)) return 2;
+  if (foldedKeywords?.includes(query)) return 3;
   let position = 0;
-  for (const character of label) if (character === query[position]) position += 1;
+  for (const character of foldedLabel) if (character === query[position]) position += 1;
   return position === query.length ? 4 : null;
 }
 
 // Items keep their given order inside a score, so callers list the likeliest targets first.
-export function rankPaletteItems<T extends PaletteItem>(items: readonly T[], query: string, limit = 12): T[] {
+export function rankIndexedPaletteItems<T extends PaletteItem>(index: PaletteIndex<T>, query: string, limit = 12): T[] {
+  limit = Math.trunc(limit);
+  if (!(limit > 0)) return [];
   const needle = fold(query);
-  if (needle === "") return items.slice(0, limit);
-  return items
-    .map((item, index) => ({ item, index, rank: score(item, needle) }))
-    .filter((entry): entry is { item: T; index: number; rank: number } => entry.rank !== null)
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .slice(0, limit)
-    .map((entry) => entry.item);
+  if (needle === "") return index.slice(0, limit).map(({ item }) => item);
+
+  const buckets: T[][] = [[], [], [], [], []];
+  for (const entry of index) {
+    const rank = score(entry, needle);
+    if (rank === null) continue;
+    const bucket = buckets[rank];
+    if (bucket.length < limit) bucket.push(entry.item);
+    if (rank === 0 && bucket.length === limit) break;
+  }
+
+  const ranked: T[] = [];
+  for (const bucket of buckets) {
+    for (const item of bucket) {
+      ranked.push(item);
+      if (ranked.length === limit) return ranked;
+    }
+  }
+  return ranked;
+}
+
+export function rankPaletteItems<T extends PaletteItem>(items: readonly T[], query: string, limit = 12): T[] {
+  return rankIndexedPaletteItems(createPaletteIndex(items), query, limit);
 }
 
 export interface PaletteEntry extends PaletteItem {
@@ -117,7 +150,11 @@ export function paletteEntries({ sections, sectionLabels, games, settings, trans
 
 // The ranked entries, then a store search for whatever was typed.
 export function paletteResults(entries: readonly PaletteEntry[], query: string, translate: PaletteSources["translate"], actions: PaletteActions): PaletteEntry[] {
-  const ranked = rankPaletteItems(entries, query);
+  return indexedPaletteResults(createPaletteIndex(entries), query, translate, actions);
+}
+
+export function indexedPaletteResults(index: PaletteIndex<PaletteEntry>, query: string, translate: PaletteSources["translate"], actions: PaletteActions): PaletteEntry[] {
+  const ranked = rankIndexedPaletteItems(index, query);
   const search = query.trim();
   if (search === "") return ranked;
   return [

@@ -3,6 +3,60 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { compareWithBudget, hasRegression, summaryMarkdown } from "../tools/app-smoke/budget.mjs";
 import { descendants, parseKibibytes, parseProcStat } from "../tools/app-smoke/processes.mjs";
+import { readStartupEntries, rendererStartup, startupPhases } from "../tools/app-smoke/startup-results.mjs";
+import { markStartup, markStartupCover } from "../src/lib/utils/startup-metrics.ts";
+import { runInNewContext } from "node:vm";
+
+function readStartup(performance) {
+  return runInNewContext(`(function () { ${readStartupEntries} })(phases)`, { performance, phases: startupPhases });
+}
+
+test("renderer and WebDriver clocks stay separate", () => {
+  const perf = {
+    getEntriesByName(name, type) {
+      if (type === "mark" && name === "legio:entry") return [{ startTime: 50 }];
+      if (type === "mark" && name === "legio:shell-mounted") return [{ startTime: 70 }];
+      if (type === "measure" && name === "legio:entry-to-shell-mounted") return [{ duration: 20 }];
+      return [];
+    },
+  };
+  const result = JSON.parse(JSON.stringify({ metrics: { startupMs: 1800 }, rendererStartup: rendererStartup(readStartup(perf)) }));
+  assert.deepEqual(result.metrics, { startupMs: 1800 });
+  assert.deepEqual(result.rendererStartup.marksMs, {
+    entryMs: 50, bootstrapInfoMs: null, shellMountedMs: 70, firstFrameMs: null, routeUsableMs: null,
+    firstCoverDecodedMs: null, recoveryReadyMs: null, hydrateCompleteMs: null,
+  });
+  assert.deepEqual(result.rendererStartup.entryToPhaseMs, {
+    bootstrapInfoMs: null, shellMountedMs: 20, firstFrameMs: null, routeUsableMs: null,
+    firstCoverDecodedMs: null, recoveryReadyMs: null, hydrateCompleteMs: null,
+  });
+  assert.deepEqual(rendererStartup(readStartup(undefined)), rendererStartup());
+});
+
+test("first successful cover decode is recorded once", async () => {
+  const timing = globalThis.performance;
+  const mark = Object.getOwnPropertyDescriptor(timing, "mark");
+  Object.defineProperty(timing, "mark", { value: undefined, configurable: true });
+  try {
+    markStartup("entry");
+    assert.equal(timing.getEntriesByName("legio:entry").length, 0);
+  } finally {
+    if (mark === undefined) delete timing.mark;
+    else Object.defineProperty(timing, "mark", mark);
+  }
+  markStartup("entry");
+  markStartup("shell-mounted");
+  markStartup("shell-mounted");
+  assert.equal(timing.getEntriesByName("legio:shell-mounted", "mark").length, 1);
+  assert.equal(timing.getEntriesByName("legio:entry-to-shell-mounted", "measure").length, 1);
+  markStartupCover({ decode: () => Promise.reject(new Error("decode failed")) });
+  await Promise.resolve();
+  assert.equal(timing.getEntriesByName("legio:first-cover-decoded").length, 0);
+  markStartupCover({ decode: () => Promise.resolve() });
+  markStartupCover({ decode: () => Promise.resolve() });
+  await Promise.resolve();
+  assert.equal(timing.getEntriesByName("legio:first-cover-decoded", "mark").length, 1);
+});
 
 test("proc stat parsing survives spaces and parentheses in the command name", () => {
   // Fields: pid (comm) state ppid ... utime=14 stime=15.

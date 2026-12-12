@@ -12,6 +12,7 @@ use crate::{
     archive_install::safe_relative_path,
     database::{Database, database_error},
     download_queue::{DownloadStatus, store},
+    game_library::PublishedRoot,
     manual_import,
 };
 
@@ -385,7 +386,7 @@ fn install_layout(intent: &Intent) -> Result<(PathBuf, PathBuf), String> {
     Ok((root, executable))
 }
 
-fn finish(database: &Database, intent: &Intent) -> Result<(), String> {
+fn finish(database: &Database, intent: &Intent) -> Result<Option<PublishedRoot>, String> {
     let (source, relative) = install_layout(intent)?;
     let temporary = intent
         .target
@@ -462,7 +463,7 @@ fn finish(database: &Database, intent: &Intent) -> Result<(), String> {
         if !store::mark_installed(&transaction, &intent.id, DownloadStatus::Finalizing)? { return Err("Finalization intent changed during commit".to_owned()); }
         transaction.commit().map_err(database_error)
     })?;
-    crate::game_library::publish(
+    let published = crate::game_library::publish(
         database,
         intent
             .target
@@ -475,7 +476,7 @@ fn finish(database: &Database, intent: &Intent) -> Result<(), String> {
             .map_err(|persist| format!("{error}; could not save cleanup failure: {persist}"))?;
         return Err(error);
     }
-    Ok(())
+    Ok(published)
 }
 
 pub(crate) fn remove_install_markers(target: &Path, token: &str) -> Result<(), String> {
@@ -558,7 +559,7 @@ fn finalize(
     data_dir: &Path,
     id: &str,
     executable: &str,
-) -> Result<(), String> {
+) -> Result<Option<PublishedRoot>, String> {
     let retrying = database.with_connection(|connection| {
         connection
             .query_row(
@@ -580,9 +581,8 @@ fn finalize(
     } else {
         claim(database, data_dir, id, executable)?
     };
-    let result = finish(database, &intent);
-    match result {
-        Ok(()) => Ok(()),
+    match finish(database, &intent) {
+        Ok(published) => Ok(published),
         Err(error) => match record_error(database, &intent.id, &error) {
             Ok(()) => Err(error),
             Err(persist) => Err(format!("{error}; could not save failure: {persist}")),
@@ -592,11 +592,12 @@ fn finalize(
 
 pub(crate) fn retry(database: &Database, data_dir: &Path, id: &str) -> Result<(), String> {
     let intent = load_intent(database, data_dir, id)?;
-    finalize(database, data_dir, id, &intent.executable.to_string_lossy())
+    finalize(database, data_dir, id, &intent.executable.to_string_lossy()).map(|_| ())
 }
 
-pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<(), String> {
+pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<usize, String> {
     let ids = store::ids_with_status(database, DownloadStatus::Finalizing)?;
+    let count = ids.len();
     for id in ids {
         let result =
             load_intent(database, data_dir, &id).and_then(|intent| finish(database, &intent));
@@ -610,8 +611,7 @@ pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<(), String
             }
         }
     }
-    recover_cleanup(database, data_dir)?;
-    Ok(())
+    Ok(count + recover_cleanup(database, data_dir)?)
 }
 
 fn staged_download_directory(
@@ -649,8 +649,9 @@ fn staged_download_directory(
     Ok((expected_stage, name))
 }
 
-fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
+fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String> {
     let ids = store::uncleaned_installs(database)?;
+    let count = ids.len();
     for id in ids {
         let id = Uuid::parse_str(&id)
             .map_err(|_| "Stored download ID is invalid".to_owned())?
@@ -693,7 +694,7 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
             crate::application_log::failure("recover_install_cleanup", error);
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
@@ -715,7 +716,11 @@ pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
     Ok(())
 }
 
-pub(crate) fn automatic(database: &Database, data_dir: &Path, id: &str) -> Result<String, String> {
+pub(crate) fn automatic(
+    database: &Database,
+    data_dir: &Path,
+    id: &str,
+) -> Result<(String, Option<PublishedRoot>), String> {
     let (stage, name) = staged_download_directory(database, data_dir, id)?;
     let target = crate::game_updates::target(database, id)?;
     // Scan only the game folder so executables in redistributable or fix folders are never picked.
@@ -754,10 +759,10 @@ pub(crate) fn automatic(database: &Database, data_dir: &Path, id: &str) -> Resul
     };
     if let Some(game_id) = target {
         crate::overlay_update::apply(database, id, &stage, &executable)?;
-        Ok(game_id)
+        Ok((game_id, None))
     } else {
-        finalize(database, data_dir, id, &executable)?;
-        Ok(id.to_owned())
+        let published = finalize(database, data_dir, id, &executable)?;
+        Ok((id.to_owned(), published))
     }
 }
 
@@ -809,6 +814,118 @@ mod tests {
                     .map_err(database_error)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn automatic_publish_is_coalesced() {
+        use crate::game_library;
+
+        let (database, data_dir, id) = fixture();
+        let root = data_dir.join("installed");
+        let other = data_dir.join("extra");
+        fs::create_dir(&other).unwrap();
+        game_library::sync(&database, &other).unwrap();
+        database
+            .with_connection(|c| {
+                c.execute_batch(
+                    "UPDATE game_libraries SET dirty=1;
+                     CREATE TEMP TABLE publications(root TEXT);
+                     CREATE TEMP TRIGGER count_publication AFTER UPDATE OF manifest_hash ON game_libraries
+                     BEGIN INSERT INTO publications VALUES (NEW.root); END;",
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        let publications = || {
+            database
+                .with_connection(|c| {
+                    let mut query = c
+                        .prepare("SELECT root FROM publications ORDER BY rowid")
+                        .map_err(database_error)?;
+                    query
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .map_err(database_error)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(database_error)
+                })
+                .unwrap()
+        };
+        let (game_id, published) = automatic(&database, &data_dir, &id).unwrap();
+        assert_eq!(game_id, id);
+        let published = published.unwrap();
+        assert_eq!(published.root, root);
+        let root_string = root.to_string_lossy();
+        let other_string = other.to_string_lossy();
+
+        game_library::sync_storage(&database, &data_dir.join("downloads/.."), Some(&published))
+            .unwrap();
+        assert_eq!(publications(), [root_string.clone(), other_string.clone()]);
+
+        database
+            .with_connection(|c| {
+                c.execute_batch(
+                    "UPDATE games SET name_override='Pending'; UPDATE game_libraries SET dirty=dirty+1;",
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        game_library::sync_storage(&database, &data_dir, Some(&published)).unwrap();
+        // The default root retries before the dirty registered roots are flushed.
+        assert_eq!(
+            publications(),
+            [
+                root_string.clone(),
+                other_string.clone(),
+                root_string.clone(),
+                other_string
+            ]
+        );
+        let library = crate::library_manifest::read(&root).unwrap().unwrap();
+        assert_eq!(library.games[0].name, "Pending");
+
+        // The root is clean again, but the original receipt is for the old revision.
+        game_library::sync_storage(&database, &data_dir, Some(&published)).unwrap();
+        assert_eq!(publications().len(), 5);
+        assert_eq!(publications().last().unwrap(), &root_string);
+        drop(database);
+        fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn failed_automatic_publish_retries() {
+        use crate::game_library;
+
+        let (database, data_dir, id) = fixture();
+        database
+            .with_connection(|c| {
+                c.execute_batch(
+                    "CREATE TEMP TRIGGER fail_publication BEFORE UPDATE OF manifest_hash ON game_libraries
+                     BEGIN SELECT RAISE(FAIL, 'test publication failure'); END;",
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        let (_, published) = automatic(&database, &data_dir, &id).unwrap();
+        assert!(published.is_none());
+        assert!(
+            game_library::libraries(&database).unwrap()[0]
+                .warning
+                .is_some()
+        );
+        database
+            .with_connection(|c| {
+                c.execute_batch("DROP TRIGGER fail_publication")
+                    .map_err(database_error)
+            })
+            .unwrap();
+        game_library::sync_storage(&database, &data_dir, published.as_ref()).unwrap();
+        assert!(
+            game_library::libraries(&database).unwrap()[0]
+                .warning
+                .is_none()
+        );
+        drop(database);
+        fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
@@ -944,7 +1061,7 @@ mod tests {
             fs::create_dir_all(stage.join(file).parent().unwrap()).unwrap();
             fs::write(stage.join(file), b"x").unwrap();
         }
-        assert_eq!(automatic(&database, &data_dir, &id).unwrap(), id);
+        assert_eq!(automatic(&database, &data_dir, &id).unwrap().0, id);
         let game = database.game(&id).unwrap();
         let root = PathBuf::from(game.installation_root.unwrap());
         assert!(root.join("Game.exe").is_file());

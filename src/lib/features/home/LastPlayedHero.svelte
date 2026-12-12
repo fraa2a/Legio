@@ -10,6 +10,7 @@
   import { abortGameLaunch, cancelPendingGameId, launchStateByGame, pendingGameId, playGame, stopGameProcess } from "../../stores/launch";
   import { openGame } from "../../stores/navigation";
   import { toMessage } from "../../utils/errors";
+  import { markStartupCover } from "../../utils/startup-metrics";
   import Button from "../../components/ui/Button.svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
@@ -50,7 +51,7 @@
 <section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
   <div class="absolute inset-0 -z-20 bg-gradient-to-br from-zinc-700 to-zinc-950">
     {#if bannerUrl !== null}
-      <img src={bannerUrl} alt="" class="size-full scale-110 object-cover blur-md" />
+      <img src={bannerUrl} alt="" class="size-full scale-110 object-cover blur-md" onload={(event) => markStartupCover(event.currentTarget as HTMLImageElement)} />
     {:else if steamAppId !== null}
       <SteamArtwork {steamAppId} asset="hero" fallbackAsset="header" caption={false} class="size-full scale-110 object-cover blur-md" />
     {/if}

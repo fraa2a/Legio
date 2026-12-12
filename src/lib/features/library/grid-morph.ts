@@ -7,6 +7,7 @@ import {
   placementTransform,
   planMorph,
   type Box,
+  type MorphFrame,
   type Placement,
 } from "./morph-plan";
 
@@ -17,6 +18,13 @@ const ease = cubicBezier(...motionEasing);
 interface CapturedCard {
   box: Box;
   image: HTMLImageElement | null;
+}
+
+interface PlannedCard extends CapturedCard {
+  card: HTMLElement;
+  artwork: HTMLElement | undefined;
+  content: HTMLElement[];
+  frames: MorphFrame[];
 }
 
 export interface MorphCapture {
@@ -48,14 +56,14 @@ function scrollerTop(scroller: HTMLElement): number {
 // Offsets are grid-relative (the grid is positioned) and ignore transforms, so an
 // in-flight morph is read back from the computed transform of its top-left origin.
 function visualBox(card: HTMLElement): Box {
-  const box = { x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight };
+  const box = layoutBox(card);
   if (card.getAnimations().length === 0) return box;
   const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
   return { x: box.x + matrix.m41, y: box.y + matrix.m42, width: box.width * matrix.a, height: box.height * matrix.d };
 }
 
-function layoutBox(card: HTMLElement): Box {
-  return { x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight };
+function layoutBox(card: HTMLElement, y = card.offsetTop, height = card.offsetHeight): Box {
+  return { x: card.offsetLeft, y, width: card.offsetWidth, height };
 }
 
 function hasSize(box: Box): boolean {
@@ -147,23 +155,29 @@ export function createGridMorph(grid: HTMLElement): GridMorph {
       scroller.scrollTop = captured.scrollTop + anchor.offsetTop - anchorBox.y;
     }
 
+    // The scroller may clamp the anchor adjustment, so read back its actual position.
     const top = scroller.scrollTop - gridOffset;
-    const bottom = top + scroller.clientHeight;
     const margin = scroller.clientHeight;
+    const bottom = top + margin;
     const radius = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 
+    const plans: PlannedCard[] = [];
     for (const [card, { box: from, image }] of captured.cards) {
-      if (!card.isConnected || !grid.contains(card)) continue;
-      const to = layoutBox(card);
-      if (!hasSize(from) || !hasSize(to) || !needsMorph(from, to)) continue;
-      if (!isNearViewport(from, top, bottom, margin) && !isNearViewport(to, top, bottom, margin)) continue;
+      if (!card.isConnected || !grid.contains(card) || !hasSize(from)) continue;
+      const y = card.offsetTop;
+      const height = card.offsetHeight;
+      if (!isNearViewport(from, top, bottom, margin) && (y + height <= top - margin || y >= bottom + margin)) continue;
+      const to = layoutBox(card, y, height);
+      if (!hasSize(to) || !needsMorph(from, to)) continue;
 
-      const frames = planMorph(from, to, radius, steps, ease);
-      const options: KeyframeAnimationOptions = { duration: morphDuration, easing: "linear" };
       const [artwork, ...content] = Array.from(card.children).filter(
         (child): child is HTMLElement => child instanceof HTMLElement,
       );
+      plans.push({ card, box: from, image, artwork, content, frames: planMorph(from, to, radius, steps, ease) });
+    }
 
+    const options: KeyframeAnimationOptions = { duration: morphDuration, easing: "linear" };
+    for (const { card, box: from, image, artwork, content, frames } of plans) {
       animations.push(
         card.animate(
           transformFrames(

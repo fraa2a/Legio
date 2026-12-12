@@ -19,7 +19,11 @@ let clock = 0;
 globalThis.requestAnimationFrame = (callback) => { frames.set(++sequence, callback); return sequence; };
 globalThis.cancelAnimationFrame = (id) => frames.delete(id);
 const observers = new Set();
-globalThis.ResizeObserver = class { observe() { observers.add(this); } disconnect() { observers.delete(this); } };
+globalThis.ResizeObserver = class {
+  constructor(notify) { this.notify = notify; }
+  observe() { observers.add(this); }
+  disconnect() { observers.delete(this); }
+};
 const advance = (step = 1000 / 60) => { clock += step; const scheduled = [...frames.values()]; frames.clear(); for (const callback of scheduled) callback(clock); };
 
 const presetData = JSON.parse(await readFile(new URL("../src/lib/services/theme-presets.json", import.meta.url), "utf8"));
@@ -76,6 +80,8 @@ function fakeContext() {
   const calls = new Map();
   const target = {
     get calls() { return calls; },
+    lastLine: null,
+    lineTo(x, y) { target.lastLine = { x, y }; count("lineTo"); },
     createRadialGradient() { count("createRadialGradient"); return { addColorStop() {} }; },
     createImageData(width, height) { return { data: new Uint8ClampedArray(width * height * 4) }; },
   };
@@ -95,23 +101,88 @@ async function mountBackground(kind, props = {}) {
     import { createStarfieldRenderer } from "../src/lib/components/layout/starfield";
     import { createSeasonalRenderer } from "../src/lib/components/layout/seasonal";
     import AmbientBackground from "../src/lib/components/layout/AmbientBackground.svelte";
+    import AnimatedBackground from "../src/lib/components/layout/AnimatedBackground.svelte";
     let { active, kind, palette } = $props();
   </script>
   {#if kind === "starfield"}<CanvasBackground opacity={50} active={$active} config={{ density: "medium", color: "#ffffff" }} create={createStarfieldRenderer} maxFps={30} pointer />
   {:else if kind === "seasonal"}<CanvasBackground opacity={50} active={$active} config={{ season: "snow", color: "#ffffff", scheme: "dark" }} create={createSeasonalRenderer} />
+  {:else if kind === "particles"}<AnimatedBackground opacity={50} active={$active} color="#ffffff" />
   {:else}<AmbientBackground opacity={50} active={$active} {palette} accent="#c8893a" />{/if}`;
   const code = await resolveImports(compile(source, { generate: "client" }).js.code, "scripts/background_wrapper.svelte");
   const Wrapper = (await import(dataModule(code))).default;
   const active = writable(props.active ?? true);
   const target = document.createElement("div");
   document.body.append(target);
-  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+  window.HTMLElement.prototype.getBoundingClientRect = props.measure ?? (() => ({ width: 800, height: 600, left: 0, top: 0 }));
   const instance = mount(Wrapper, { target, props: { active, kind, palette: presetData.find((preset) => preset.id === "dark") } });
   flushSync();
   return { context, target, active, get contexts() { return contexts; }, canvas: target.querySelector("canvas"), unmount: () => { unmount(instance); target.remove(); } };
 }
 
 const draws = (context) => (context.calls.get("fillRect") ?? 0) + (context.calls.get("fill") ?? 0);
+const movePointer = (clientX, clientY) => window.dispatchEvent(new window.MouseEvent("pointermove", { clientX, clientY }));
+
+for (const kind of ["loop", "particles"]) {
+  test(`${kind}: coalesced pointer samples`, async () => {
+    reduced = false; frames.clear();
+    const bounds = { width: 80, height: 60, left: 10, top: 20 };
+    let reads = 0;
+    function measure() { reads++; return { ...bounds }; }
+
+    let dispose, sample;
+    if (kind === "loop") {
+      const container = document.createElement("div");
+      container.getBoundingClientRect = measure;
+      let point;
+      const background = loop.startBackgroundLoop({
+        container, canvas: document.createElement("canvas"), config: null, active: true, pointer: true,
+        renderer: { configure() {}, resize() {}, draw(frame) { point = frame.pointer; }, animating: () => false, dispose() {} },
+      });
+      dispose = background.dispose;
+      sample = () => point;
+    } else {
+      const view = await mountBackground(kind, { measure });
+      dispose = view.unmount;
+      // All particles are within pointer range in this small fixture.
+      sample = () => view.context.lastLine;
+    }
+
+    try {
+      advance();
+      const initialReads = reads;
+      for (let x = 20; x <= 40; x += 10) movePointer(x, 30);
+      assert.equal(reads, initialReads);
+      advance();
+      assert.equal(reads, initialReads, "clean bounds are reused");
+      assert.deepEqual(sample(), { x: 30, y: 10 });
+
+      Object.assign(bounds, { width: 90, left: 25, top: 15 });
+      for (const observer of observers) observer.notify();
+      movePointer(45, 50);
+      movePointer(60, 55);
+      assert.equal(reads, initialReads, "resize and pointer input wait for the frame");
+      advance();
+      assert.equal(reads, initialReads + 1, "resize and pointer sampling share one read");
+      assert.deepEqual(sample(), { x: 35, y: 40 });
+
+      for (const type of ["scroll", "resize"]) {
+        const before = reads;
+        bounds.top += 5;
+        const target = type === "scroll" ? document.body : window;
+        target.dispatchEvent(new window.Event(type));
+        movePointer(60, 60);
+        movePointer(65, 65);
+        assert.equal(reads, before);
+        advance();
+        assert.equal(reads, before + 1);
+        assert.deepEqual(sample(), { x: 40, y: 65 - bounds.top });
+      }
+    } finally { dispose(); }
+    window.dispatchEvent(new window.Event("resize"));
+    movePointer(50, 50);
+    assert.equal(frames.size, 0, "listeners do not schedule after teardown");
+  });
+}
 
 for (const kind of ["starfield", "seasonal", "ambient"]) {
   test(`${kind} draws while active, stops while paused and releases everything on teardown`, async () => {
@@ -135,8 +206,10 @@ for (const kind of ["starfield", "seasonal", "ambient"]) {
     assert.equal(observers.size, 0, "teardown disconnects the resize observer");
     assert.equal(motionListeners.size, 0, "teardown removes the motion listener");
   });
+}
 
-  test(`${kind} draws a single frame under reduced motion`, async () => {
+for (const kind of ["starfield", "seasonal", "ambient", "particles"]) {
+  test(`${kind}: single frame under reduced motion`, async () => {
     reduced = true; frames.clear();
     const view = await mountBackground(kind);
     try {
@@ -144,7 +217,9 @@ for (const kind of ["starfield", "seasonal", "ambient"]) {
       const drawn = draws(view.context);
       assert.ok(drawn > 0);
       assert.equal(frames.size, 0, "no further frames are scheduled");
-      window.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 10, clientY: 10 }));
+      movePointer(10, 10);
+      movePointer(20, 20);
+      assert.equal(frames.size, 0, "pointer input schedules nothing");
       advance();
       assert.equal(draws(view.context), drawn, "the pointer does not move anything");
     } finally { view.unmount(); reduced = false; }
@@ -159,6 +234,8 @@ test("a lost canvas context stops frames until it is restored", async () => {
     const event = new window.Event("contextlost", { cancelable: true });
     view.canvas.dispatchEvent(event);
     assert.equal(event.defaultPrevented, true);
+    for (const observer of observers) observer.notify();
+    movePointer(20, 20);
     assert.equal(frames.size, 0);
     view.canvas.dispatchEvent(new window.Event("contextrestored"));
     assert.equal(frames.size, 1);

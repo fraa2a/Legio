@@ -41,7 +41,7 @@ pub(crate) use store::pause_overview;
 
 use commands::{CANCELLABLE, PAUSABLE, REORDERABLE, RESUMABLE, is_removable};
 use files::{PartFiles, clean_cancelled, remove_part_files, remove_partial};
-use staging::{recover_staging, spawn_staging};
+use staging::recover_staging;
 use store::{claim, finish, has_status, recover, status};
 use transfer::{
     Bandwidth, HttpLinks, LinkResolver, Progress, Transfer, TransferContext, TransferError,
@@ -69,6 +69,7 @@ pub struct DownloadJob {
     downloaded_bytes: u64,
     speed_bps: u64,
     eta_seconds: Option<u64>,
+    attempt_id: u64,
     status: DownloadStatus,
     error: Option<String>,
     updated_at: i64,
@@ -124,9 +125,62 @@ impl DownloadJob {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadProgressDelta {
     pub id: String,
+    pub attempt_id: u64,
     pub downloaded_bytes: u64,
     pub speed_bps: u64,
     pub eta_seconds: Option<u64>,
+}
+
+#[derive(Default)]
+struct AttemptState {
+    next: u64,
+    by_job: std::collections::HashMap<String, u64>,
+}
+
+/// Tracks monotonic per-job transfer attempt identifiers across claims, retries and mirror switches.
+#[derive(Default)]
+struct AttemptTracker(std::sync::Mutex<AttemptState>);
+
+impl AttemptTracker {
+    #[cfg(test)]
+    fn current(&self, id: &str) -> Result<u64, String> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| "Download attempt lock was poisoned".to_owned())?
+            .by_job
+            .get(id)
+            .copied()
+            .unwrap_or(0))
+    }
+
+    fn advance(&self, id: &str) -> Result<u64, String> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| "Download attempt lock was poisoned".to_owned())?;
+        state.next = state.next.saturating_add(1);
+        let attempt = state.next;
+        state.by_job.insert(id.to_owned(), attempt);
+        Ok(attempt)
+    }
+
+    fn apply_to(&self, jobs: &mut [DownloadJob]) -> Result<(), String> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| "Download attempt lock was poisoned".to_owned())?;
+        for job in jobs {
+            job.attempt_id = state.by_job.get(&job.id).copied().unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    fn remove(&self, id: &str) {
+        if let Ok(mut state) = self.0.lock() {
+            state.by_job.remove(id);
+        }
+    }
 }
 
 pub struct DownloadQueueState {
@@ -143,6 +197,7 @@ pub struct DownloadQueueState {
     limit_changed: tokio::sync::Notify,
     pub(crate) policy_changes: tokio::sync::watch::Sender<()>,
     progress_changes: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
+    attempts: Arc<AttemptTracker>,
     pub(crate) staging: tokio::sync::Mutex<()>,
     defer_extraction: AtomicBool,
     staging_changed: tokio::sync::Notify,
@@ -187,6 +242,7 @@ impl DownloadQueueState {
             limit_changed: tokio::sync::Notify::new(),
             policy_changes: tokio::sync::watch::channel(()).0,
             progress_changes: tokio::sync::watch::channel(None).0,
+            attempts: Arc::default(),
             staging: tokio::sync::Mutex::new(()),
             defer_extraction: AtomicBool::new(false),
             staging_changed: tokio::sync::Notify::new(),
@@ -198,6 +254,23 @@ impl DownloadQueueState {
         &self,
     ) -> tokio::sync::watch::Receiver<Option<DownloadProgressDelta>> {
         self.progress_changes.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(super) fn attempt_id(&self, id: &str) -> Result<u64, String> {
+        self.attempts.current(id)
+    }
+
+    pub(super) fn advance_attempt(&self, id: &str) -> Result<u64, String> {
+        self.attempts.advance(id)
+    }
+
+    pub(super) fn apply_attempt_ids(&self, jobs: &mut [DownloadJob]) -> Result<(), String> {
+        self.attempts.apply_to(jobs)
+    }
+
+    pub(super) fn remove_attempt(&self, id: &str) {
+        self.attempts.remove(id);
     }
 
     pub(crate) fn set_defer_extraction(&self, enabled: bool) {
@@ -448,7 +521,6 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             match outcome {
                 Ok(()) => {
                     finish(&database, &job.id, DownloadStatus::Downloaded, None)?;
-                    spawn_staging(&app, &job.id);
                 }
                 Err(error) => {
                     if status(&database, &job.id)? == DownloadStatus::Downloading {
@@ -467,7 +539,12 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     }
                 }
             }
-            if status(&database, &job.id)? == DownloadStatus::Cancelled {
+            let current = status(&database, &job.id)?;
+            if current == DownloadStatus::Downloaded {
+                app.state::<DownloadQueueState>()
+                    .policy_changes
+                    .send_replace(());
+            } else if current == DownloadStatus::Cancelled {
                 let queue = app.state::<DownloadQueueState>();
                 let path = queue.path(&job.id, "part")?;
                 // A part may have finished between the cancel and the transfer stopping.
@@ -540,9 +617,14 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
         .map(u64::try_from)
         .transpose()
         .map_err(|_| TransferError::Local("Invalid published download size".to_owned()))?;
+    let attempt_id = queue
+        .advance_attempt(&job.id)
+        .map_err(TransferError::Local)?;
     let recorder = StoreRecorder {
         database,
         id: job.id.clone(),
+        attempts: queue.attempts.clone(),
+        attempt_id: AtomicU64::new(attempt_id),
         progress: queue.progress_changes.clone(),
     };
     let context = TransferContext {
@@ -563,7 +645,20 @@ async fn transfer_job<L: LinkResolver, F: Future<Output = bool>>(
 struct StoreRecorder {
     database: Arc<Database>,
     id: String,
+    attempts: Arc<AttemptTracker>,
+    attempt_id: AtomicU64,
     progress: tokio::sync::watch::Sender<Option<DownloadProgressDelta>>,
+}
+
+impl StoreRecorder {
+    fn next_attempt(&self) -> Result<u64, TransferError> {
+        let next = self
+            .attempts
+            .advance(&self.id)
+            .map_err(TransferError::Local)?;
+        self.attempt_id.store(next, Ordering::Release);
+        Ok(next)
+    }
 }
 
 impl TransferRecorder for StoreRecorder {
@@ -576,6 +671,12 @@ impl TransferRecorder for StoreRecorder {
         let database = self.database.clone();
         let job = job.clone();
         let plan = plan.save().map_err(TransferError::Local)?;
+        // Advance attempt_id before writing the DB reset so any concurrent list_downloads observes it.
+        let reset_attempt = if reset {
+            Some(self.next_attempt()?)
+        } else {
+            None
+        };
         let changed = tauri::async_runtime::spawn_blocking(move || {
             store::save_mirror_state(&database, &job, &plan, reset)
         })
@@ -583,6 +684,15 @@ impl TransferRecorder for StoreRecorder {
         .map_err(|error| TransferError::Local(error.to_string()))?
         .map_err(TransferError::Local)?;
         if changed {
+            if let Some(attempt_id) = reset_attempt {
+                self.progress.send_replace(Some(DownloadProgressDelta {
+                    id: self.id.clone(),
+                    attempt_id,
+                    downloaded_bytes: 0,
+                    speed_bps: 0,
+                    eta_seconds: None,
+                }));
+            }
             Ok(())
         } else {
             Err(TransferError::Stopped)
@@ -627,48 +737,86 @@ impl TransferRecorder for StoreRecorder {
         .map_err(TransferError::Local)?;
         self.progress.send_replace(Some(DownloadProgressDelta {
             id: self.id.clone(),
+            attempt_id: self.attempt_id.load(Ordering::Acquire),
             downloaded_bytes: bytes,
             speed_bps: speed,
             eta_seconds: remaining_seconds,
         }));
         Ok(())
     }
+
+    fn advance_attempt(&self) -> Result<(), TransferError> {
+        self.next_attempt().map(|_| ())
+    }
 }
 
-fn recover_on_start(app: &AppHandle) -> Result<(), String> {
+fn recover_on_start(
+    app: &AppHandle,
+    timings: &mut crate::startup_recovery::RecoveryTimings,
+) -> Result<usize, String> {
+    use crate::startup_recovery::{RecoveryTimings, completed};
+
     let database = app.state::<DatabaseState>();
     let database = database.database()?;
     let queue = app.state::<DownloadQueueState>();
     // Each step runs even when an earlier one failed.
-    let errors: Vec<String> = [
-        clean_cancelled(&queue, database),
-        recover_staging(&queue, database),
-        crate::overlay_update::recover(database),
-        app.path()
-            .app_data_dir()
-            .map_err(|error| format!("Could not locate app data: {error}"))
-            .and_then(|data_dir| database.storage_root(&data_dir))
-            .and_then(|storage| finalize_install::recover(database, &storage)),
-        recover(database),
-    ]
-    .into_iter()
-    .filter_map(Result::err)
-    .collect();
+    let results = [
+        RecoveryTimings::measure(
+            Some(timings),
+            "cancelled_downloads",
+            || clean_cancelled(&queue, database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "download_staging",
+            || recover_staging(&queue, database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "overlay_update",
+            || crate::overlay_update::recover(database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "install_finalization",
+            || {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|error| format!("Could not locate app data: {error}"))
+                    .and_then(|data_dir| database.storage_root(&data_dir))
+                    .and_then(|storage| finalize_install::recover(database, &storage))
+            },
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "requeue_downloads",
+            || recover(database),
+            completed,
+        ),
+    ];
+    let count = results.iter().map(completed).sum();
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {
-        Ok(())
+        Ok(count)
     } else {
         Err(errors.join("; "))
     }
 }
 
-pub fn start(app: AppHandle) -> Result<(), String> {
-    let recovered = recover_on_start(&app);
+pub(crate) fn start(
+    app: AppHandle,
+    timings: &mut crate::startup_recovery::RecoveryTimings,
+) -> Result<usize, String> {
+    let recovered = recover_on_start(&app, timings);
     // Claims may only start once interrupted transfers have been reset.
     app.state::<DownloadQueueState>()
         .starting
         .store(false, Ordering::Release);
     kick(app.clone());
-    schedule_installations(&app);
     crate::download_policy::start(app);
     recovered
 }

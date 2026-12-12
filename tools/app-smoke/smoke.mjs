@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { Session, waitForServer } from "./webdriver.mjs";
 import { findApplicationPid, isRunning, sampleCpu, sampleMemory } from "./processes.mjs";
 import { compareWithBudget, hasRegression, summaryMarkdown } from "./budget.mjs";
+import { readStartupEntries, rendererStartup, startupPhases } from "./startup-results.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(here, "../..");
@@ -72,7 +73,7 @@ function claimWindowsProfile() {
   if (existing.length > 0 && process.env.CI !== "true") {
     throw new Error(`Refusing to run: the smoke test would use the real Legio profile (${existing.join(", ")}). Run it in a disposable Windows account, VM or CI.`);
   }
-  return roots.filter((root) => !existing.includes(root));
+  return { created: roots.filter((root) => !existing.includes(root)), reused: existing.length > 0 };
 }
 
 function isolatedEnvironment(root) {
@@ -359,14 +360,26 @@ async function waitForExit(pid, timeoutMs) {
 async function main() {
   if (!existsSync(application)) throw new Error(`Application binary not found: ${application}. Build it with corepack pnpm tauri build --debug --no-bundle.`);
   if (linux && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) throw new Error("No display; run under xvfb-run (see tools/app-smoke/README.md).");
-  const createdProfile = windows ? claimWindowsProfile() : [];
+  const windowsProfile = windows ? claimWindowsProfile() : null;
   output ??= mkdtempSync(join(tmpdir(), "legio-smoke-output-"));
   mkdirSync(join(output, "screenshots"), { recursive: true });
   const root = mkdtempSync(join(tmpdir(), "legio-smoke-"));
   const env = isolatedEnvironment(root);
   const executable = createFixtureGame(root);
   const logFile = openSync(join(output, "driver.log"), "a");
-  const results = { platform: process.platform, build, application, steps: [], metrics: {} };
+  const results = {
+    platform: process.platform, build, application,
+    commit: process.env.GITHUB_SHA ?? null,
+    profile: windowsProfile ? (windowsProfile.reused ? "reused-windows" : "fresh-windows") : linux ? "isolated-xdg" : null,
+    steps: [], metrics: {}, rendererStartup: rendererStartup(),
+  };
+  const collectStartup = async () => {
+    try {
+      results.rendererStartup = rendererStartup(await driver.run(readStartupEntries, startupPhases));
+    } catch {
+      log("could not read renderer startup timings; keeping the previous snapshot");
+    }
+  };
   let bus = null;
   let driverProcess = null;
   let driver = null;
@@ -396,6 +409,7 @@ async function main() {
       const started = await startApplication(base);
       driver = started.driver;
       results.metrics.startupMs = started.startupMs;
+      await collectStartup();
       await driver.session.setWindowRect({ width: 1280, height: 720 }).catch((error) => log(`could not resize window: ${error.message}`));
     });
     const pid = findApplicationPid(driverProcess.pid, application);
@@ -439,6 +453,8 @@ async function main() {
     });
     await step("hide to tray and measure CPU", async () => {
       await setCloseToTray(driver, true);
+      // Some phases finish after the shell appears. Read again before the app can exit.
+      await collectStartup();
       await saveConsole(driver);
       await driver.clickButton("Close", { scope: "body" });
       const deadline = Date.now() + 15000;
@@ -474,6 +490,7 @@ async function main() {
     failure = error;
     console.error(`[smoke] FAILED: ${error.stack ?? error.message}`);
     if (driver !== null && !exited) {
+      await collectStartup();
       await driver.session.screenshot().then((image) => writeFileSync(join(output, "failure.png"), image)).catch((reason) => log(`no failure screenshot: ${reason.message}`));
       await saveConsole(driver);
     }
@@ -481,7 +498,7 @@ async function main() {
     await driver?.session.delete().catch(() => {});
     driverProcess?.kill();
     bus?.process.kill();
-    for (const directory of [root, ...createdProfile]) {
+    for (const directory of [root, ...(windowsProfile?.created ?? [])]) {
       try {
         rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
       } catch (error) {

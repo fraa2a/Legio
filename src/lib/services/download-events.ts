@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface DownloadProgressDelta {
   id: string;
+  attemptId?: number;
   downloadedBytes: number;
   speedBps: number;
   etaSeconds: number | null;

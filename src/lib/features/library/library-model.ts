@@ -4,9 +4,13 @@ import type { GameLaunchState } from "../../services/steam-accounts";
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 
-// Mirrors launch_game: on Linux a Windows executable (or one not chosen yet) runs through a compatibility runner.
-export function libraryGroups(games: Game[], query: string): Game[][] {
-  const needle = query.trim().toLowerCase();
+interface LibraryItem {
+  game: Game;
+  group: Game[];
+  totalMilliseconds: number;
+}
+
+export function groupLibraryGames(games: readonly Game[]): Game[][] {
   const groups = new Map<string, Game[]>();
   for (const game of games) {
     const key = game.steamAppId === null ? game.id : `steam:${game.steamAppId}`;
@@ -14,10 +18,24 @@ export function libraryGroups(games: Game[], query: string): Game[][] {
     if (group === undefined) groups.set(key, [game]);
     else group.push(game);
   }
-  return [...groups.values()].filter((group) => !needle || group.some((game) => game.name.toLowerCase().includes(needle)));
+  return [...groups.values()];
 }
 
-export function libraryItems(groups: Game[][], query: string, summaries: Map<string, PlaytimeSummary>, launches: Map<string, GameLaunchState>) {
+export function filterLibraryGroups(groups: readonly Game[][], query: string): Game[][] {
+  const needle = query.trim().toLowerCase();
+  return groups.filter((group) => !needle || group.some((game) => game.name.toLowerCase().includes(needle)));
+}
+
+export function libraryGroups(games: Game[], query: string): Game[][] {
+  return filterLibraryGroups(groupLibraryGames(games), query);
+}
+
+export function libraryItemsUnsorted(
+  groups: readonly Game[][],
+  query: string,
+  summaries: Map<string, PlaytimeSummary>,
+  launches: Map<string, GameLaunchState>,
+): LibraryItem[] {
   const needle = query.trim().toLowerCase();
   return groups.map((group) => ({
     game: group.find((game) => launches.get(game.id)?.status === "running" && (!needle || game.name.toLowerCase().includes(needle)))
@@ -26,7 +44,12 @@ export function libraryItems(groups: Game[][], query: string, summaries: Map<str
       ?? group[0],
     group,
     totalMilliseconds: group.reduce((total, game) => total + (summaries.get(game.id)?.totalMilliseconds ?? 0), 0),
-  })).sort((left, right) => collator.compare(left.game.name, right.game.name));
+  }));
+}
+
+export function libraryItems(groups: Game[][], query: string, summaries: Map<string, PlaytimeSummary>, launches: Map<string, GameLaunchState>) {
+  return libraryItemsUnsorted(groups, query, summaries, launches)
+    .sort((left, right) => collator.compare(left.game.name, right.game.name));
 }
 
 export function nextVersionAfterRemoval(removed: Game, remaining: Game[], summaries: PlaytimeSummary[]): string | null {

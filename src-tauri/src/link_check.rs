@@ -1,12 +1,132 @@
 use crate::database::{Database, database_error, now_seconds};
 use crate::download_resolver::{PlainHttp, ResolveError};
 use rusqlite::{OptionalExtension, params};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+    future::Future,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+};
+use tokio::sync::watch;
 
 const TTL_SECONDS: i64 = 24 * 60 * 60;
 const CONCURRENCY: usize = 4;
 
 pub(crate) type LinkResults = BTreeMap<String, Result<u64, String>>;
+
+type ProbeKey = (String, PlainHttp);
+type ProbeOutcome = (Result<u64, String>, bool);
+type PendingProbes = HashMap<Arc<ProbeKey>, PendingProbe>;
+
+static IN_FLIGHT: LazyLock<InFlightProbes> = LazyLock::new(InFlightProbes::default);
+
+#[derive(Clone, Default)]
+struct InFlightProbes(Arc<Mutex<PendingProbes>>);
+
+struct PendingProbe {
+    result: watch::Receiver<Option<ProbeOutcome>>,
+    waiters: usize,
+}
+
+impl InFlightProbes {
+    fn lock(&self) -> MutexGuard<'_, PendingProbes> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn run<F>(
+        &self,
+        key: ProbeKey,
+        inspect: impl FnOnce(String, PlainHttp) -> F + Send + 'static,
+    ) -> Result<ProbeOutcome, String>
+    where
+        F: Future<Output = Result<u64, ResolveError>> + Send + 'static,
+    {
+        let (waiter, mut result, start) = {
+            let mut probes = self.lock();
+            let (key, pending, start) = match probes.entry(Arc::new(key)) {
+                Entry::Occupied(entry) => (entry.key().clone(), entry.into_mut(), None),
+                Entry::Vacant(entry) => {
+                    let key = entry.key().clone();
+                    let (send, result) = watch::channel(None);
+                    let pending = entry.insert(PendingProbe { result, waiters: 0 });
+                    (key, pending, Some(send))
+                }
+            };
+            pending.waiters += 1;
+            let waiter = ProbeGuard {
+                probes: self.clone(),
+                key,
+                role: ProbeRole::Waiter,
+            };
+            (waiter, pending.result.clone(), start)
+        };
+        if let Some(send) = start {
+            let worker = ProbeGuard {
+                probes: self.clone(),
+                key: waiter.key.clone(),
+                role: ProbeRole::Worker,
+            };
+            tokio::spawn(async move {
+                // On panic, remove the entry before closing the result channel.
+                let worker = worker;
+                let outcome = tokio::select! {
+                    biased;
+                    _ = send.closed() => return,
+                    outcome = async { inspect(worker.key.0.clone(), worker.key.1).await } => outcome,
+                };
+                let cacheable = !outcome.as_ref().is_err_and(|error| {
+                    error.is_transient() || matches!(error, ResolveError::Insecure)
+                });
+                let result = outcome.map_err(|error| error.to_string());
+                drop(worker);
+                send.send_modify(|current| *current = Some((result, cacheable)));
+            });
+        }
+        let result = result
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|error| format!("Link probe task stopped: {error}"))?;
+        result
+            .clone()
+            .ok_or_else(|| "Link probe task did not report a result".into())
+    }
+}
+
+enum ProbeRole {
+    Worker,
+    Waiter,
+}
+
+struct ProbeGuard {
+    probes: InFlightProbes,
+    key: Arc<ProbeKey>,
+    role: ProbeRole,
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let mut probes = self.probes.lock();
+        let Entry::Occupied(mut entry) = probes.entry(self.key.clone()) else {
+            return;
+        };
+        // A cancelled or completed probe's guards cannot affect its replacement.
+        if !Arc::ptr_eq(entry.key(), &self.key) {
+            return;
+        }
+        match self.role {
+            ProbeRole::Worker => {
+                entry.remove();
+            }
+            ProbeRole::Waiter => {
+                let pending = entry.get_mut();
+                pending.waiters -= 1;
+                if pending.waiters == 0 {
+                    // Dropping the map's receiver lets the worker cancel once all waiters are gone.
+                    entry.remove();
+                }
+            }
+        }
+    }
+}
 
 fn is_fresh(checked_at: i64, current_time: i64) -> bool {
     checked_at <= current_time && current_time - checked_at < TTL_SECONDS
@@ -187,6 +307,30 @@ pub(crate) async fn check_links(
     links: Vec<(String, Option<u64>)>,
     plain_http: PlainHttp,
 ) -> Result<LinkResults, String> {
+    let client = client.clone();
+    check_links_with(
+        &IN_FLIGHT,
+        database,
+        links,
+        plain_http,
+        move |uri, policy| {
+            let client = client.clone();
+            async move { crate::download_selection::inspect(&client, &uri, policy).await }
+        },
+    )
+    .await
+}
+
+async fn check_links_with<F>(
+    probes: &InFlightProbes,
+    database: Arc<Database>,
+    links: Vec<(String, Option<u64>)>,
+    plain_http: PlainHttp,
+    inspect: impl FnOnce(String, PlainHttp) -> F + Clone + Send + 'static,
+) -> Result<LinkResults, String>
+where
+    F: Future<Output = Result<u64, ResolveError>> + Send + 'static,
+{
     let uris: Vec<String> = links.iter().map(|(uri, _)| uri.clone()).collect();
     let read_database = database.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || load_fresh(&read_database, &uris))
@@ -214,21 +358,18 @@ pub(crate) async fn check_links(
             let Some((uri, expected)) = pending.next() else {
                 break;
             };
-            let client = client.clone();
+            let probes = probes.clone();
+            let inspect = inspect.clone();
             tasks.spawn(async move {
-                let outcome = crate::download_selection::inspect(&client, &uri, plain_http).await;
-                (uri, expected, outcome)
+                let outcome = probes.run((uri.clone(), plain_http), inspect).await?;
+                Ok::<_, String>((uri, expected, outcome))
             });
         }
         let Some(joined) = tasks.join_next().await else {
             break;
         };
-        let (uri, expected, outcome) =
-            joined.map_err(|error| format!("Link check task failed: {error}"))?;
-        let cacheable = !outcome
-            .as_ref()
-            .is_err_and(|error| error.is_transient() || matches!(error, ResolveError::Insecure));
-        let result = outcome.map_err(|error| error.to_string());
+        let (uri, expected, (result, cacheable)) =
+            joined.map_err(|error| format!("Link check task failed: {error}"))??;
         if cacheable {
             fresh.insert(uri.clone(), result.clone());
         }
@@ -245,6 +386,174 @@ pub(crate) async fn check_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Waker},
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    const URI: &str = "https://example.test/a.zip";
+
+    fn key() -> ProbeKey {
+        (URI.into(), PlainHttp::Allowed)
+    }
+
+    // Register the waiter before letting the spawned probe run on this thread.
+    fn start<F: Future>(future: F) -> Pin<Box<F>> {
+        let mut future = Box::pin(future);
+        assert!(
+            future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        future
+    }
+
+    async fn finish<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(3), future)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shares_probe_not_verdict() {
+        let probes = InFlightProbes::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let inspect = move |_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async { Ok(100) }
+        };
+        let first = start(probes.run(key(), inspect.clone()));
+        let second = start(probes.run(key(), inspect));
+        let (first, second) = finish(async { tokio::join!(first, second) }).await;
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(first, (Ok(100), true));
+        assert_eq!(second, first);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(check_size(Some(100), first.0), Ok(100));
+        assert!(check_size(Some(200), second.0).is_err());
+        assert!(probes.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn survives_first_waiter_drop() {
+        let probes = InFlightProbes::default();
+        let (started, running) = oneshot::channel();
+        let (release, ready) = oneshot::channel();
+        let first = start(probes.run(key(), |_, _| async move {
+            started.send(()).unwrap();
+            Ok(ready.await.unwrap())
+        }));
+        finish(running).await.unwrap();
+        let second = start(probes.run(key(), |_, _| async { panic!("duplicate probe") }));
+        drop(first);
+        release.send(100).unwrap();
+        assert_eq!(finish(second).await.unwrap(), (Ok(100), true));
+        assert!(probes.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancels_last_waiter() {
+        let probes = InFlightProbes::default();
+        let (started, running) = oneshot::channel();
+        let (lifetime, stopped) = oneshot::channel::<()>();
+        let first = start(probes.run(key(), |_, _| async move {
+            let _lifetime = lifetime;
+            started.send(()).unwrap();
+            std::future::pending().await
+        }));
+        finish(running).await.unwrap();
+        drop(first);
+        assert!(probes.lock().is_empty());
+
+        let (release, ready) = oneshot::channel();
+        let retry = start(probes.run(key(), |_, _| async move { Ok(ready.await.unwrap()) }));
+        assert!(finish(stopped).await.is_err());
+        assert_eq!(probes.lock().len(), 1);
+        release.send(123).unwrap();
+        assert_eq!(finish(retry).await.unwrap(), (Ok(123), true));
+        assert!(probes.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn panic_cleans_up() {
+        let probes = InFlightProbes::default();
+        let failed = probes.run(key(), |_, _| async { panic!("probe panic") });
+        assert!(
+            finish(failed)
+                .await
+                .unwrap_err()
+                .contains("Link probe task stopped")
+        );
+        assert!(probes.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn separates_http_policies() {
+        let probes = InFlightProbes::default();
+        let allowed = start(probes.run(key(), |_, policy| async move {
+            assert_eq!(policy, PlainHttp::Allowed);
+            Ok(100)
+        }));
+        let refused = start(
+            probes.run((URI.into(), PlainHttp::Refused), |_, policy| async move {
+                assert_eq!(policy, PlainHttp::Refused);
+                Err(ResolveError::Insecure)
+            }),
+        );
+        let (allowed, refused) = finish(async { tokio::join!(allowed, refused) }).await;
+        assert_eq!(allowed.unwrap(), (Ok(100), true));
+        assert_eq!(
+            refused.unwrap(),
+            (Err(ResolveError::Insecure.to_string()), false)
+        );
+        assert!(probes.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retries_uncacheable_errors() {
+        let (directory, database) = database();
+        let database = Arc::new(database);
+        let probes = InFlightProbes::default();
+        let links = || vec![(URI.into(), Some(100))];
+        for insecure in [false, true] {
+            let inspect = move |_, _| async move {
+                Err(if insecure {
+                    ResolveError::Insecure
+                } else {
+                    ResolveError::Network("offline".into())
+                })
+            };
+            let result = check_links_with(
+                &probes,
+                database.clone(),
+                links(),
+                PlainHttp::Refused,
+                inspect,
+            )
+            .await
+            .unwrap();
+            assert!(result[URI].is_err());
+            assert!(load_fresh(&database, &[URI.into()]).unwrap().is_empty());
+        }
+        let retry = check_links_with(
+            &probes,
+            database.clone(),
+            links(),
+            PlainHttp::Refused,
+            |_, _| async { Ok(100) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry[URI], Ok(100));
+        assert_eq!(cached_size(&database, URI).unwrap(), Some(100));
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     fn database() -> (std::path::PathBuf, Database) {
         let directory = std::env::temp_dir().join(format!("legio-link-{}", uuid::Uuid::new_v4()));
@@ -258,6 +567,11 @@ mod tests {
         use reqwest::StatusCode;
         let transient = [
             ResolveError::Network("offline".into()),
+            ResolveError::RateLimited {
+                message: "slow down".into(),
+                retry_after: None,
+            },
+            ResolveError::Http(StatusCode::TOO_EARLY),
             ResolveError::Http(StatusCode::TOO_MANY_REQUESTS),
             ResolveError::Http(StatusCode::BAD_GATEWAY),
             ResolveError::Http(StatusCode::REQUEST_TIMEOUT),
@@ -347,15 +661,16 @@ mod tests {
     #[tokio::test]
     async fn native_cdn_links_with_a_size_skip_the_network() {
         let (directory, database) = database();
-        let client = crate::download_resolver::client().unwrap();
+        let probes = InFlightProbes::default();
         let uri = "https://cdn.taxphobia.top/game.zip".to_owned();
         let results = tokio::time::timeout(
             std::time::Duration::from_millis(500),
-            check_links(
+            check_links_with(
+                &probes,
                 Arc::new(database),
-                &client,
                 vec![(uri.clone(), Some(10))],
                 PlainHttp::Allowed,
+                |_, _| async { panic!("native CDN link was probed") },
             ),
         )
         .await
@@ -402,16 +717,27 @@ mod tests {
             }
         });
         let client = crate::download_resolver::client().unwrap();
+        let probes = InFlightProbes::default();
         let links = vec![(good.clone(), None), (page.clone(), None)];
-        let first = check_links(database.clone(), &client, links.clone(), PlainHttp::Allowed)
-            .await
-            .unwrap();
+        let first = check_links_with(
+            &probes,
+            database.clone(),
+            links.clone(),
+            PlainHttp::Allowed,
+            move |uri, policy| async move {
+                crate::download_selection::inspect(&client, &uri, policy).await
+            },
+        )
+        .await
+        .unwrap();
         server.join().unwrap();
         assert_eq!(first[&good], Ok(10));
         assert!(first[&page].is_err());
-        let second = check_links(database, &client, links, PlainHttp::Allowed)
-            .await
-            .unwrap();
+        let second = check_links_with(&probes, database, links, PlainHttp::Allowed, |_, _| async {
+            panic!("cached link was probed")
+        })
+        .await
+        .unwrap();
         assert_eq!(second, first);
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -1,11 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 const appWindow = getCurrentWindow();
-const inactiveListeners = new Set<() => void>();
+let activityMonitor: ReturnType<typeof createActivityMonitor> | undefined;
 
 export async function minimizeWindow(): Promise<void> {
   await appWindow.minimize();
-  for (const listener of inactiveListeners) listener();
+  activityMonitor?.inactive();
 }
 
 export function closeWindow(): Promise<void> {
@@ -14,7 +14,7 @@ export function closeWindow(): Promise<void> {
 
 export async function hideWindow(): Promise<void> {
   await appWindow.hide();
-  for (const listener of inactiveListeners) listener();
+  activityMonitor?.inactive();
 }
 
 export async function showWindow(): Promise<void> {
@@ -38,50 +38,122 @@ export function onWindowActivity(
   listener: (active: boolean) => void,
   { requireFocus = true }: { requireFocus?: boolean } = {},
 ): () => void {
+  activityMonitor ??= createActivityMonitor();
+  return activityMonitor.subscribe(listener, requireFocus);
+}
+
+async function readWindowFlag(query: "isFocused" | "isVisible" | "isMinimized", fallback: boolean): Promise<boolean> {
+  try {
+    return await appWindow[query]();
+  } catch {
+    console.warn(`Could not inspect window activity: ${query}`);
+    return fallback;
+  }
+}
+
+function createActivityMonitor() {
+  const subscribers = new Set<{ listener: (active: boolean) => void; requireFocus: boolean }>();
+  const unlisten: (() => void)[] = [];
   let disposed = false;
   let revision = 0;
-  const unlisten: (() => void)[] = [];
-  const inactive = () => {
-    revision++;
-    listener(false);
+  let pending: "all" | "visible" | undefined;
+  let reading = false;
+  let inFlight: { revision: number; scope: "all" | "visible"; focused?: Promise<boolean> } | undefined;
+
+  const publish = (requested: number, visible: boolean | undefined, active: boolean | undefined) => {
+    for (const { listener, requireFocus } of subscribers) {
+      if (disposed || requested !== revision) break;
+      const value = requireFocus ? active : visible;
+      if (value !== undefined) listener(value);
+    }
   };
-  const refresh = () => {
-    const requested = ++revision;
+  const inactive = () => {
+    if (disposed) return;
+    pending = undefined;
+    publish(++revision, false, false);
+  };
+  const read = async () => {
+    try {
+      // Events during IPC replace the pending refresh without starting another read.
+      while (pending && !disposed) {
+        const scope = pending;
+        pending = undefined;
+        if (document.hidden) {
+          inactive();
+          continue;
+        }
+        const request: NonNullable<typeof inFlight> = { revision, scope };
+        inFlight = request;
+        if (scope === "all" && Array.from(subscribers).some((subscriber) => subscriber.requireFocus)) {
+          request.focused = readWindowFlag("isFocused", false);
+        }
+        const [visible, minimized] = await Promise.all([
+          readWindowFlag("isVisible", false),
+          readWindowFlag("isMinimized", true),
+        ]);
+        const focused = request.focused && await request.focused;
+        inFlight = undefined;
+        const shown = visible && !minimized && !document.hidden;
+        publish(request.revision, shown, focused === undefined ? undefined : shown && focused);
+      }
+    } finally {
+      reading = false;
+    }
+  };
+  const schedule = (scope: "all" | "visible") => {
+    if (disposed) return;
+    revision++;
+    pending = scope;
+    if (!reading) {
+      reading = true;
+      queueMicrotask(() => { void read(); });
+    }
+  };
+  const refresh = () => document.hidden ? inactive() : schedule("all");
+  const blurred = () => {
+    if (disposed) return;
     if (document.hidden) {
-      listener(false);
+      inactive();
       return;
     }
-    void Promise.all([requireFocus ? appWindow.isFocused() : Promise.resolve(true), appWindow.isVisible(), appWindow.isMinimized()])
-      .then(([focused, visible, minimized]) => {
-        if (!disposed && requested === revision) listener(focused && visible && !minimized && !document.hidden);
-      }).catch((error: unknown) => {
-        if (!disposed && requested === revision) {
-          listener(false);
-          console.warn("Could not inspect window activity", error);
-        }
-      });
+    pending = undefined;
+    const requested = ++revision;
+    publish(requested, undefined, false);
+    if (requested === revision && Array.from(subscribers).some((subscriber) => !subscriber.requireFocus)) {
+      schedule("visible");
+    }
   };
   for (const subscription of [
-    appWindow.onFocusChanged(({ payload }) => payload || !requireFocus ? refresh() : inactive()),
+    appWindow.onFocusChanged(({ payload }) => payload ? refresh() : blurred()),
     appWindow.onResized(refresh),
     appWindow.listen("legio:window-hidden", inactive),
   ]) {
     void subscription.then((stop) => disposed ? stop() : unlisten.push(stop))
       .catch((error: unknown) => console.warn("Could not observe window activity", error));
   }
-  const blurred = requireFocus ? inactive : refresh;
-  inactiveListeners.add(inactive);
   document.addEventListener("visibilitychange", refresh);
   window.addEventListener("blur", blurred);
   window.addEventListener("focus", refresh);
-  refresh();
-  return () => {
-    disposed = true;
-    revision++;
-    inactiveListeners.delete(inactive);
-    for (const stop of unlisten) stop();
-    document.removeEventListener("visibilitychange", refresh);
-    window.removeEventListener("blur", blurred);
-    window.removeEventListener("focus", refresh);
+
+  return {
+    inactive,
+    subscribe(listener: (active: boolean) => void, requireFocus: boolean) {
+      const subscriber = { listener, requireFocus };
+      subscribers.add(subscriber);
+      if (inFlight?.revision === revision && (!requireFocus || inFlight.scope === "all")) {
+        if (requireFocus) inFlight.focused ??= readWindowFlag("isFocused", false);
+      } else if (!pending || (requireFocus && pending === "visible")) {
+        refresh();
+      }
+      return () => {
+        if (!subscribers.delete(subscriber) || subscribers.size > 0) return;
+        disposed = true;
+        activityMonitor = undefined;
+        document.removeEventListener("visibilitychange", refresh);
+        window.removeEventListener("blur", blurred);
+        window.removeEventListener("focus", refresh);
+        for (const stop of unlisten) stop();
+      };
+    },
   };
 }

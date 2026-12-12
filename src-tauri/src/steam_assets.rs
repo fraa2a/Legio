@@ -67,7 +67,7 @@ impl AssetKind {
 #[serde(rename_all = "camelCase")]
 pub struct AssetResult {
     #[serde(skip_serializing)]
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     content_type: &'static str,
     stale: bool,
     refresh_after: u64,
@@ -78,11 +78,11 @@ pub struct AssetResult {
 impl AssetResult {
     pub(crate) fn into_response(self) -> Result<tauri::ipc::Response, String> {
         let metadata = serde_json::to_vec(&self).map_err(|error| error.to_string())?;
-        crate::image_response::encode(metadata, self.bytes)
+        crate::image_response::encode(metadata, &self.bytes)
     }
 
     pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        Arc::unwrap_or_clone(self.bytes)
     }
 }
 
@@ -598,7 +598,7 @@ fn selected_url(
 }
 
 async fn optimized_asset_bytes(
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     hero: Option<(u32, bool)>,
     work: &AssetWork,
 ) -> Result<Vec<u8>, String> {
@@ -709,7 +709,7 @@ async fn load_asset_inner(
         let entry = previous.ok_or_else(|| "Image cache entry disappeared.".to_owned())?;
         return Ok(AssetResult {
             replacement_token: None,
-            bytes: entry.bytes,
+            bytes: Arc::new(entry.bytes),
             content_type: entry.content_type,
             stale: entry.stale,
             refresh_after: entry.refresh_after,
@@ -754,7 +754,9 @@ async fn load_asset_inner(
             .ok_or_else(|| "Steam returned unsupported image content.".to_owned())
     });
     let fetched = match fetched {
-        Ok(bytes) => optimized_asset_bytes(bytes, hero.map(|hero| (hero.width, false)), work).await,
+        Ok(bytes) => {
+            optimized_asset_bytes(Arc::new(bytes), hero.map(|hero| (hero.width, false)), work).await
+        }
         Err(error) => Err(error),
     };
     if fetched.is_err() {
@@ -778,7 +780,7 @@ async fn load_asset_inner(
             .map_err(|error| format!("Image cache write task failed: {error}"))?;
             Ok(AssetResult {
                 replacement_token: write_result.as_ref().ok().cloned().flatten(),
-                bytes,
+                bytes: Arc::new(bytes),
                 content_type,
                 stale: false,
                 refresh_after: SystemTime::now()
@@ -793,7 +795,7 @@ async fn load_asset_inner(
         Err(error) => previous
             .map(|entry| AssetResult {
                 replacement_token: None,
-                bytes: entry.bytes,
+                bytes: Arc::new(entry.bytes),
                 content_type: entry.content_type,
                 stale: true,
                 refresh_after: 0,
@@ -968,7 +970,7 @@ fn asset_key(
 }
 fn cached_result(entry: CacheEntry) -> AssetResult {
     AssetResult {
-        bytes: entry.bytes,
+        bytes: Arc::new(entry.bytes),
         content_type: entry.content_type,
         stale: entry.stale,
         refresh_after: entry.refresh_after,
@@ -1266,7 +1268,7 @@ async fn get_asset_core<R: tauri::Runtime>(
             Ok(Some(entry)) if !refresh_artwork(work.policy, entry.stale) => {
                 return Ok(AssetResult {
                     replacement_token: None,
-                    bytes: entry.bytes,
+                    bytes: Arc::new(entry.bytes),
                     content_type: entry.content_type,
                     stale: entry.stale,
                     refresh_after: entry.refresh_after,
@@ -1329,7 +1331,7 @@ async fn get_asset_core<R: tauri::Runtime>(
         }
         let result = AssetResult {
             replacement_token,
-            bytes,
+            bytes: Arc::new(bytes),
             content_type: "image/webp",
             stale: false,
             refresh_after: 0,
@@ -2018,7 +2020,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_sharp_hero_requests_share_one_download() {
+    async fn sharp_hero_waiters_share_bytes() {
         let cache = cache();
         let (url, server) = server(response(PNG));
         let network = NetworkState::new(
@@ -2049,13 +2051,31 @@ mod tests {
         );
         server.join().unwrap();
         let first = first.unwrap();
-        assert_eq!(second.unwrap().bytes, first.bytes);
-        assert_eq!(third.unwrap().bytes, first.bytes);
+        let second = second.unwrap();
+        let third = third.unwrap();
+        assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+        assert!(Arc::ptr_eq(&first.bytes, &third.bytes));
+        assert_eq!(response_bytes(first.clone()), response_bytes(third));
+        let original = first.bytes.as_ptr();
+        let copied = second.into_bytes();
+        assert_ne!(copied.as_ptr(), original);
+        let owned = first.into_bytes();
+        assert_eq!(owned.as_ptr(), original);
+        assert_eq!(copied, owned);
         fs::remove_dir_all(cache.directory().unwrap().parent().unwrap()).unwrap();
     }
 
+    fn response_bytes(asset: AssetResult) -> Vec<u8> {
+        use tauri::ipc::{InvokeResponseBody, IpcResponse};
+
+        let InvokeResponseBody::Raw(bytes) = asset.into_response().unwrap().body().unwrap() else {
+            panic!("Expected a raw artwork response");
+        };
+        bytes
+    }
+
     #[tokio::test]
-    async fn card_blur_is_persisted_and_reused_without_processing_the_sharp_source() {
+    async fn blur_waiters_share_and_persist_bytes() {
         let cache = cache();
         let root = cache.directory().unwrap().parent().unwrap().to_path_buf();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
@@ -2083,17 +2103,46 @@ mod tests {
             .unwrap();
         let metadata_lock = cache.metadata_lock(400).unwrap();
         let _guard = metadata_lock.lock().await;
-        let first = get_asset(
-            app.handle().clone(),
-            &network,
-            400,
-            AssetKind::HeroBlur,
-            None,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        let request = |id: &str| {
+            let work = AssetWork::new(
+                &cache.scheduler,
+                400,
+                AssetDemand {
+                    request_id: id.into(),
+                    origin: WorkOrigin::Prefetch,
+                    publication: PublicationMode::NativeOnly,
+                },
+            )
+            .unwrap();
+            let app = app.handle().clone();
+            let network = &network;
+            async move {
+                Box::pin(get_asset_core(
+                    app,
+                    network,
+                    400,
+                    AssetKind::HeroBlur,
+                    None,
+                    false,
+                    false,
+                    None,
+                    &work,
+                ))
+                .await
+            }
+        };
+        let lock = cache.asset_lock("400-hero-blur-display-v2-1920").unwrap();
+        // Queue both requests before either can render the blur.
+        let guard = lock.result.lock().await;
+        let (first, waiter, ()) =
+            tokio::join!(request("blur-first"), request("blur-waiter"), async {
+                drop(guard);
+            });
+        drop(lock);
+        let first = first.unwrap();
+        let waiter = waiter.unwrap();
+        assert!(Arc::ptr_eq(&first.bytes, &waiter.bytes));
+        assert_eq!(response_bytes(first.clone()), response_bytes(waiter));
         let decoded = image::load_from_memory(&first.bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 1));
         assert_eq!(
@@ -2102,7 +2151,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            first.bytes
+            first.bytes.as_slice()
         );
         // An invalid sharp image would fail if the card were processed again.
         cache
@@ -2171,7 +2220,7 @@ mod tests {
             .read_cached("400-hero-blur-display-v2-1920", None)
             .unwrap()
             .expect("A Library card must persist even when its sharp source is expired");
-        assert_eq!(saved.bytes, first.bytes);
+        assert_eq!(saved.bytes, first.bytes.as_slice());
         assert!(!saved.stale);
         assert!(
             cache
@@ -2293,7 +2342,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            blurred.bytes
+            blurred.bytes.as_slice()
         );
         drop(app);
         fs::remove_dir_all(root).unwrap();
@@ -2364,7 +2413,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(image.bytes, PNG);
+        assert_eq!(image.bytes.as_slice(), PNG);
         crate::database::close_test_database(&app.state::<DatabaseState>());
         drop(app);
         fs::remove_dir_all(root).unwrap();
@@ -2456,7 +2505,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(image.bytes, PNG);
+            assert_eq!(image.bytes.as_slice(), PNG);
             assert!(image.cache_warning.is_none());
         }
         assert!(!cache.directory().unwrap().join("pics").exists());
@@ -2498,7 +2547,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .bytes,
-            first.bytes
+            first.bytes.as_slice()
         );
         let cached = tauri::async_runtime::block_on(load_asset(
             cache.clone(),
@@ -2544,7 +2593,7 @@ mod tests {
         ))
         .unwrap();
         server.join().unwrap();
-        assert_eq!(result.bytes, PNG);
+        assert_eq!(result.bytes.as_slice(), PNG);
         assert!(result.stale);
         fs::remove_dir_all(cache.directory().unwrap()).unwrap();
     }
@@ -2724,7 +2773,7 @@ mod tests {
             assert_eq!((decoded.width(), decoded.height()), (2, 2));
             assert_eq!(
                 cache.read("400-header", &url).unwrap().unwrap().bytes,
-                result.bytes
+                result.bytes.as_slice()
             );
             fs::remove_dir_all(cache.directory().unwrap()).unwrap();
         }
