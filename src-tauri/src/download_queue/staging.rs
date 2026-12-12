@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
@@ -126,6 +129,41 @@ fn completion_notification(
     }))
 }
 
+#[derive(Default)]
+struct StagingTimings {
+    stage_extract: Duration,
+    finalize: Duration,
+    sync_storage: Duration,
+}
+
+#[derive(Clone, Copy)]
+enum StagingOutcome {
+    Progress = 0,
+    Failed = 1,
+    FailureNotSaved = 2,
+}
+
+impl StagingTimings {
+    fn summary(&self, lock_wait: Duration, total: Duration, outcome: StagingOutcome) -> String {
+        format!(
+            "lock_wait_ms={} stage_extract_ms={} finalize_ms={} sync_storage_ms={} total_ms={} outcome={}",
+            lock_wait.as_millis(),
+            self.stage_extract.as_millis(),
+            self.finalize.as_millis(),
+            self.sync_storage.as_millis(),
+            total.as_millis(),
+            outcome as u8,
+        )
+    }
+}
+
+fn measure<T>(elapsed: &mut Duration, run: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = run();
+    *elapsed = started.elapsed();
+    result
+}
+
 fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let queue = app.state::<DownloadQueueState>();
     let Ok(mut processing) = queue.processing.lock() else {
@@ -145,10 +183,12 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
     tauri::async_runtime::spawn(async move {
         let _reservation = reservation;
         let queue = app.state::<DownloadQueueState>();
+        let started = Instant::now();
         let _staging = queue.staging.lock().await;
+        let lock_wait = started.elapsed();
         let worker = app.clone();
         let job_id = id.clone();
-        let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let install = move |timings: &mut StagingTimings| {
             let database = worker.state::<DatabaseState>();
             let database = database.database()?;
             if let Some(manager) = worker.try_state::<crate::game_lifecycle::GameLaunchManager>()
@@ -158,7 +198,9 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             }
             let extracted = status(database, &job_id)? == DownloadStatus::Downloaded;
             if extracted {
-                stage_one(&worker.state::<DownloadQueueState>(), database, &job_id)?;
+                measure(&mut timings.stage_extract, || {
+                    stage_one(&worker.state::<DownloadQueueState>(), database, &job_id)
+                })?;
             }
             if status(database, &job_id)? != DownloadStatus::Staged {
                 return Ok(extracted);
@@ -180,9 +222,13 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 } else {
                     None
                 };
-            let (game_id, published) = finalize_install::automatic(database, &root, &job_id)?;
+            let (game_id, published) = measure(&mut timings.finalize, || {
+                finalize_install::automatic(database, &root, &job_id)
+            })?;
             crate::disk_usage::invalidate(&worker, &game_id);
-            crate::game_library::sync_storage(database, &root, published.as_ref())?;
+            measure(&mut timings.sync_storage, || {
+                crate::game_library::sync_storage(database, &root, published.as_ref())
+            })?;
             finalize_install::create_install_shortcut(&worker, database, &game_id, &job_id)?;
             match completion_notification(database, &job_id) {
                 Ok(Some((title, name))) => {
@@ -200,38 +246,45 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 Err(error) => crate::application_log::failure("read_download_notification", error),
             }
             Ok::<_, String>(true)
+        };
+        let (outcome, timings) = match tauri::async_runtime::spawn_blocking(move || {
+            let mut timings = StagingTimings::default();
+            (install(&mut timings), timings)
         })
-        .await;
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => (
+                Err(format!("Installation task failed: {error}")),
+                StagingTimings::default(),
+            ),
+        };
         // Notifying only on a state change keeps the policy loop from waking
         // this task again while extraction or installation is deferred.
-        let error = match outcome {
-            Ok(Ok(true)) => {
-                notify(&app);
-                return;
+        let outcome = match outcome {
+            Ok(true) => StagingOutcome::Progress,
+            Ok(false) => return,
+            Err(error) => {
+                let worker = app.clone();
+                let persisted = tauri::async_runtime::spawn_blocking(move || {
+                    store::record_install_failure(
+                        worker.state::<DatabaseState>().database()?,
+                        &id,
+                        &error,
+                    )
+                })
+                .await;
+                match persisted {
+                    Ok(Ok(())) => StagingOutcome::Failed,
+                    Ok(Err(_)) | Err(_) => StagingOutcome::FailureNotSaved,
+                }
             }
-            Ok(Ok(false)) => return,
-            Ok(Err(error)) => error,
-            Err(error) => format!("Installation task failed: {error}"),
         };
-        let worker = app.clone();
-        let job_id = id.clone();
-        let saved_error = error.clone();
-        let persisted = tauri::async_runtime::spawn_blocking(move || {
-            store::record_install_failure(
-                worker.state::<DatabaseState>().database()?,
-                &job_id,
-                &saved_error,
-            )
-        })
-        .await;
-        let message = match persisted {
-            Ok(Ok(())) => error,
-            Ok(Err(persist_error)) => {
-                format!("{error}; failure persistence failed: {persist_error}")
-            }
-            Err(join_error) => format!("{error}; failure persistence task failed: {join_error}"),
-        };
-        crate::application_log::failure("automatic_game_installation", message);
+        // Use the queued, non-durable checkpoint logger for timing data.
+        crate::application_log::artwork_checkpoint(
+            "staging_timings",
+            timings.summary(lock_wait, started.elapsed(), outcome),
+        );
         notify(&app);
     });
 }
@@ -286,3 +339,38 @@ pub(super) fn recover_staging(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_summary() {
+        let timings = StagingTimings {
+            stage_extract: Duration::from_millis(12),
+            ..Default::default()
+        };
+        for (outcome, code) in [
+            (StagingOutcome::Progress, 0),
+            (StagingOutcome::Failed, 1),
+            (StagingOutcome::FailureNotSaved, 2),
+        ] {
+            assert_eq!(
+                timings.summary(Duration::from_millis(3), Duration::from_millis(20), outcome),
+                format!(
+                    "lock_wait_ms=3 stage_extract_ms=12 finalize_ms=0 sync_storage_ms=0 total_ms=20 outcome={code}"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn measures_failure() {
+        let mut elapsed = Duration::MAX;
+        assert_eq!(
+            measure(&mut elapsed, || Err::<(), _>("failure")),
+            Err("failure")
+        );
+        assert!(elapsed < Duration::MAX);
+    }
+}
