@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  filterLibraryGroups,
+  groupLibraryGames,
+  libraryGroups,
+  libraryItems,
+  libraryItemsUnsorted,
+} from "../src/lib/features/library/library-model.ts";
+import {
   collectionMembership,
   libraryEntries,
   sortEntries,
@@ -61,5 +68,49 @@ test("sorts by each key with unknown dates last in both directions", () => {
   assert.deepEqual(names(sortEntries(entries, "added", false)), ["Portal", "doom", "Braid"]);
   assert.deepEqual(names(sortEntries(entries, "origin", false)), ["Portal", "Braid", "doom"], "ties fall back to the name");
   assert.deepEqual(names(entries), ["Portal", "doom", "Braid"], "sorting returns a copy");
+});
+
+test("keeps group order and picks a representative", () => {
+  const groups = groupLibraryGames([portalMod, doom, portalSteam, braid]);
+  assert.deepEqual(groups, [[portalMod, portalSteam], [doom], [braid]]);
+  assert.deepEqual(filterLibraryGroups(groups, "  MODDED "), [[portalMod, portalSteam]]);
+  assert.deepEqual(filterLibraryGroups(groups, "missing"), []);
+
+  const idle = new Map();
+  const running = new Map([[portalSteam.id, { status: "running" }]]);
+  assert.deepEqual(names(libraryItemsUnsorted(groups, "  ", summaries, idle)), ["Portal", "doom", "Braid"]);
+  assert.deepEqual(names(libraryItems(groups, "  ", summaries, idle)), ["Braid", "doom", "Portal"]);
+  for (const [query, launches, expected] of [
+    ["portal", running, portalSteam],
+    ["  MODDED ", running, portalMod],
+    ["portal", idle, portalMod],
+  ]) {
+    const [item] = libraryItemsUnsorted(filterLibraryGroups(groups, query), query, summaries, launches);
+    assert.equal(item.game, expected);
+    assert.equal(item.totalMilliseconds, 30);
+  }
+});
+
+test("single sort matches legacy ordering", () => {
+  const sequel = game("sequel", "Portal 2", { steamAppId: 620 });
+  const sequelMod = game("sequel-mod", "Portal 2 modded", { steamAppId: 620 });
+  const paddedSequel = game("padded-sequel", "Portal 02");
+  const games = [portalMod, doom, sequel, portalSteam, braid, paddedSequel, sequelMod];
+  const allGroups = groupLibraryGames(games);
+  const membership = collectionMembership(collections);
+  for (const query of ["", "  ", "  PORTAL ", "modded", "doom", "missing"]) {
+    for (const launches of [new Map(), new Map([[portalMod.id, { status: "running" }]])]) {
+      const unsorted = libraryItemsUnsorted(filterLibraryGroups(allGroups, query), query, summaries, launches);
+      const legacy = libraryItems(libraryGroups(games, query), query, summaries, launches);
+      const actual = libraryEntries(unsorted, summaries, organization, membership);
+      const expected = libraryEntries(legacy, summaries, organization, membership);
+      for (const key of ["name", "playtime", "lastPlayed", "added", "origin"]) {
+        for (const descending of [false, true]) {
+          assert.deepEqual(sortEntries(actual, key, descending), sortEntries(expected, key, descending),
+            `${key}, descending=${descending}, query=${JSON.stringify(query)}, running=${launches.size > 0}`);
+        }
+      }
+    }
+  }
 });
 
