@@ -142,6 +142,7 @@ struct AttemptState {
 struct AttemptTracker(std::sync::Mutex<AttemptState>);
 
 impl AttemptTracker {
+    #[cfg(test)]
     fn current(&self, id: &str) -> Result<u64, String> {
         Ok(self
             .0
@@ -255,6 +256,7 @@ impl DownloadQueueState {
         self.progress_changes.subscribe()
     }
 
+    #[cfg(test)]
     pub(super) fn attempt_id(&self, id: &str) -> Result<u64, String> {
         self.attempts.current(id)
     }

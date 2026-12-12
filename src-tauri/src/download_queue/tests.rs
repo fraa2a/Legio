@@ -546,18 +546,20 @@ async fn attempt_id_serializes_camel_case_and_advances_across_retry() {
     set_status(&database, &job.id, DownloadStatus::Failed);
     let app = test_app(&directory);
     let queue = app.state::<DownloadQueueState>();
+    // Keep kick from starting a transfer, which would advance attemptId again.
+    queue.starting.store(true, Ordering::Release);
     let first_attempt = queue.advance_attempt(&job.id).unwrap();
     assert_eq!(first_attempt, 1);
 
-    // Retry must advance attemptId strictly above the failed attempt and match list_downloads.
     retry_download(app.handle().clone(), job.id.clone())
         .await
         .unwrap();
     let after_retry = queue.attempt_id(&job.id).unwrap();
-    assert!(after_retry > first_attempt);
+    assert_eq!(after_retry, first_attempt + 1);
 
     let mut listed = list(&database).unwrap();
     queue.apply_attempt_ids(&mut listed).unwrap();
+    assert_eq!(listed[0].status, DownloadStatus::Queued);
     assert_eq!(listed[0].attempt_id, after_retry);
 
     crate::database::close_test_database(&app.state::<DatabaseState>());
