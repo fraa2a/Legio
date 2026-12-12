@@ -1248,45 +1248,45 @@ fn manifest_entries(result: &Result<Option<Library>, String>) -> usize {
 }
 
 pub(crate) fn sync(database: &Database, root: &Path) -> Result<(), String> {
-    sync_with_timings(database, root, None)
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
+    sync_with_timings(database, &root, None).map(|_| ())
 }
 
 fn sync_with_timings(
     database: &Database,
     root: &Path,
     mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     use crate::startup_recovery::RecoveryTimings;
 
-    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let _lock = RecoveryTimings::measure(
         timings.as_deref_mut(),
         "library_lock",
-        || manifest::lock(&root),
+        || manifest::lock(root),
         |_| 1,
     )?;
     let existing = RecoveryTimings::measure(
         timings.as_deref_mut(),
         "library_manifest_load",
-        || load(database, &root),
+        || load(database, root),
         manifest_entries,
     )?;
     let known = RecoveryTimings::measure(
         timings.as_deref_mut(),
         "library_cache_lookup",
-        || cached_library(database, &root),
+        || cached_library(database, root),
         |_| 1,
     )?;
     if known.is_none()
         && let Some(library) = &existing
     {
-        index(database, &root, library, false)?;
+        index(database, root, library, false)?;
     }
-    let id = register(database, &root, existing.as_ref())?;
+    let id = register(database, root, existing.as_ref())?;
     if existing.as_ref().is_some_and(|l| l.library_id != id) {
         return Err("Library identity does not match the registered directory".into());
     }
-    let (desired, revision) = snapshot(database, &root, id)?;
+    let (desired, revision) = snapshot(database, root, id)?;
     let expected: Option<String> = database.with_connection(|c| {
         c.query_row(
             "SELECT manifest_hash FROM game_libraries WHERE root=?1",
@@ -1307,49 +1307,84 @@ fn sync_with_timings(
         RecoveryTimings::measure(
             timings,
             "library_manifest_save",
-            || manifest::save(&root, &desired),
+            || manifest::save(root, &desired),
             |_| desired.games.len(),
         )?;
     }
-    database.with_connection(|c| {
-        c.execute(
-            "UPDATE game_libraries SET dirty=CASE WHEN dirty=?2 THEN 0 ELSE dirty END,warning=NULL,manifest_hash=?3 WHERE root=?1",
-            params![root.to_string_lossy(), revision,desired_hash],
+    let clean = database.with_connection(|c| {
+        let updated = c.execute(
+            "UPDATE game_libraries SET dirty=CASE WHEN dirty=?2 THEN 0 ELSE dirty END,warning=NULL,manifest_hash=?3 WHERE root=?1 AND id=?4",
+            params![root.to_string_lossy(), revision, desired_hash, desired.library_id],
         )
         .map_err(database_error)?;
-        Ok(())
-    })
+        if updated == 0 {
+            return Err("Library registration changed during publication".into());
+        }
+        check_clean_revision(c, root, &desired_hash)
+    })?;
+    Ok(clean.then_some(desired_hash))
 }
 
-pub(crate) fn publish(database: &Database, root: &Path) {
-    publish_with_timings(database, root, None);
+pub(crate) struct PublishedRoot {
+    pub(crate) root: PathBuf,
+    // The fingerprint identifies the content revision. The dirty counter resets on publication.
+    pub(crate) revision: String,
+}
+
+pub(crate) fn is_clean_at_revision(
+    database: &Database,
+    canonical_root: &Path,
+    revision: &str,
+) -> Result<bool, String> {
+    database.with_connection(|c| check_clean_revision(c, canonical_root, revision))
+}
+
+fn check_clean_revision(
+    c: &rusqlite::Connection,
+    root: &Path,
+    revision: &str,
+) -> Result<bool, String> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM game_libraries WHERE root=?1 AND dirty=0 AND manifest_hash=?2 AND warning IS NULL)",
+        params![root.to_string_lossy(), revision],
+        |r| r.get(0),
+    )
+    .map_err(database_error)
+}
+
+pub(crate) fn publish(database: &Database, root: &Path) -> Option<PublishedRoot> {
+    publish_with_timings(database, root, None)
 }
 
 fn publish_with_timings(
     database: &Database,
     root: &Path,
     timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
-) {
-    let normalized = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let root = normalized.as_path();
-    if let Err(error) = sync_with_timings(database, root, timings) {
-        crate::application_log::failure("library_publication", &error);
-        if cached_library(database, root).ok().flatten().is_none()
-            && let Err(register_error) = register(database, root, None)
-        {
-            crate::application_log::failure("library_registration", register_error);
-        }
-        if let Err(persist) = database.with_connection(|c| {
-            c.execute(
-                "UPDATE game_libraries SET warning=?2 WHERE root=?1",
-                params![root.to_string_lossy(), error],
-            )
-            .map_err(database_error)?;
-            Ok(())
-        }) {
-            crate::application_log::failure("library_publication_warning", persist);
-        }
+) -> Option<PublishedRoot> {
+    let (root, error) = match dunce::canonicalize(root) {
+        Ok(root) => match sync_with_timings(database, &root, timings) {
+            Ok(revision) => return revision.map(|revision| PublishedRoot { root, revision }),
+            Err(error) => (root, error),
+        },
+        Err(error) => (root.to_path_buf(), error.to_string()),
+    };
+    crate::application_log::failure("library_publication", &error);
+    if cached_library(database, &root).ok().flatten().is_none()
+        && let Err(register_error) = register(database, &root, None)
+    {
+        crate::application_log::failure("library_registration", register_error);
     }
+    if let Err(persist) = database.with_connection(|c| {
+        c.execute(
+            "UPDATE game_libraries SET warning=?2 WHERE root=?1",
+            params![root.to_string_lossy(), error],
+        )
+        .map_err(database_error)?;
+        Ok(())
+    }) {
+        crate::application_log::failure("library_publication_warning", persist);
+    }
+    None
 }
 
 pub(crate) fn sync_default<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
@@ -1369,7 +1404,9 @@ fn sync_storage_with_timings(
     mut timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
 ) -> Result<(), String> {
     match crate::finalize_install::install_root(database, storage) {
-        Ok(root) => publish_with_timings(database, &root, timings.as_deref_mut()),
+        Ok(root) => {
+            publish_with_timings(database, &root, timings.as_deref_mut());
+        }
         Err(error) => crate::application_log::failure("library_directory", error),
     }
     flush_registered_with_timings(database, timings);
@@ -1432,7 +1469,9 @@ pub(crate) fn initialize(
                             crate::application_log::failure("library_import", error);
                         }
                     }
-                    _ => publish_with_timings(database, root, Some(timings)),
+                    _ => {
+                        publish_with_timings(database, root, Some(timings));
+                    }
                 }
             }
         }
@@ -1680,12 +1719,14 @@ mod tests {
     }
 
     #[test]
-    fn local_playtime_changes_do_not_dirty_portable_metadata() {
+    fn validates_published_revision() {
         let (directory, database, id) = installed_fixture();
         let root = dunce::canonicalize(directory.join("games")).unwrap();
-        sync(&database, &root).unwrap();
+        let first = publish(&database, &root.join("../games")).unwrap();
+        assert_eq!(first.root, root);
+        assert!(is_clean_at_revision(&database, &root, &first.revision).unwrap());
         database.set_playtime(&id, 12000, 12000).unwrap();
-        assert_eq!(cached_library(&database, &root).unwrap().unwrap().1, 0);
+        assert!(is_clean_at_revision(&database, &root, &first.revision).unwrap());
         database
             .with_connection(|c| {
                 c.execute(
@@ -1696,7 +1737,35 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        assert!(!is_clean_at_revision(&database, &root, &first.revision).unwrap());
+        let second = publish(&database, &root).unwrap();
+        assert!(!is_clean_at_revision(&database, &root, &first.revision).unwrap());
+        assert!(is_clean_at_revision(&database, &root, &second.revision).unwrap());
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn dirty_publication_is_not_verified() {
+        let (directory, database, _) = installed_fixture();
+        let root = dunce::canonicalize(directory.join("games")).unwrap();
+        sync(&database, &root).unwrap();
+        // Make a metadata change as the publication is recorded, before verification.
+        database
+            .with_connection(|c| {
+                c.execute_batch(
+                    "CREATE TEMP TRIGGER dirty_publication AFTER UPDATE OF manifest_hash ON game_libraries
+                     BEGIN UPDATE games SET name_override='Pending' WHERE name_override IS NOT 'Pending'; END;",
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        assert!(publish(&database, &root).is_none());
         assert!(cached_library(&database, &root).unwrap().unwrap().1 > 0);
+        flush_registered(&database);
+        let library = manifest::read(&root).unwrap().unwrap();
+        assert_eq!(library.games[0].name, "Pending");
+        assert!(is_clean_at_revision(&database, &root, &fingerprint(&library).unwrap()).unwrap());
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
