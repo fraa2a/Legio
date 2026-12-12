@@ -86,7 +86,7 @@ mod public_address;
 mod queue_shutdown;
 mod rotating_log;
 mod runner_discovery;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod scheme_handler;
 mod secret_store;
 mod settings;
