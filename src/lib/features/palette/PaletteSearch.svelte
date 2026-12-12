@@ -3,7 +3,8 @@
   import { t, language } from "../../i18n";
   import Icon from "../../components/ui/Icon.svelte";
   import { openSurface } from "../../components/ui/expanding-surface.svelte.js";
-  import { popoverDuration, popoverEasing } from "../../utils/motion";
+  import { animatePanel } from "../../components/ui/panel-motion";
+  import { popoverDuration } from "../../utils/motion";
   import { appInfo } from "../../stores/app-info";
   import { diskUsageDialogOpen } from "../../stores/disk-usage";
   import { shortcutsOpen } from "../../stores/shortcuts";
@@ -58,13 +59,15 @@
   // The list grows out of the input as one surface and collapses back into it.
   async function show(): Promise<void> {
     if (expanded) return;
-    animation?.cancel();
-    animation = undefined;
-    closing = false;
+    if (closing && animation && list) {
+      closing = false;
+      animation = animatePanel(list, collapsed, animation);
+      return;
+    }
     if (open) return;
     open = true;
     await tick();
-    if (popoverDuration > 0 && list) animation = list.animate([collapsed, { height: `${list.offsetHeight}px` }], { duration: popoverDuration, easing: popoverEasing });
+    if (open && !closing && popoverDuration > 0 && list) animation = animatePanel(list, collapsed);
   }
 
   function hide(): void {
@@ -74,11 +77,11 @@
       return;
     }
     closing = true;
-    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration: popoverDuration * 0.75, easing: popoverEasing, fill: "forwards" });
-    animation.onfinish = () => {
+    animation = animatePanel(list, collapsed, animation, () => {
+      animation = undefined;
       open = false;
       closing = false;
-    };
+    });
   }
 
   function choose(entry: PaletteEntry): void {

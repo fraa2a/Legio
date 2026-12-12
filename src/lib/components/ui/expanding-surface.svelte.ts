@@ -1,5 +1,6 @@
 import { tick } from "svelte";
-import { popoverDuration, popoverEasing } from "../../utils/motion";
+import { animatePanel } from "./panel-motion";
+import { popoverDuration } from "../../utils/motion";
 
 // The open trigger and its panel draw this surface together.
 export const openSurface = "legio-popover shadow-xl shadow-black/30 light:shadow-zinc-900/15";
@@ -22,6 +23,7 @@ export class ExpandingSurface {
   readonly #root: () => HTMLElement | undefined;
   readonly #trigger: () => HTMLElement | undefined;
   readonly #collapsed: Keyframe;
+  #animation?: Animation;
 
   constructor(options: { root: () => HTMLElement | undefined; trigger: () => HTMLElement | undefined; collapsed: Keyframe }) {
     this.#root = options.root;
@@ -30,22 +32,18 @@ export class ExpandingSurface {
 
     $effect(() => {
       if (!this.open) return;
-      const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-      const settle = () => {
-        if (!preference?.matches) return;
-        for (const animation of this.panel?.getAnimations() ?? []) animation.finish();
-      };
-      preference?.addEventListener?.("change", settle);
       window.addEventListener("resize", this.dismiss);
-      return () => {
-        preference?.removeEventListener?.("change", settle);
-        window.removeEventListener("resize", this.dismiss);
-      };
+      return () => window.removeEventListener("resize", this.dismiss);
     });
   }
 
   // Resolves to the shown panel, or null when the surface closed while it was opening.
   show = async (steps: ShowSteps): Promise<HTMLElement | null> => {
+    if (this.closing && this.panel && this.#animation) {
+      this.closing = false;
+      this.#animation = animatePanel(this.panel, this.#collapsed, this.#animation);
+      return this.panel;
+    }
     if (this.open) return null;
     this.open = true;
     await tick();
@@ -56,8 +54,9 @@ export class ExpandingSurface {
     steps.settle?.(this.panel);
     await tick();
     if (!this.open || !this.panel?.isConnected) return null;
+    if (this.closing) return null;
     if (popoverDuration > 0) {
-      this.panel.animate([this.#collapsed, { height: `${this.panel.offsetHeight}px` }], { duration: popoverDuration, easing: popoverEasing });
+      this.#animation = animatePanel(this.panel, this.#collapsed);
     }
     return this.panel;
   };
@@ -67,16 +66,20 @@ export class ExpandingSurface {
     if (!this.open || this.closing) return;
     if (restoreFocus) this.#trigger()?.focus();
     if (popoverDuration === 0 || !this.panel) {
-      this.open = false;
+      this.dismiss();
       return;
     }
     this.closing = true;
-    const animation = this.panel.animate([{ height: `${this.panel.offsetHeight}px` }, this.#collapsed], { duration: popoverDuration * 0.75, easing: popoverEasing, fill: "forwards" });
-    animation.onfinish = this.dismiss;
+    this.#animation = animatePanel(this.panel, this.#collapsed, this.#animation, this.dismiss);
   };
 
   // Closes at once, where the panel would no longer line up with its trigger.
   dismiss = (): void => {
+    if (this.#animation) {
+      this.#animation.onfinish = null;
+      this.#animation.cancel?.();
+      this.#animation = undefined;
+    }
     this.open = false;
     this.closing = false;
   };
