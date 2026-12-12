@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::{env, fmt, fs, io};
 
 use serde::Serialize;
@@ -425,11 +426,11 @@ fn appinfo_signature(path: &Path) -> io::Result<AppInfoSignature> {
 struct AppTypeCache {
     path: PathBuf,
     signature: AppInfoSignature,
-    types: std::sync::Arc<HashMap<u32, bool>>,
+    types: Arc<HashMap<u32, bool>>,
 }
 
-fn cached_appinfo_types(path: &Path) -> io::Result<Option<std::sync::Arc<HashMap<u32, bool>>>> {
-    use std::sync::{Arc, Mutex, OnceLock};
+fn cached_appinfo_types(path: &Path) -> io::Result<Option<Arc<HashMap<u32, bool>>>> {
+    use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Vec<AppTypeCache>>> = OnceLock::new();
     let signature = appinfo_signature(path)?;
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
@@ -851,6 +852,22 @@ fn scan_saved_accounts_in(roots: impl IntoIterator<Item = PathBuf>) -> SavedStea
     result
 }
 
+fn lookup_app_is_game(maps: &[Arc<HashMap<u32, bool>>], app_id: u32) -> Option<bool> {
+    if maps.len() == 1 {
+        return maps[0].get(&app_id).copied();
+    }
+
+    let mut result = None;
+    for map in maps {
+        match map.get(&app_id) {
+            Some(false) => return Some(false),
+            Some(true) => result = Some(true),
+            None => {}
+        }
+    }
+    result
+}
+
 pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> SteamScan {
     let mut scan = SteamScan {
         games: Vec::new(),
@@ -891,7 +908,7 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
     }
     let mut seen_libraries = HashSet::new();
     let mut resolved_libraries = Vec::new();
-    let mut app_types = HashMap::new();
+    let mut app_types = Vec::new();
     for library in libraries {
         let steamapps = match dunce::canonicalize(library) {
             Ok(path) => path,
@@ -909,19 +926,10 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
         if let Some(root) = steamapps.parent() {
             let path = root.join("appcache/appinfo.vdf");
             match cached_appinfo_types(&path) {
-                Ok(types) => match types {
-                    Some(types) => {
-                        for (&id, &is_game) in types.iter() {
-                            app_types
-                                .entry(id)
-                                .and_modify(|known| *known &= is_game)
-                                .or_insert(is_game);
-                        }
-                    }
-                    None => scan
-                        .diagnostics
-                        .push("ignored unsupported or invalid Steam app type metadata".to_owned()),
-                },
+                Ok(Some(types)) => app_types.push(types),
+                Ok(None) => scan
+                    .diagnostics
+                    .push("ignored unsupported or invalid Steam app type metadata".to_owned()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => scan.diagnostics.push(format!(
                     "could not read Steam app type metadata: {:?}",
@@ -1013,7 +1021,7 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
                     install_dir: game.install_dir,
                     install_path: install_path.to_owned(),
                 };
-                match app_types.get(&installed.app_id) {
+                match lookup_app_is_game(&app_types, installed.app_id) {
                     Some(true) => scan.games.push(installed),
                     Some(false) => scan.excluded_non_games.push(installed),
                     None => scan
@@ -1030,6 +1038,35 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_empty_and_single() {
+        assert_eq!(lookup_app_is_game(&[], 1), None);
+
+        let maps = [Arc::new(HashMap::from([(1, true), (2, false)]))];
+        assert_eq!(lookup_app_is_game(&maps, 1), Some(true));
+        assert_eq!(lookup_app_is_game(&maps, 2), Some(false));
+        assert_eq!(lookup_app_is_game(&maps, 3), None);
+    }
+
+    #[test]
+    fn lookup_multiple() {
+        let mut maps = [
+            Arc::new(HashMap::from([(1, true), (2, true)])),
+            Arc::new(HashMap::from([(1, false), (2, true), (3, true)])),
+        ];
+        for _ in 0..2 {
+            assert_eq!(lookup_app_is_game(&maps, 1), Some(false));
+            assert_eq!(lookup_app_is_game(&maps, 2), Some(true));
+            assert_eq!(lookup_app_is_game(&maps, 3), Some(true));
+            assert_eq!(lookup_app_is_game(&maps, 4), None);
+            maps.swap(0, 1);
+        }
+
+        let [first, second] = maps;
+        let maps = [first, second, Arc::new(HashMap::from([(2, false)]))];
+        assert_eq!(lookup_app_is_game(&maps, 2), Some(false));
+    }
 
     #[test]
     fn saved_accounts_expose_only_ids_and_display_names() {
