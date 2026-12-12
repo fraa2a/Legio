@@ -6,14 +6,14 @@
     variant = "default",
     class: className = "",
   }: {
-    value: number;
+    value: number | null;
     label: string;
     tone?: "default" | "accent" | "warning" | "danger" | "success";
     class?: string;
     variant?: "default" | "button";
   } = $props();
 
-  const percent = $derived(Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0);
+  const percent = $derived(value !== null && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null);
   const fillClass = $derived.by(() => {
     if (variant === "button") return "bg-white";
     if (tone === "accent") return "bg-legio-download";
@@ -30,10 +30,10 @@
   aria-label={label}
   aria-valuemin="0"
   aria-valuemax="100"
-  aria-valuenow={Math.round(percent)}
+  aria-valuenow={percent === null ? undefined : Math.round(percent)}
 >
   <span
-    class="block h-full transition-[width] duration-(--legio-motion-slow) motion-reduce:transition-none {variant === 'default' ? 'rounded-full' : ''} {fillClass}"
-    style:width={`${percent}%`}
+    class="block h-full transition-[width] duration-(--legio-motion-slow) motion-reduce:transition-none {variant === 'default' ? 'rounded-full' : ''} {fillClass} {percent === null ? 'opacity-60 motion-safe:animate-pulse' : ''}"
+    style:width={percent === null ? "100%" : `${percent}%`}
   ></span>
 </span>

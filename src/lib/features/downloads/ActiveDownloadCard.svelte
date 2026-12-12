@@ -63,9 +63,9 @@
             <span class="truncate">{phase !== null ? `${phase} · ` : ""}{t("Versione {0}", $language, [job.releaseVersion])}</span>
           </p>
         </div>
-        <p class="text-3xl font-semibold tabular-nums text-legio-fg">
-          {Math.round(progress)}%
-        </p>
+        {#if progress !== null}
+          <p class="text-3xl font-semibold tabular-nums text-legio-fg">{Math.round(progress)}%</p>
+        {/if}
       </div>
 
       <div class="mt-4">
@@ -76,10 +76,10 @@
           class="h-2.5"
         />
         <div class="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-legio-fg-muted">
-          <span class="tabular-nums">{formatBytes(job.downloadedBytes, $language)} / {formatBytes(job.sizeBytes, $language)}</span>
+          <span class="tabular-nums">{formatBytes(job.downloadedBytes, $language)}{#if job.sizeBytes > 0} / {formatBytes(job.sizeBytes, $language)}{/if}</span>
           {#if downloading}
             <span class="tabular-nums">{formatBytes(job.speedBps, $language)}/s</span>
-            <span class="tabular-nums">{t("Rimanenti {0}", $language, [formatEta(job.etaSeconds)])}</span>
+            {#if job.etaSeconds !== null}<span class="tabular-nums">{t("Rimanenti {0}", $language, [formatEta(job.etaSeconds)])}</span>{/if}
           {:else if job.status === "installed"}
             <span>{t("Completato il {0}", $language, [formatDate(job.updatedAt * 1000, $language)])}</span>
           {/if}

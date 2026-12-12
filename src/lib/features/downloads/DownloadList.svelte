@@ -119,7 +119,7 @@
           <Badge tone={statusTone(job.status)} title={statusBadge(job.status, $language)} />
         </div>
         <p class="mt-0.5 truncate text-xs text-legio-fg-muted">
-          {t("Versione {0}", $language, [job.releaseVersion])} · {formatBytes(job.sizeBytes, $language)}{#if phase !== null} · {phase}{/if}
+          {t("Versione {0}", $language, [job.releaseVersion])} · {job.sizeBytes > 0 ? formatBytes(job.sizeBytes, $language) : t("Dimensione sconosciuta", $language)}{#if phase !== null} · {phase}{/if}
         </p>
         {#if job.downloadedBytes > 0}
           <ProgressBar

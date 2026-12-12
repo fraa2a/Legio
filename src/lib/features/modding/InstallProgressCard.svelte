@@ -23,9 +23,11 @@
   const catalogDone = $derived(catalog === null ? 0 : catalogPercent(catalog.chunksDone, catalog.chunksTotal));
   const title = $derived(progress !== null
     ? installStageLabel(progress, $language)
-    : catalog === null ? t("Preparazione...", $language) : t("Aggiornamento del catalogo: {0}%", $language, [catalogDone]));
+    : catalog === null || catalog.chunksTotal <= 0 ? t("Preparazione...", $language) : t("Aggiornamento del catalogo: {0}%", $language, [catalogDone]));
   const packageName = $derived(progress?.package == null ? null : displayPackageId(progress.package));
-  const percent = $derived(progress === null ? catalogDone : installPercent(progress));
+  const percent = $derived(progress === null
+    ? catalog && catalog.chunksTotal > 0 ? catalogDone : null
+    : progress.total > 0 ? installPercent(progress) : null);
   const bytes = $derived(progress?.stage === "downloading" && progress.downloadedBytes !== null
     ? progress.totalBytes === null
       ? formatBytes(progress.downloadedBytes, $language)
@@ -35,8 +37,8 @@
 
 <section class="flex flex-wrap items-center gap-4 rounded-panel legio-glass p-4" aria-label={t("Installazione delle mod", $language)}>
   <Spinner />
-  <div class="min-w-0 flex-1 basis-56" role="status" aria-live="polite">
-    <p class="truncate text-sm font-medium text-legio-fg">
+  <div class="min-w-0 flex-1 basis-56">
+    <p role="status" class="break-words text-sm font-medium text-legio-fg">
       {title}{#if packageName !== null}<span class="font-normal text-legio-fg-muted"> · {packageName}</span>{/if}
     </p>
     <div class="mt-0.5 flex flex-wrap gap-x-4 text-xs tabular-nums text-legio-fg-muted">
