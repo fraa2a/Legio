@@ -11,7 +11,7 @@
   import { addGameDialogOpen, storeQuery } from "../../stores/library-ui";
   import { openGame, openPlaytimeRecap, openSettings, sectionLabels, sections, selectSection } from "../../stores/navigation";
   import { settingsCategories } from "../settings/settings-categories";
-  import { paletteEntries, paletteResults, type PaletteActions, type PaletteEntry } from "./palette-model";
+  import { createPaletteIndex, indexedPaletteResults, paletteEntries, type PaletteActions, type PaletteEntry } from "./palette-model";
 
   let { id }: { id: string } = $props();
 
@@ -46,7 +46,8 @@
   };
   const translate = (message: string, values: unknown[] = []) => t(message, $language, values);
   const entries = $derived(paletteEntries({ sections, sectionLabels, games: $games.data, settings: settingsCategories($appInfo.data.platform), translate }, actions));
-  const results = $derived(paletteResults(entries, query, translate, actions));
+  const index = $derived(createPaletteIndex(entries));
+  const results = $derived(indexedPaletteResults(index, query, translate, actions));
   const selected = $derived(results[Math.min(active, results.length - 1)]);
 
   $effect(() => {
