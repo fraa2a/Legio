@@ -10,6 +10,7 @@ import {
 import {
   collectionMembership,
   libraryEntries,
+  libraryShelves,
   sortEntries,
 } from "../src/lib/features/library/library-organize.ts";
 
@@ -68,6 +69,57 @@ test("sorts by each key with unknown dates last in both directions", () => {
   assert.deepEqual(names(sortEntries(entries, "added", false)), ["Portal", "doom", "Braid"]);
   assert.deepEqual(names(sortEntries(entries, "origin", false)), ["Portal", "Braid", "doom"], "ties fall back to the name");
   assert.deepEqual(names(entries), ["Portal", "doom", "Braid"], "sorting returns a copy");
+});
+
+const shelfCollections = [
+  { id: "steam", name: "Steam", gameIds: [portalSteam.id] },
+  ...collections,
+  { id: "backlog", name: "Backlog", gameIds: [] },
+];
+const deleted = game("deleted", "Deleted");
+const shelfEntries = libraryEntries(
+  libraryItemsUnsorted(groupLibraryGames([portalMod, doom, braid, portalSteam, deleted]), "", summaries, new Map()),
+  summaries,
+  organization,
+  collectionMembership([
+    ...shelfCollections,
+    { id: "removed", name: "Removed", gameIds: [deleted.id, doom.id] },
+  ]),
+);
+
+test("keeps shelf membership and sort order", () => {
+  const sorted = sortEntries(shelfEntries, "name", false);
+  const shelves = libraryShelves(sorted, shelfCollections, "Uncollected");
+  assert.deepEqual(shelves.map(({ id, name, entries: members }) => [id, name, names(members)]), [
+    ["steam", "Steam", ["Portal"]],
+    ["coop", "Co-op", ["doom", "Portal"]],
+    [null, "Uncollected", ["Braid"]],
+  ]);
+  assert.deepEqual(shelves[0].entries[0].gameIds, [portalMod.id, portalSteam.id]);
+  assert.equal(shelves[0].entries[0], shelves[1].entries[1]);
+});
+
+test("matches filters across the shelf threshold", () => {
+  // Four collections put 625 entries exactly at the threshold.
+  for (const count of [624, 625, 1_000]) {
+    const filler = Array.from({ length: count - shelfEntries.length }, (_, i) => {
+      const id = `game-${i}`;
+      return {
+        ...shelfEntries[0],
+        game: game(id, `Game ${i}`),
+        gameIds: [id],
+        collectionIds: new Set(i % 2 === 0 ? ["backlog", "coop"] : []),
+      };
+    });
+    const sorted = sortEntries([...shelfEntries, ...filler], "name", true);
+    const expected = [
+      ...shelfCollections.map(({ id, name }) => ({
+        id, name, entries: sorted.filter((entry) => entry.collectionIds.has(id)),
+      })),
+      { id: null, name: "Uncollected", entries: sorted.filter((entry) => entry.collectionIds.size === 0) },
+    ].filter((shelf) => shelf.entries.length > 0);
+    assert.deepEqual(libraryShelves(sorted, shelfCollections, "Uncollected"), expected, `entry count: ${count}`);
+  }
 });
 
 test("keeps group order and picks a representative", () => {
