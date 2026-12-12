@@ -319,12 +319,138 @@ test("the theme editor previews before auto save and preserves unrelated setting
   target.remove();
 });
 
-test("background URL is retained for the same image and revoked when replaced", async () => {
-  let requests = 0;
-  let sequence = 0;
+function trackBackgroundUrls(t) {
+  const created = [];
   const revoked = [];
-  URL.createObjectURL = () => "blob:theme-" + ++sequence;
-  URL.revokeObjectURL = (url) => revoked.push(url);
+  t.mock.method(URL, "createObjectURL", () => {
+    const url = "blob:theme-" + (created.length + 1);
+    created.push(url);
+    return url;
+  });
+  t.mock.method(URL, "revokeObjectURL", (url) => revoked.push(url));
+  return { created, revoked };
+}
+
+const backgroundBytes = () => new Uint8Array([1, 2, 3]).buffer;
+
+test("background leases share one URL", async (t) => {
+  const { created, revoked } = trackBackgroundUrls(t);
+  const calls = [];
+  globalThis.themeInvoke = async (...args) => { calls.push(args); return backgroundBytes(); };
+  const first = appearance.acquireBackground("shared");
+  const second = appearance.acquireBackground("shared");
+  const [url, otherUrl] = await Promise.all([first.promise, second.promise]);
+  assert.deepEqual(calls, [["get_theme_background", { id: "shared" }]]);
+  assert.deepEqual(created, [url]);
+  assert.equal(otherUrl, url);
+  first.release();
+  first.release();
+  assert.deepEqual(revoked, []);
+  second.release();
+  assert.deepEqual(revoked, [url]);
+});
+
+test("cancelled background is revoked on settlement", async (t) => {
+  const { created, revoked } = trackBackgroundUrls(t);
+  let finish;
+  globalThis.themeInvoke = () => new Promise(resolve => { finish = resolve; });
+  const lease = appearance.acquireBackground("cancelled");
+  lease.release();
+  assert.deepEqual(created, []);
+  assert.deepEqual(revoked, []);
+  finish(backgroundBytes());
+  const url = await lease.promise;
+  assert.deepEqual(created, [url]);
+  assert.deepEqual(revoked, [url]);
+
+  globalThis.themeInvoke = async () => backgroundBytes();
+  const replacement = appearance.acquireBackground("cancelled");
+  const nextUrl = await replacement.promise;
+  assert.notEqual(nextUrl, url);
+  replacement.release();
+  assert.deepEqual(revoked, created);
+});
+
+test("failed background can be retried", async (t) => {
+  const { created, revoked } = trackBackgroundUrls(t);
+  globalThis.themeInvoke = async () => { throw new Error("Unavailable"); };
+  const failed = appearance.acquireBackground("retry");
+  await assert.rejects(failed.promise, /Unavailable/);
+  assert.deepEqual(created, []);
+
+  globalThis.themeInvoke = async () => backgroundBytes();
+  const retry = appearance.acquireBackground("retry");
+  failed.release();
+  const url = await retry.promise;
+  retry.release();
+  assert.deepEqual(created, [url]);
+  assert.deepEqual(revoked, [url]);
+});
+
+test("direct background loads remain caller-owned", async (t) => {
+  const { revoked } = trackBackgroundUrls(t);
+  globalThis.themeInvoke = async () => backgroundBytes();
+  const lease = appearance.acquireBackground("direct");
+  const directUrl = await appearance.loadBackground("direct");
+  const sharedUrl = await lease.promise;
+  assert.notEqual(directUrl, sharedUrl);
+  lease.release();
+  assert.deepEqual(revoked, [sharedUrl]);
+  URL.revokeObjectURL(directUrl);
+});
+
+test("wallpaper failure retires only its lease", async (t) => {
+  const { created, revoked } = trackBackgroundUrls(t);
+  const id = "broken";
+  const preview = { theme: "dark", appearance: { ...appearance.defaultAppearance(), background: id } };
+  let requests = 0;
+  globalThis.themeInvoke = async (command, args) => {
+    assert.equal(command, "get_theme_background");
+    assert.deepEqual(args, { id });
+    requests++;
+    return backgroundBytes();
+  };
+  const wallpaper = (await import(await load("src/lib/components/layout/AppBackground.svelte"))).default;
+  const editor = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
+  const target = document.createElement("div");
+  document.body.append(target);
+  const app = mount(wallpaper, { target, props: { id, animation: "none", animationOpacity: 0 } });
+  const settings = mount(editor, { target, props: { preview, onPreview() {} } });
+  try {
+    await settle();
+    [...target.querySelectorAll("button[aria-expanded]")].find(button => button.textContent.includes("Sfondo e animazioni")).click();
+    await settle();
+    const image = target.querySelector(".legio-wallpaper");
+    const thumbnail = target.querySelector("img.object-cover");
+    const brokenUrl = image.src;
+    assert.equal(thumbnail.src, brokenUrl);
+    assert.equal(requests, 1);
+
+    image.dispatchEvent(new Event("error"));
+    await settle();
+    assert.equal(target.querySelector(".legio-wallpaper"), null);
+    assert.equal(thumbnail.src, brokenUrl);
+    assert.deepEqual(revoked, []);
+
+    const replacement = appearance.acquireBackground(id);
+    try {
+      assert.notEqual(await replacement.promise, brokenUrl);
+      assert.equal(requests, 2);
+    } finally {
+      replacement.release();
+    }
+    assert.deepEqual(revoked, [created[1]]);
+  } finally {
+    await unmount(app);
+    await unmount(settings);
+    target.remove();
+  }
+  assert.deepEqual(revoked, [created[1], created[0]]);
+});
+
+test("background URL is retained for the same image and revoked when replaced", async (t) => {
+  let requests = 0;
+  const { revoked } = trackBackgroundUrls(t);
   globalThis.themeInvoke = async (command) => {
     assert.equal(command, "get_theme_background");
     requests++;

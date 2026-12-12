@@ -218,7 +218,74 @@ export function cleanupBackgrounds(): Promise<void> {
   return invoke("cleanup_theme_backgrounds");
 }
 
+// Direct callers own the returned URL and must revoke it themselves.
 export async function loadBackground(id: string): Promise<string> {
   const bytes = await invoke<ArrayBuffer>("get_theme_background", { id });
   return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+}
+
+export interface BackgroundLease {
+  promise: Promise<string>;
+  release(): void;
+  // Evict the broken image and release this lease without affecting other holders.
+  retire(): void;
+}
+
+interface BackgroundEntry {
+  users: number;
+  url: string | null;
+  promise: Promise<string>;
+}
+
+const backgroundEntries = new Map<string, BackgroundEntry>();
+
+function evictBackground(id: string, entry: BackgroundEntry): void {
+  if (backgroundEntries.get(id) === entry) backgroundEntries.delete(id);
+}
+
+function disposeUnusedBackground(id: string, entry: BackgroundEntry): void {
+  if (entry.users !== 0 || entry.url === null) return;
+  evictBackground(id, entry);
+  URL.revokeObjectURL(entry.url);
+  entry.url = null;
+}
+
+function startBackground(id: string): BackgroundEntry {
+  const entry: BackgroundEntry = {
+    users: 0,
+    url: null,
+    promise: loadBackground(id).then((url) => {
+      entry.url = url;
+      disposeUnusedBackground(id, entry);
+      return url;
+    }, (reason: unknown) => {
+      evictBackground(id, entry);
+      throw reason;
+    }),
+  };
+  backgroundEntries.set(id, entry);
+  return entry;
+}
+
+export function acquireBackground(id: string): BackgroundLease {
+  const entry = backgroundEntries.get(id) ?? startBackground(id);
+  entry.users++;
+  let released = false;
+
+  function release(): void {
+    if (released) return;
+    released = true;
+    entry.users--;
+    disposeUnusedBackground(id, entry);
+  }
+
+  return {
+    promise: entry.promise,
+    release,
+    retire() {
+      if (released) return;
+      evictBackground(id, entry);
+      release();
+    },
+  };
 }

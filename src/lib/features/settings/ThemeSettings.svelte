@@ -5,7 +5,7 @@
   import { t, language } from "../../i18n";
   import type { Theme } from "../../services/local-state";
   import {
-    activePalette, appearanceLimits, chooseBackground, cleanupBackgrounds, loadBackground, defaultAppearance, createThemeCode, defaultDither, exportAppearance, importAppearance, readThemeCode, panelStyleOf, panelStyles, themePresets,
+    acquireBackground, activePalette, appearanceLimits, chooseBackground, cleanupBackgrounds, defaultAppearance, createThemeCode, defaultDither, exportAppearance, importAppearance, readThemeCode, panelStyleOf, panelStyles, themePresets,
     type Appearance, type AppearanceProfile, type Corners, type Density, type Palette, type PanelStyle, type Season, type StarDensity,
   } from "../../services/appearance";
   import { appearancePreview } from "../../stores/appearance";
@@ -145,21 +145,21 @@
 
   $effect(() => {
     const id = backgroundId;
-    let url: string | null = null;
-    let cancelled = false;
     backgroundUrl = null;
-    if (id !== null) {
-      void loadBackground(id).then((loaded) => {
-        if (cancelled) URL.revokeObjectURL(loaded);
-        else backgroundUrl = url = loaded;
-      }).catch((reason: unknown) => {
-        console.error("Could not load the background preview", reason);
-        if (!cancelled) showToast(toMessage(reason), "error");
-      });
-    }
+    if (id === null) return;
+
+    const lease = acquireBackground(id);
+    let cancelled = false;
+    void lease.promise.then((loaded) => {
+      if (!cancelled) backgroundUrl = loaded;
+    }, (reason: unknown) => {
+      lease.release();
+      console.error("Could not load the background preview", reason);
+      if (!cancelled) showToast(toMessage(reason), "error");
+    });
     return () => {
       cancelled = true;
-      if (url !== null) URL.revokeObjectURL(url);
+      lease.release();
     };
   });
 
