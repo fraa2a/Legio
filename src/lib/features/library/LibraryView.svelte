@@ -5,6 +5,7 @@
   import Button from "../../components/ui/Button.svelte";
   import { playStatusLabel } from "./library-labels";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
+  import Skeleton from "../../components/ui/Skeleton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import Icon, { type IconName } from "../../components/ui/Icon.svelte";
@@ -111,8 +112,7 @@
   <StateBlock
     status={listStatus}
     hasData={$games.data.length > 0}
-    skeletonRows={3}
-    skeletonClass="h-32"
+    loadingContent={libraryPlaceholder}
     emptyIcon="library"
     emptyMessage={$settings.data.syncSteamGames
       ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
@@ -128,6 +128,27 @@
   {:else if listStatus === "loading" && $games.data.length > 0}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Aggiornamento in corso...", $language)}</p>
   {/if}
+
+  {#snippet libraryPlaceholder()}
+    {#if $libraryView.mode === "list"}
+      {#each Array.from({ length: 7 }, (_, index) => index) as index (index)}
+        <Skeleton class="h-control-md" />
+      {/each}
+    {:else}
+      {@const shelvesMode = $libraryView.mode === "shelves"}
+      {#if shelvesMode}<Skeleton class="h-6 w-40" />{/if}
+      <div
+        style:--library-tile-width={tileWidth}
+        class={shelvesMode
+          ? "flex gap-4 overflow-hidden"
+          : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,var(--library-tile-width)),1fr))] gap-4"}
+      >
+        {#each Array.from({ length: 8 }, (_, index) => index) as index (index)}
+          <Skeleton class="{shelvesMode ? 'w-(--library-tile-width) shrink-0' : 'w-full'} {$libraryPortrait ? 'aspect-[2/3]' : 'aspect-[2.14/1]'}" />
+        {/each}
+      </div>
+    {/if}
+  {/snippet}
 
   {#snippet card(entry: LibraryEntry, className = "")}
     <GameCard

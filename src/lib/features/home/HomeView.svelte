@@ -7,6 +7,7 @@
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
+  import Skeleton from "../../components/ui/Skeleton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
   import { launchStateByGame, launchStates } from "../../stores/launch";
@@ -60,7 +61,13 @@
       {:else if $games.status === "error" && !$games.data.length}
         <StateBlock status="error" error={$games.error} onRetry={() => void games.load()} />
       {:else if loading}
-        <StateBlock status="loading" error={null} loadingMessage={t("Caricamento dell'ultima partita...", $language)} />
+        <div class="legio-glass flex min-h-0 flex-1 flex-col justify-end gap-3 overflow-hidden rounded-panel p-inset-wide" role="status" aria-busy="true">
+          <span class="sr-only">{t("Caricamento dell'ultima partita...", $language)}</span>
+          <Skeleton class="h-4 w-32 max-w-full" />
+          <Skeleton class="h-16 w-56 max-w-full" />
+          <Skeleton class="h-4 w-48 max-w-full" />
+          <Skeleton class="mt-1 h-control-hero w-60 max-w-full" />
+        </div>
       {:else if $games.data.length === 0}
         <section class="legio-glass flex min-h-0 flex-1 flex-col items-start justify-center-safe gap-4 overflow-y-auto rounded-panel p-6">
           <h1 class="legio-page-title">{t("Inizia la tua libreria", $language)}</h1>
