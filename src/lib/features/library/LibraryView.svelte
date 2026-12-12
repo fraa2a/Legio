@@ -2,6 +2,8 @@
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import { startVisibleRefresh } from "../../stores/visible-refresh";
+  import Button from "../../components/ui/Button.svelte";
+  import { playStatusLabel } from "./library-labels";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Callout from "../../components/ui/Callout.svelte";
@@ -28,7 +30,7 @@
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";
   import { reflowOnResize } from "./grid-reflow";
   import { filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
-  import { collectionMembership, filterEntries, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
+  import { collectionMembership, filterEntries, hasActiveFilters, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
 
   onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
 
@@ -133,6 +135,20 @@
     />
   {/snippet}
 
+  {#if onPage && listStatus === "ready" && ($libraryQuery.trim() || hasActiveFilters($libraryView))}
+    <div class="flex flex-wrap items-center gap-2 text-sm text-legio-fg-muted">
+      <span class="tabular-nums" role="status">{t("Risultati", $language)} ({visible.length})</span>
+      {#if $libraryView.favoritesOnly}<span>{t("Solo preferiti", $language)}</span>{/if}
+      {#if $libraryView.playStatus !== null}<span>{playStatusLabel($libraryView.playStatus, $language)}</span>{/if}
+      {#if $libraryQuery.trim()}
+        <Button size="sm" variant="secondary" label={t("Cancella ricerca", $language)} onClick={() => libraryQuery.set("")} />
+      {/if}
+      {#if hasActiveFilters($libraryView)}
+        <Button size="sm" variant="secondary" label={t("Azzera i filtri", $language)} onClick={() => changeView({ favoritesOnly: false, playStatus: null })} />
+      {/if}
+    </div>
+  {/if}
+
   {#if visible.length > 0}
     {#if $libraryView.mode === "list"}
       <LibraryList
@@ -151,7 +167,7 @@
             <h2 class="text-base font-semibold text-legio-fg">
               {shelf.name} <span class="text-sm font-normal text-legio-fg-muted tabular-nums">{shelf.entries.length}</span>
             </h2>
-            <ul use:reflowOnResize={libraryPortrait} class="relative flex gap-4 overflow-x-auto pb-2">
+            <ul use:reflowOnResize={libraryPortrait} class="relative flex gap-4 overflow-x-auto overscroll-x-contain pb-2">
               {#each shelf.entries as entry (entry.game.id)}
                 {@render card(entry, "w-(--library-tile-width) shrink-0")}
               {/each}
@@ -170,9 +186,9 @@
         {/each}
       </ul>
     {/if}
-  {:else if $games.data.length > 0}
+  {:else if $games.data.length > 0 && listStatus === "ready"}
     <div class="rounded-card legio-glass p-6 text-legio-fg-muted">
-      <p>{$libraryQuery.trim() ? t("Nessun gioco corrisponde alla ricerca.", $language) : t("Nessun gioco corrisponde ai filtri.", $language)}</p>
+      <p>{groups.length === 0 && $libraryQuery.trim() ? t("Nessun gioco corrisponde alla ricerca.", $language) : t("Nessun gioco corrisponde ai filtri.", $language)}</p>
     </div>
   {/if}
 

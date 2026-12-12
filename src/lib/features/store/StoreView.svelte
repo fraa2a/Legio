@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { t, language } from "../../i18n";
+  import Button from "../../components/ui/Button.svelte";
   import Badge from "../../components/ui/Badge.svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Pagination from "../../components/ui/Pagination.svelte";
@@ -149,6 +150,15 @@
       error={$catalog.error}
       onRetry={retryCatalogSearch}
     />
+
+    {#if $catalog.status === "empty" && (trimmed || options.availability !== "all")}
+      <div class="flex flex-wrap justify-center gap-3">
+        {#if trimmed}<Button variant="secondary" label={t("Cancella ricerca", $language)} onClick={() => storeQuery.set("")} />{/if}
+        {#if options.availability !== "all"}
+          <Button variant="secondary" disabled={savingFilter} label={t("Azzera i filtri", $language)} onClick={() => void saveFilter({ storeAvailability: "all" })} />
+        {/if}
+      </div>
+    {/if}
 
     {#if visibleEntries.length > 0}
       <ul class="flex flex-col gap-2">

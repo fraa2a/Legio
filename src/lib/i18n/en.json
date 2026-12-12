@@ -1,4 +1,8 @@
 {
+  "Inizia la tua libreria": "Start your library",
+  "Nessun gioco Steam visibile. Controlla le librerie o aggiungi un gioco manualmente.": "No Steam games are visible. Check your libraries or add a game manually.",
+  "Importa da Steam": "Import from Steam",
+  "Cancella ricerca": "Clear search",
   "Download attivi: {0}. Apri la sezione Download": "Active downloads: {0}. Open Downloads",
   "Ordina per": "Sort by",
   "Più affine": "Most relevant",
@@ -82,7 +86,6 @@
   "Apri la libreria": "Open library",
   "Giocati di recente": "Recently played",
   "Libreria": "Library",
-  "Gli altri giochi avviati di recente compariranno qui.": "Other recently played games will appear here.",
   "Continua a giocare": "Continue playing",
   "Aggiungi un gioco": "Add a game",
   "Nome gioco": "Game name",
