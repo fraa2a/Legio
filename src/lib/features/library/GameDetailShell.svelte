@@ -73,7 +73,7 @@
 </script>
 
 <div class="relative isolate flex min-h-full flex-col gap-4">
-  <section class="relative isolate z-20 flex w-full flex-col justify-end rounded-panel has-[.missing-artwork]:aspect-auto has-[.missing-artwork]:min-h-44 {artworkKey === null ? 'min-h-44' : 'aspect-[1920/620] min-h-80'}">
+  <section class="relative isolate z-20 flex w-full flex-col justify-end rounded-panel has-[.missing-artwork]:aspect-auto has-[.missing-artwork]:min-h-44 {artworkKey === null ? 'min-h-44' : 'aspect-[1920/620] min-h-80 max-h-[55dvh]'}">
     <div class="absolute inset-0 overflow-hidden rounded-panel bg-legio-fill {launching ? 'legio-cover-launching' : ''}">
       {#if customBannerUrl !== null}
         <img src={customBannerUrl} alt={t("Banner personalizzato di {0}", $language, [name])} class="absolute inset-0 size-full object-cover" onload={(event) => {
@@ -99,11 +99,11 @@
     {#if details !== null && customBannerUrl === null}
       <button type="button" class="absolute inset-0 z-0 cursor-zoom-in" aria-label={t("Ingrandisci copertina", $language)} onclick={() => (artworkOpen = true)}></button>
     {/if}
-    <div class="relative z-10 flex flex-wrap pointer-events-none items-end justify-between gap-4 p-4">
+    <div class="pointer-events-none relative z-10 flex flex-wrap items-end justify-between gap-4 p-4">
       <div class="pointer-events-auto flex min-w-0 flex-wrap items-end justify-start gap-2">
         {@render actions()}
       </div>
-      <h2 class="pointer-events-none flex min-h-12 min-w-0 max-w-full flex-1 basis-48 {artworkKey === null ? '' : 'h-30'} items-end justify-end text-2xl font-semibold leading-tight text-white">
+      <h2 class="pointer-events-none flex min-h-12 min-w-0 max-w-full flex-1 basis-48 [overflow-wrap:anywhere] {artworkKey === null ? '' : 'h-30'} items-end justify-end text-2xl font-semibold leading-tight text-white">
         {#if customIconUrl !== null}
           <img src={customIconUrl} alt={t("Icona personalizzata di {0}", $language, [name])} class="size-full object-contain object-right" />
         {:else if steamAppId !== null}
@@ -149,7 +149,7 @@
 {/if}
 
 {#snippet nameText()}
-  <span class="block max-w-full rounded-control bg-black/75 px-3 py-1.5 text-end text-white [overflow-wrap:anywhere]">{name}</span>
+  <span class="block max-w-full rounded-control bg-black/75 px-3 py-1.5 text-end text-white">{name}</span>
 {/snippet}
 
 {#snippet backdrop(failed = false)}

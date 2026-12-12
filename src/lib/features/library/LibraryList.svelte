@@ -44,8 +44,8 @@
   }
 </script>
 
-<div class="legio-glass overflow-x-auto rounded-card">
-  <table class="w-full text-left text-sm">
+<div class="legio-glass overflow-x-auto overscroll-x-contain rounded-card">
+  <table class="w-full text-start text-sm">
     <caption class="sr-only">{t("Giochi in libreria", $language)}</caption>
     <thead class="border-b border-legio-line text-xs text-legio-fg-muted">
       <tr>
@@ -85,7 +85,7 @@
             </IconButton>
           </td>
           <th scope="row" class="max-w-0 px-2 py-1 font-medium">
-            <button type="button" data-game-id={entry.game.id} class="block w-full truncate rounded-control px-2 py-1 text-left text-legio-fg hover:underline" onclick={() => onOpen(entry)}>
+            <button type="button" data-game-id={entry.game.id} class="block w-full truncate rounded-control px-2 py-1 text-start text-legio-fg hover:underline focus-visible:whitespace-normal focus-visible:[overflow-wrap:anywhere]" onclick={() => onOpen(entry)}>
               {entry.game.name}
             </button>
           </th>

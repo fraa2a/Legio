@@ -66,7 +66,7 @@
     ></div>
     <button
       type="button"
-      class="relative flex min-h-28 w-full items-stretch text-left transition-colors hover:bg-legio-fill focus-visible:-outline-offset-2 sm:min-h-32"
+      class="relative flex min-h-28 w-full items-stretch text-start transition-colors hover:bg-legio-fill focus-visible:-outline-offset-2 sm:min-h-32"
       aria-label={t("Dettagli di {0} nello Store", $language, [name])}
       aria-describedby={availabilityId}
       onclick={onOpen}
@@ -88,10 +88,10 @@
           <span class="absolute inset-0 flex size-full items-center justify-center bg-gradient-to-br from-zinc-700 to-zinc-900 text-3xl font-semibold text-legio-fg-muted light:from-zinc-300 light:to-zinc-100">{name.slice(0, 1)}</span>
         {/if}
       </div>
-      <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 pr-3 pl-4 sm:pr-4">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 pe-3 ps-4 sm:pe-4">
         <div class="flex min-w-0 flex-1 basis-48 flex-col justify-center gap-1">
-          <span class="truncate text-base font-semibold text-legio-fg">{name}</span>
-          <span class="h-4 truncate text-xs leading-4 text-legio-fg-muted">{summary ?? ""}</span>
+          <span class="legio-section-title">{name}</span>
+          <span class="line-clamp-2 min-h-4 max-w-prose text-xs leading-4 text-legio-fg-muted [overflow-wrap:anywhere]">{summary ?? ""}</span>
         </div>
         <div class="flex min-w-0 max-w-full flex-col items-start gap-1.5 @min-[42rem]:items-end">
           {#if entry !== null}
