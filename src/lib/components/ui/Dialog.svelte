@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
-  import { reducedMotion } from "../../utils/motion";
+  import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
 
   let {
     open = false,
@@ -27,7 +27,6 @@
   let dialog: HTMLDialogElement | undefined = $state();
 
   const widthClass = $derived(size === "large" ? "w-[72rem]" : size === "wide" ? "w-[52rem]" : "w-[26rem]");
-  const dialogDuration = reducedMotion ? 0 : 200;
   let openFrame = 0;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let notifyOnClose = false;
@@ -65,11 +64,11 @@
     cancelAnimationFrame(openFrame);
     dialog.dataset.visible = "false";
     notifyOnClose = notifyParent;
-    if (dialogDuration === 0) {
+    if (reducedMotion) {
       finishClose();
       return;
     }
-    closeTimer = setTimeout(finishClose, dialogDuration + 50);
+    closeTimer = setTimeout(finishClose, pageTransitionDuration + 50);
   }
 
   function finishClose(): void {

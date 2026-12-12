@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
   import { slide } from "svelte/transition";
-  import { reducedMotion } from "../../utils/motion";
+  import { pageTransitionDuration } from "../../utils/motion";
   import Icon, { type IconName } from "./Icon.svelte";
 
   let {
@@ -62,7 +62,7 @@
     </div>
   {/if}
   {#if !collapsible || open}
-    <div class="flex flex-col gap-rhythm-row pt-rhythm-row" transition:slide={{ duration: reducedMotion ? 0 : 200 }}>
+    <div class="flex flex-col gap-rhythm-row pt-rhythm-row" transition:slide={{ duration: pageTransitionDuration }}>
       {@render children()}
     </div>
   {/if}

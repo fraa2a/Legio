@@ -1,6 +1,5 @@
 import { tick } from "svelte";
 import type { Readable } from "svelte/store";
-import { reducedMotion } from "../../utils/motion";
 import { createGridMorph, type MorphCapture } from "./grid-morph";
 import { motionEasingCss as easing } from "./morph-plan";
 
@@ -53,7 +52,23 @@ function currentOffset(card: HTMLElement): { x: number; y: number } {
  * that comes with it from also gliding.
  */
 export function reflowOnResize(grid: HTMLElement, layout?: Readable<unknown>): { destroy: () => void } {
-  if (reducedMotion) return { destroy: () => undefined };
+  const preference = matchMedia("(prefers-reduced-motion: reduce)");
+  let observer: { destroy: () => void } | undefined;
+  function refresh(): void {
+    observer?.destroy();
+    observer = preference.matches ? undefined : observeGrid(grid, layout);
+  }
+  refresh();
+  preference.addEventListener?.("change", refresh);
+  return {
+    destroy() {
+      preference.removeEventListener?.("change", refresh);
+      observer?.destroy();
+    },
+  };
+}
+
+function observeGrid(grid: HTMLElement, layout?: Readable<unknown>) {
 
   const running = new Map<HTMLElement, Animation>();
   const morph = createGridMorph(grid);

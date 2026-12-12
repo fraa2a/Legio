@@ -20,7 +20,7 @@
   import { slide } from "svelte/transition";
   import { t, language } from "../../i18n";
   import { formatBytes } from "../../utils/format";
-  import { reducedMotion } from "../../utils/motion";
+  import { pageTransitionDuration } from "../../utils/motion";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import { focusRovingItem, isRovingKey } from "../../components/ui/roving-focus";
@@ -192,7 +192,7 @@
       <div
         id={panelId}
         role="presentation"
-        transition:slide={{ duration: reducedMotion ? 0 : 200 }}
+        transition:slide={{ duration: pageTransitionDuration }}
         onkeydown={handleKeydown}
         class="overflow-hidden"
       >

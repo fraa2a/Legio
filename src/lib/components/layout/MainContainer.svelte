@@ -50,7 +50,7 @@
   async function transitionTo(next: string, request: number): Promise<void> {
     const duration = reducedMotion ? 0 : pageTransitionDuration / 2;
     const previous = page;
-    const outgoing = previous ? animateForeground(previous, "out", duration) : undefined;
+    const outgoing = previous ? animateForeground(previous, "out", duration / 2) : undefined;
     transition = outgoing;
     await outgoing?.finished;
     if (!mounted || target !== next || navigationRequest !== request) return;

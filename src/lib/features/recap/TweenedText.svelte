@@ -6,10 +6,10 @@
 
   let { amount, format }: { amount: number; format: (amount: number) => string } = $props();
 
-  const tween = new Tween(untrack(() => amount), { duration: pageTransitionDuration, easing: cubicOut });
+  const tween = new Tween(untrack(() => amount), { easing: cubicOut });
 
   $effect(() => {
-    tween.target = amount;
+    void tween.set(amount, { duration: pageTransitionDuration });
   });
 </script>
 
