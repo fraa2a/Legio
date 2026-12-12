@@ -3,7 +3,7 @@ import { decodeImageResponse } from "./image-response";
 import { createArtworkWork, isArtworkCancelled, type ArtworkWork } from "./artwork-work";
 import { logApplicationEvent } from "./application-log";
 import { toMessage } from "../utils/errors";
-import { bumpSteamImageRevision, steamImageRevision } from "../stores/steam-images";
+import { notifySteamImageKeys, steamImageRevision, subscribeSteamImageKeys } from "../stores/steam-images";
 
 export { steamImageRevision };
 
@@ -66,9 +66,13 @@ const requestsByKey = new Map<string, SteamImageRequest>();
 const openRefreshes = new Map<number, { work: ArtworkWork; checked: Set<string> }>();
 const pendingImages = new Map<string, ImageTask>();
 const fallbackImages = new Map<string, { key: string; request: SteamImageRequest }>();
+const fallbackAliasesByTarget = new Map<string, Set<string>>();
+const fallbackRequestsByPrimary = new Map<string, Set<string>>();
 const appRefreshes = new Map<number, { promise: Promise<void>; policy: AssetPolicy; work?: ArtworkWork }>();
 const maxIdleImages = 128;
 const maxIdleBytes = 32 * 1024 * 1024;
+let idleCount = 0;
+let idleBytes = 0;
 function cancelledRequest(): { kind: "cancelled"; message: string } {
   return { kind: "cancelled", message: "Artwork request cancelled" };
 }
@@ -96,6 +100,80 @@ function requestKey(request: SteamImageRequest): string {
   return JSON.stringify([imageKey(request), request.fallbackAsset]);
 }
 
+function subscriptionKeys(request: SteamImageRequest): string[] {
+  const primary = imageKey(request);
+  return request.fallbackAsset === null ? [primary] : [primary, requestKey(request)];
+}
+
+export function subscribeSteamImage(request: SteamImageRequest, listener: () => void): () => void {
+  return subscribeSteamImageKeys(subscriptionKeys(request), listener);
+}
+
+function notifyImageKey(key: string, extraKeys: readonly string[] = []): void {
+  const affected = new Set<string>([key, ...extraKeys]);
+  const aliases = fallbackAliasesByTarget.get(key);
+  if (aliases) {
+    for (const reqKey of aliases) affected.add(reqKey);
+  }
+  notifySteamImageKeys(affected);
+}
+
+function setFallbackImage(request: SteamImageRequest, targetKey: string): void {
+  if (!imageCache.has(targetKey)) return;
+  const reqKey = requestKey(request);
+  const primaryKey = imageKey(request);
+  const existing = fallbackImages.get(reqKey);
+  if (existing && existing.key !== targetKey) {
+    const oldAliases = fallbackAliasesByTarget.get(existing.key);
+    oldAliases?.delete(reqKey);
+    if (oldAliases?.size === 0) fallbackAliasesByTarget.delete(existing.key);
+  }
+  fallbackImages.set(reqKey, { key: targetKey, request });
+  let targetAliases = fallbackAliasesByTarget.get(targetKey);
+  if (!targetAliases) {
+    targetAliases = new Set();
+    fallbackAliasesByTarget.set(targetKey, targetAliases);
+  }
+  targetAliases.add(reqKey);
+  let primaryRequests = fallbackRequestsByPrimary.get(primaryKey);
+  if (!primaryRequests) {
+    primaryRequests = new Set();
+    fallbackRequestsByPrimary.set(primaryKey, primaryRequests);
+  }
+  primaryRequests.add(reqKey);
+  if (!existing || existing.key !== targetKey) {
+    notifySteamImageKeys([reqKey]);
+  }
+}
+
+function deleteFallbackImage(reqKey: string): boolean {
+  const existing = fallbackImages.get(reqKey);
+  if (!existing) return false;
+  fallbackImages.delete(reqKey);
+  const targetAliases = fallbackAliasesByTarget.get(existing.key);
+  targetAliases?.delete(reqKey);
+  if (targetAliases?.size === 0) fallbackAliasesByTarget.delete(existing.key);
+  const primaryKey = imageKey(existing.request);
+  const primaryRequests = fallbackRequestsByPrimary.get(primaryKey);
+  primaryRequests?.delete(reqKey);
+  if (primaryRequests?.size === 0) fallbackRequestsByPrimary.delete(primaryKey);
+  return true;
+}
+
+function clearFallbacksForPrimary(primaryKey: string): string[] {
+  const reqKeys = fallbackRequestsByPrimary.get(primaryKey);
+  if (!reqKeys) return [];
+  const removed = [...reqKeys];
+  for (const reqKey of removed) deleteFallbackImage(reqKey);
+  return removed;
+}
+
+function clearFallbackAliasesForTarget(targetKey: string): void {
+  const reqKeys = fallbackAliasesByTarget.get(targetKey);
+  if (!reqKeys) return;
+  for (const reqKey of [...reqKeys]) deleteFallbackImage(reqKey);
+}
+
 function resolvedKey(request: SteamImageRequest): string {
   const primary = imageKey(request);
   if (imageCache.has(primary)) return primary;
@@ -111,31 +189,54 @@ function touch(key: string): Generation | undefined {
   return image;
 }
 
+function retainGeneration(image: Generation): void {
+  if (!image.retired && image.users === 0) {
+    idleCount--;
+    idleBytes -= image.byteLength;
+  }
+  image.users++;
+}
+
 function releaseGeneration(image: Generation): void {
   image.users--;
-  if (image.retired && image.users === 0) URL.revokeObjectURL(image.url);
+  if (image.users === 0) {
+    if (image.retired) {
+      URL.revokeObjectURL(image.url);
+    } else {
+      idleCount++;
+      idleBytes += image.byteLength;
+    }
+  }
 }
 
 function retire(image: Generation): void {
+  if (image.retired) return;
+  if (image.users === 0) {
+    idleCount--;
+    idleBytes -= image.byteLength;
+  }
   image.retired = true;
   if (image.users === 0) URL.revokeObjectURL(image.url);
 }
 
+function putGeneration(key: string, image: Generation): void {
+  const existing = imageCache.get(key);
+  if (existing) retire(existing);
+  imageCache.delete(key);
+  imageCache.set(key, image);
+  idleCount++;
+  idleBytes += image.byteLength;
+}
+
 function pruneImages(protectedKey?: string): void {
-  const idleImages = [...imageCache.values()].filter((image) => image.users === 0);
-  let idle = idleImages.length;
-  let bytes = idleImages.reduce((sum, image) => sum + image.byteLength, 0);
+  if (idleCount <= maxIdleImages && idleBytes <= maxIdleBytes) return;
   for (const [key, image] of imageCache) {
-    if (idle <= maxIdleImages && bytes <= maxIdleBytes) break;
+    if (idleCount <= maxIdleImages && idleBytes <= maxIdleBytes) break;
     if (image.users > 0 || key === protectedKey) continue;
     retire(image);
     imageCache.delete(key);
     if (!pendingImages.has(key)) requestsByKey.delete(key);
-    idle--;
-    bytes -= image.byteLength;
-  }
-  for (const [key, fallback] of fallbackImages) {
-    if (!imageCache.has(fallback.key)) fallbackImages.delete(key);
+    clearFallbackAliasesForTarget(key);
   }
 }
 
@@ -186,7 +287,7 @@ function beginImageTask(request: SteamImageRequest, origin: ArtworkWork["origin"
       if (previous && result.stale) {
         previous.stale = true;
         previous.cacheWarning = result.cacheWarning;
-        bumpSteamImageRevision();
+        notifyImageKey(key);
         if (policy === "force_refresh") throw new Error(result.cacheWarning ?? "Could not refresh Steam images");
         return previous;
       }
@@ -221,17 +322,17 @@ function beginImageTask(request: SteamImageRequest, origin: ArtworkWork["origin"
         users: 0,
         retired: false,
       };
-      imageCache.set(key, image);
-      if (previous) retire(previous);
+      putGeneration(key, image);
+      const clearedFallbacks = clearFallbacksForPrimary(key);
       pruneImages(key);
-      bumpSteamImageRevision();
+      notifyImageKey(key, clearedFallbacks);
       return image;
     }).catch((error) => {
       outcome = isArtworkCancelled(error) ? "cancelled" : "failed";
       const previous = imageCache.get(key);
       if (previous && !isArtworkCancelled(error)) {
         previous.cacheWarning = toMessage(error);
-        bumpSteamImageRevision();
+        notifyImageKey(key);
       }
       throw error;
     }).finally(() => {
@@ -256,7 +357,7 @@ function acquirePrimary(request: SteamImageRequest, origin: ArtworkWork["origin"
   let task: ImageTask | undefined;
   let promise: Promise<Generation>;
   if (cached) {
-    cached.users++;
+    retainGeneration(cached);
     promise = Promise.resolve(cached);
   } else {
     const started = beginImageTask(request, origin, policy);
@@ -265,7 +366,7 @@ function acquirePrimary(request: SteamImageRequest, origin: ArtworkWork["origin"
     promise = started.promise.then((image) => {
       if (!released) {
         generation = image;
-        image.users++;
+        retainGeneration(image);
       }
       return image;
     });
@@ -294,7 +395,7 @@ export function acquireSteamImage(request: SteamImageRequest, origin: ArtworkWor
     const fallbackRequest = { ...request, asset: request.fallbackAsset, fallbackAsset: null };
     fallback = acquirePrimary(fallbackRequest, origin, "cache_or_fetch");
     const image = await fallback.promise;
-    fallbackImages.set(requestKey(request), { key: imageKey(fallbackRequest), request });
+    if (!released) setFallbackImage(request, imageKey(fallbackRequest));
     return image;
   }).then((image) => {
     const opening = openRefreshes.get(request.steamAppId);
@@ -328,7 +429,7 @@ export function retainSteamImage(request: SteamImageRequest): RetainedSteamImage
   const key = resolvedKey(request);
   const image = touch(key);
   if (!image) return undefined;
-  image.users++;
+  retainGeneration(image);
   let released = false;
   return {
     ...image,
@@ -381,14 +482,17 @@ async function refreshRequest(request: SteamImageRequest, policy: AssetPolicy, w
   if (work?.signal?.aborted) cancel();
   try {
     await primary.promise;
-    fallbackImages.delete(requestKey(request));
+    const reqKey = requestKey(request);
+    if (deleteFallbackImage(reqKey)) {
+      notifySteamImageKeys([reqKey]);
+    }
   } catch (error) {
     if (work?.signal?.aborted) throw cancelledRequest();
     if (request.fallbackAsset === null || isArtworkCancelled(error)) throw error;
     const fallbackRequest = { ...request, asset: request.fallbackAsset, fallbackAsset: null };
     fallback = acquirePrimary(fallbackRequest, "visible", policy);
     await fallback.promise;
-    fallbackImages.set(requestKey(request), { key: imageKey(fallbackRequest), request });
+    setFallbackImage(request, imageKey(fallbackRequest));
   } finally {
     work?.signal?.removeEventListener("abort", cancel);
     cancel();

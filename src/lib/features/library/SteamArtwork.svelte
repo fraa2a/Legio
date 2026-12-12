@@ -9,6 +9,7 @@
     steamImageRevision,
     peekSteamImage,
     retainSteamImage,
+    subscribeSteamImage,
     type RetainedSteamImage,
     type SteamAssetKind,
   } from "../../services/steam-details";
@@ -49,7 +50,9 @@
 
   const demand = artworkDemand();
   const request = $derived({ steamAppId, asset, fallbackAsset, index, full, screenshotIdentity, displayWidth: $artworkDisplayWidth });
+  let assetRevision = $state(0);
   const cached = $derived.by(() => {
+    void assetRevision;
     void $steamImageRevision;
     return peekSteamImage(request);
   });
@@ -98,9 +101,21 @@
   });
   $effect(() => {
     void $steamImageRevision;
-    const retained = retainSteamImage(request);
+    const current = request;
+    let retained = retainSteamImage(current);
     publishedImage = retained ?? null;
-    return () => retained?.release();
+    const unsubscribe = subscribeSteamImage(current, () => {
+      const next = retainSteamImage(current);
+      retained?.release();
+      retained = next;
+      publishedImage = next ?? null;
+      assetRevision += 1;
+    });
+    return () => {
+      unsubscribe();
+      retained?.release();
+      retained = undefined;
+    };
   });
 </script>
 

@@ -309,3 +309,149 @@ test("cancelled page refresh never starts a fallback after a late failure", asyn
   await refresh;
   assert.deepEqual(calls, ["hero", "hero"]);
 });
+
+test("per-asset subscriptions notify only affected keys and active fallback aliases", async () => {
+  let heroMissing = true;
+  const heroRefreshAfter = Date.now() + 60_000;
+  globalThis.cacheInvoke = (command, args) => {
+    if (command === "cancel_artwork_request") return Promise.resolve();
+    if (args.steamAppId === 9103 && args.asset === "hero") {
+      if (heroMissing) return Promise.reject(new Error("missing hero"));
+      return Promise.resolve(artworkPacket({ bytes: [3, 4], contentType: "image/png", stale: false, cacheWarning: null, refreshAfter: heroRefreshAfter }));
+    }
+    return Promise.resolve(packet());
+  };
+  const reqA = request(9101, "hero");
+  const reqB = request(9102, "hero");
+  const reqFallback = request(9103, "hero", "header");
+  const reqPrimaryOnly = request(9103, "hero");
+  const reqHeader = request(9103, "header");
+  const counts = { a: 0, b: 0, fallback: 0, primaryOnly: 0, header: 0 };
+  const unsubscribes = [
+    images.subscribeSteamImage(reqA, () => { counts.a++; }),
+    images.subscribeSteamImage(reqB, () => { counts.b++; }),
+    images.subscribeSteamImage(reqFallback, () => { counts.fallback++; }),
+    images.subscribeSteamImage(reqPrimaryOnly, () => { counts.primaryOnly++; }),
+    images.subscribeSteamImage(reqHeader, () => { counts.header++; }),
+  ];
+  try {
+    await images.loadSteamImage(reqA);
+    assert.deepEqual(counts, { a: 1, b: 0, fallback: 0, primaryOnly: 0, header: 0 });
+    await images.loadSteamImage(reqB);
+    assert.deepEqual(counts, { a: 1, b: 1, fallback: 0, primaryOnly: 0, header: 0 });
+    await images.loadSteamImage(reqHeader);
+    assert.deepEqual(counts, { a: 1, b: 1, fallback: 0, primaryOnly: 0, header: 1 });
+    await images.loadSteamImage(reqFallback);
+    assert.deepEqual(counts, { a: 1, b: 1, fallback: 1, primaryOnly: 0, header: 1 });
+    await images.refreshSteamImages(9103);
+    assert.ok(counts.header > 1, "refreshing header must notify direct header subscribers");
+    assert.equal(counts.fallback, counts.header, "each header publish must notify active fallback aliases");
+    assert.equal(counts.primaryOnly, 0, "header refresh must not notify callers without a header fallback");
+    assert.equal(counts.a, 1);
+    assert.equal(counts.b, 1);
+    const headerBeforeRecovery = counts.header;
+    const fallbackBeforeRecovery = counts.fallback;
+    heroMissing = false;
+    const recoveredHero = await images.loadSteamImage(reqPrimaryOnly);
+    assert.equal(counts.primaryOnly, 1);
+    assert.equal(counts.fallback, fallbackBeforeRecovery + 1, "primary recovery must notify the fallback caller once");
+    assert.equal(counts.header, headerBeforeRecovery, "primary recovery must not notify the old fallback target");
+    assert.equal(images.peekSteamImage(reqFallback).url, recoveredHero.url);
+    await images.refreshSteamImagesOnOpen(9103, { requestId: "open-9103", origin: "visible", release() {} });
+    assert.equal(counts.header, headerBeforeRecovery + 1);
+    assert.equal(counts.fallback, fallbackBeforeRecovery + 1, "header refresh after primary recovery must not notify the invalidated alias");
+    assert.equal(counts.primaryOnly, 1);
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  }
+});
+
+test("reverse-order consumer close revokes retired generation only on last release without skewing idle count", async () => {
+  globalThis.cacheInvoke = async command => command === "finish_steam_asset_update" ? { cacheWarning: null } : packet();
+  const req = request(9110, "header");
+  const gen1 = await images.loadSteamImage(req);
+  const first = images.retainSteamImage(req);
+  const second = images.retainSteamImage(req);
+  const revoked = [];
+  const original = URL.revokeObjectURL;
+  URL.revokeObjectURL = url => { revoked.push(url); original(url); };
+  try {
+    await images.refreshSteamImages(9110);
+    second.release();
+    assert.equal(revoked.includes(gen1.url), false, "closing the second consumer first must not revoke while the first holds a lease");
+    first.release();
+    assert.equal(revoked.includes(gen1.url), true, "closing the remaining consumer must revoke the retired generation");
+    const batch = [];
+    for (let i = 0; i < 128; i++) batch.push(await images.loadSteamImage(request(20000 + i, "header")));
+    assert.equal(revoked.includes(batch[0].url), false, "releasing a retired generation must not inflate idle count");
+    assert.equal(images.peekSteamImage(request(20000, "header"))?.url, batch[0].url);
+  } finally { URL.revokeObjectURL = original; }
+});
+
+test("incremental idle pruning enforces count, byte budget, LRU order, and fallback cleanup", async () => {
+  const revoked = [];
+  const original = URL.revokeObjectURL;
+  URL.revokeObjectURL = url => { revoked.push(url); original(url); };
+  const tenMiB = new Uint8Array(10 * 1024 * 1024);
+  globalThis.cacheInvoke = (command, args) => {
+    if (command === "cancel_artwork_request") return Promise.resolve();
+    if (args.steamAppId === 9120 && args.asset === "hero") return Promise.reject(new Error("missing hero"));
+    if (args.steamAppId >= 22000 && args.steamAppId < 22010) {
+      return Promise.resolve(artworkPacket({ bytes: tenMiB, contentType: "image/png", stale: false, cacheWarning: null, refreshAfter: Date.now() + 60_000 }));
+    }
+    return Promise.resolve(packet());
+  };
+  let pin;
+  const retainedLarge = [];
+  try {
+    const fallbackReq = request(9120, "hero", "header");
+    const fallbackHeader = await images.loadSteamImage(fallbackReq);
+    const touchedReq = request(9122, "header");
+    const touched = await images.loadSteamImage(touchedReq);
+    const pinnedReq = request(9121, "header");
+    await images.loadSteamImage(pinnedReq);
+    pin = images.retainSteamImage(pinnedReq);
+    for (let i = 0; i < 126; i++) await images.loadSteamImage(request(21000 + i, "header"));
+    assert.equal(revoked.includes(fallbackHeader.url), false);
+    assert.equal(images.peekSteamImage(touchedReq)?.url, touched.url);
+    await images.loadSteamImage(request(21126, "header"));
+    assert.equal(revoked.includes(fallbackHeader.url), true, "oldest idle entry must be evicted once idle count exceeds 128");
+    assert.equal(images.peekSteamImage(request(9120, "header")), undefined);
+    assert.equal(images.peekSteamImage(fallbackReq), undefined, "evicting a fallback target must remove its fallback alias");
+    assert.equal(images.peekSteamImage(touchedReq)?.url, touched.url, "LRU touch must protect the touched entry from eviction");
+    assert.equal(revoked.includes(pin.url), false, "retained entries must not be evicted or counted as idle");
+    pin.release();
+    pin = undefined;
+
+    const large0 = await images.loadSteamImage(request(22000, "header"));
+    const large1 = await images.loadSteamImage(request(22001, "header"));
+    const large2 = await images.loadSteamImage(request(22002, "header"));
+    assert.equal(revoked.includes(large0.url), false);
+    assert.equal(revoked.includes(large1.url), false);
+    assert.equal(revoked.includes(large2.url), false);
+    const large3 = await images.loadSteamImage(request(22003, "header"));
+    assert.equal(revoked.includes(large0.url), true, "exceeding the 32 MiB idle byte budget must evict the oldest idle image");
+    assert.equal(revoked.includes(large1.url), false);
+    assert.equal(revoked.includes(large3.url), false);
+
+    retainedLarge.push(
+      images.retainSteamImage(request(22001, "header")),
+      images.retainSteamImage(request(22002, "header")),
+      images.retainSteamImage(request(22003, "header")),
+    );
+    const large4 = await images.loadSteamImage(request(22004, "header"));
+    const large5 = await images.loadSteamImage(request(22005, "header"));
+    const large6 = await images.loadSteamImage(request(22006, "header"));
+    assert.equal(revoked.includes(large4.url), false);
+    assert.equal(revoked.includes(large5.url), false);
+    assert.equal(revoked.includes(large6.url), false);
+
+    retainedLarge.shift().release();
+    assert.equal(revoked.includes(large1.url), false, "released key stays protected on its own release");
+    assert.equal(revoked.includes(large4.url), true, "releasing a retained image back to idle must prune when idle bytes exceed 32 MiB");
+  } finally {
+    pin?.release();
+    for (const item of retainedLarge) item?.release();
+    URL.revokeObjectURL = original;
+  }
+});
