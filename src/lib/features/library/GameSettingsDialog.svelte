@@ -109,9 +109,9 @@
     <CloseButton label={t("Chiudi le impostazioni", $language)} onClick={close} />
   {/snippet}
 
-  <div class="flex min-h-0 flex-1">
+  <div class="flex min-h-0 flex-1 flex-col @min-[38rem]/dialog:flex-row">
     <SettingsNavigation {categories} selected={selectedCategory} label={t("Sezioni delle impostazioni del gioco", $language)} onSelect={id => (active = id)} />
-    <div class="min-w-0 flex-1 overflow-y-auto p-6">
+    <div class="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 @min-[38rem]/dialog:p-6">
       {#key selectedCategory}
       <div in:fade={{ duration: fadeDuration }}>
       {#if selectedCategory === "general"}

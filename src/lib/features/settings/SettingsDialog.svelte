@@ -32,7 +32,7 @@
     <CloseButton label={t("Chiudi le impostazioni", $language)} onClick={close} />
   {/snippet}
 
-  <div class="flex min-h-0 flex-1">
+  <div class="flex min-h-0 flex-1 flex-col @min-[38rem]/dialog:flex-row">
     <SettingsNavigation {categories} selected={active} label={t("Categorie delle impostazioni", $language)} onSelect={id => settingsCategory.set(id)}>
       {#snippet footer()}
         <div class="flex items-center gap-2 px-3 py-2">
@@ -46,47 +46,47 @@
     </SettingsNavigation>
 
     {#key active}
-    <div class="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 lg:p-6">
-      <h2 class="mb-4 text-lg font-semibold text-legio-fg">{categories.find(category => category.id === active)?.label}</h2>
-      {#if active === "general"}
-        <GeneralSettings />
-      {:else}
-        {#key panelAttempt}
-          {#await loadSettingsPanel(active)}
-            <div
-              class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
-              role="status"
-              aria-live="polite"
-            >
-              {t("Caricamento...", $language)}
-            </div>
-          {:then loaded}
-            {#if loaded.kind === "appearance"}
-              {@const ThemePanel = loaded.component}
-              <ThemePanel {accent} />
-            {:else if loaded.kind === "advanced"}
-              {@const AdvancedPanel = loaded.advanced}
-              {@const ModCachePanel = loaded.modCache}
-              <div class="flex flex-col gap-6">
-                <AdvancedPanel />
-                <ModCachePanel />
+      <div class="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 lg:p-6">
+        <h2 class="mb-4 hidden text-lg @min-[38rem]/dialog:block font-semibold text-legio-fg">{categories.find(category => category.id === active)?.label}</h2>
+        {#if active === "general"}
+          <GeneralSettings />
+        {:else}
+          {#key panelAttempt}
+            {#await loadSettingsPanel(active)}
+              <div
+                class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
+                role="status"
+                aria-live="polite"
+              >
+                {t("Caricamento...", $language)}
               </div>
-            {:else}
-              {@const Panel = loaded.component}
-              <Panel />
-            {/if}
-          {:catch error}
-            <div
-              class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
-              role="alert"
-            >
-              <p class="text-sm text-legio-fg-muted">{toMessage(error)}</p>
-              <Button variant="secondary" label={t("Riprova", $language)} onClick={retryPanel} />
-            </div>
-          {/await}
-        {/key}
-      {/if}
-    </div>
+            {:then loaded}
+              {#if loaded.kind === "appearance"}
+                {@const ThemePanel = loaded.component}
+                <ThemePanel {accent} />
+              {:else if loaded.kind === "advanced"}
+                {@const AdvancedPanel = loaded.advanced}
+                {@const ModCachePanel = loaded.modCache}
+                <div class="flex flex-col gap-6">
+                  <AdvancedPanel />
+                  <ModCachePanel />
+                </div>
+              {:else}
+                {@const Panel = loaded.component}
+                <Panel />
+              {/if}
+            {:catch error}
+              <div
+                class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
+                role="alert"
+              >
+                <p class="text-sm text-legio-fg-muted">{toMessage(error)}</p>
+                <Button variant="secondary" label={t("Riprova", $language)} onClick={retryPanel} />
+              </div>
+            {/await}
+          {/key}
+        {/if}
+      </div>
     {/key}
   </div>
 </Dialog>

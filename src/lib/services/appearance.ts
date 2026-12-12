@@ -163,6 +163,9 @@ export function applyAppearance(
 ): void {
   const palette = activePalette(theme, prefersDark);
   const windowTransparent = appearance.transparent && hyprland;
+  const switching = root.dataset.palette !== undefined
+    && (root.dataset.palette !== theme || root.dataset.theme !== palette.scheme);
+  if (switching) root.dataset.switchingTheme = "true";
   root.dataset.theme = palette.scheme;
   root.dataset.palette = theme;
   root.dataset.transparent = String(windowTransparent);
@@ -176,6 +179,11 @@ export function applyAppearance(
   root.style.setProperty("--legio-surface-blur", blurFilter(appearance.surfaceBlur));
   root.style.setProperty("--legio-dialog-opacity", String(appearance.dialogOpacity / 100));
   root.style.setProperty("--legio-dialog-blur", blurFilter(appearance.dialogBlur));
+  if (switching) {
+    // Resolve the new palette before restoring transitions.
+    void root.offsetWidth;
+    delete root.dataset.switchingTheme;
+  }
 }
 
 export async function chooseBackground(): Promise<string | null> {

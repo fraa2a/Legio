@@ -50,8 +50,8 @@
   {#if $playtime.error !== null}<ErrorBanner message={t("Tempo di gioco: {0}", $language, [$playtime.error])} onRetry={() => void playtime.load()} />{/if}
   {#if $launchStates.error !== null}<ErrorBanner message={t("Stato dei giochi: {0}", $language, [$launchStates.error])} onRetry={() => void launchStates.load()} />{/if}
 
-  <div class="grid min-h-0 flex-1 gap-2.5 @min-[42rem]:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
-    <div class="flex min-h-0 min-w-0 flex-col">
+  <div class="grid min-h-max gap-2.5 @min-[42rem]:min-h-0 @min-[42rem]:flex-1 @min-[42rem]:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
+    <div class="flex min-h-0 min-w-0 flex-col @max-[42rem]:min-h-max">
       {#if lastPlayed !== null}
         {#key lastPlayed.game.id}
           <LastPlayedHero game={lastPlayed.game} summary={lastPlayed.summary} onSettings={() => settingsGameId = lastPlayed?.game.id ?? null} />

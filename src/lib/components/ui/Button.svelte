@@ -33,9 +33,9 @@
 
   const sizeClass = $derived.by(() => {
     if (variant === "link") return size === "sm" ? "gap-1.5 text-xs font-medium" : "gap-1.5 text-sm font-medium";
-    if (size === "sm") return icon ? "size-control-sm" : "h-control-sm gap-1.5 px-3 text-xs font-medium";
-    if (size === "hero") return icon ? "size-control-hero" : "h-control-hero gap-2 px-4 text-xl font-bold";
-    return icon ? "size-control-md" : "h-control-md gap-2 px-4 text-sm font-medium";
+    if (size === "sm") return icon ? "size-control-sm" : "min-h-control-sm gap-1.5 px-3 text-xs font-medium";
+    if (size === "hero") return icon ? "size-control-hero" : "min-h-control-hero gap-2 px-4 text-xl font-bold";
+    return icon ? "size-control-md" : "min-h-control-md gap-2 px-4 text-sm font-medium";
   });
 
   const shapeClass = $derived(shape === "rect" ? (size === "hero" ? "rounded-card" : "rounded-control") : "rounded-full");

@@ -117,14 +117,14 @@
 >
   <div class="legio-dialog-surface" aria-hidden="true"></div>
   <div
-    class={flush ? 'legio-dialog-content relative z-10 flex h-full min-h-0 flex-col' : 'legio-dialog-content relative z-10 flex flex-col gap-rhythm-row p-inset-wide'}
+    class={flush ? 'legio-dialog-content @container/dialog relative z-10 flex h-full min-h-0 flex-col' : 'legio-dialog-content relative z-10 flex flex-col gap-rhythm-row p-inset-wide'}
   >
     <div
       class="flex items-center justify-between gap-rhythm-row {flush
         ? 'shrink-0 border-b border-legio-line px-inset-wide py-inset-compact'
         : ''}"
     >
-      <h2 id={titleId} class="text-lg font-semibold">{title}</h2>
+      <h2 id={titleId} class="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{title}</h2>
       {#if actions}
         <div class="shrink-0">{@render actions(() => close())}</div>
       {/if}

@@ -21,7 +21,7 @@
   let open = $state(untrack(() => defaultOpen));
 </script>
 
-<section class="flex flex-col rounded-panel legio-glass p-inset-wide">
+<section class="flex flex-col rounded-panel legio-glass p-inset-wide @max-[28rem]/dialog:p-3">
   {#snippet iconBadge()}
     {#if icon}
       <span

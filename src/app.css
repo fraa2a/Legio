@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+html[data-switching-theme="true"],
+html[data-switching-theme="true"] *,
+html[data-switching-theme="true"] *::before,
+html[data-switching-theme="true"] *::after {
+  transition: none !important;
+}
+
 html[data-motion-paused="true"] *,
 html[data-motion-paused="true"] *::before,
 html[data-motion-paused="true"] *::after {

@@ -49,7 +49,7 @@
   });
 </script>
 
-<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
+<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end-safe overflow-y-auto overscroll-contain rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
   <div class="absolute inset-0 -z-20 bg-gradient-to-br from-zinc-700 to-zinc-950">
     {#if bannerUrl !== null}
       <img src={bannerUrl} alt="" class="size-full scale-110 object-cover blur-md" onload={(event) => markStartupCover(event.currentTarget as HTMLImageElement)} />
@@ -57,10 +57,10 @@
       <SteamArtwork {steamAppId} asset="hero" fallbackAsset="header" caption={false} class="size-full scale-110 object-cover blur-md" />
     {/if}
   </div>
-  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/55 to-black/20"></div>
+  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/60 to-black/35"></div>
   <div class="flex min-w-0 flex-col items-start gap-2 text-white">
     <div class="flex flex-wrap items-center gap-2">
-      <p class="text-xs font-medium uppercase tracking-wide text-white/70">{t("Continua a giocare", $language)}</p>
+      <p class="text-xs font-medium uppercase tracking-wide text-white/90">{t("Continua a giocare", $language)}</p>
       {#if status === "running"}
         <Badge overlay tone="success" title={t("In esecuzione", $language)} />
       {/if}
@@ -70,7 +70,7 @@
     </div>
     <h2 class="sr-only">{game.name}</h2>
     <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left @min-[30rem]:h-24" />
-    <p class="flex flex-wrap gap-x-2 text-sm text-white/70">
+    <p class="flex flex-wrap gap-x-2 text-sm text-white/90">
       {#each stats as part, index (index)}
         {#if index > 0}<span aria-hidden="true">&middot;</span>{/if}
         <span>{part}</span>
