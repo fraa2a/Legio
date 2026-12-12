@@ -4,7 +4,7 @@ use crate::library_manifest::{self as manifest, Entry, FILE, Installation, Libra
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -308,6 +308,13 @@ const LIBRARY_FOLDER: &str = "Legio";
 
 pub(crate) const UNAVAILABLE_LIBRARY: &str = "The selected library is no longer available";
 
+pub(crate) struct LibraryGameRow {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) installation_root: Option<String>,
+    pub(crate) steam_install_path: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LibraryGame {
@@ -359,6 +366,52 @@ pub(crate) fn library_games(database: &Database, root: &Path) -> Result<Vec<Libr
     Ok(games)
 }
 
+pub(crate) fn group_library_games<'a>(
+    libraries: &[LibraryInfo],
+    rows: &'a [LibraryGameRow],
+) -> HashMap<PathBuf, Vec<&'a LibraryGameRow>> {
+    let mut groups: HashMap<_, Vec<_>> = libraries
+        .iter()
+        .map(|library| (PathBuf::from(&library.root), Vec::new()))
+        .collect();
+    if groups.is_empty() {
+        return groups;
+    }
+    let single_root = groups.len() == 1;
+    let mut canonical_parents: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    for game in rows {
+        if game.steam_install_path.is_some() {
+            continue;
+        }
+        let Some(parent) = game
+            .installation_root
+            .as_deref()
+            .and_then(|folder| Path::new(folder).parent())
+        else {
+            continue;
+        };
+        if let Some(games) = groups.get_mut(parent) {
+            games.push(game);
+            if single_root {
+                continue;
+            }
+        }
+        // A raw match and a canonical match can refer to distinct registered roots.
+        let canonical = canonical_parents
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| dunce::canonicalize(parent).ok());
+        if let Some(root) = canonical.as_deref().filter(|root| *root != parent)
+            && let Some(games) = groups.get_mut(root)
+        {
+            games.push(game);
+        }
+    }
+    for games in groups.values_mut() {
+        games.sort_by_key(|game| game.name.to_lowercase());
+    }
+    groups
+}
+
 /// Lists the registered libraries with their games and free space. Disk checks run
 /// outside the database lock.
 pub(crate) fn summaries(
@@ -366,11 +419,17 @@ pub(crate) fn summaries(
     default_root: &Path,
 ) -> Result<Vec<LibrarySummary>, String> {
     let default_root = canonical_or_raw(default_root);
-    let mut summaries = Vec::new();
-    for library in libraries(database)? {
-        let root = PathBuf::from(&library.root);
+    let libraries = libraries(database)?;
+    if libraries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = database.library_game_rows()?;
+    let groups = group_library_games(&libraries, &rows);
+    let mut summaries = Vec::with_capacity(libraries.len());
+    for library in libraries {
+        let root = Path::new(&library.root);
         let free_bytes = if root.is_dir() {
-            match crate::installed_folder::disk_space(&root) {
+            match crate::installed_folder::disk_space(root) {
                 Ok((free, _)) => Some(free),
                 Err(error) => {
                     crate::application_log::failure("library_disk_space", error);
@@ -383,7 +442,13 @@ pub(crate) fn summaries(
         summaries.push(LibrarySummary {
             is_default: root == default_root,
             free_bytes,
-            games: library_games(database, &root)?,
+            games: groups[root]
+                .iter()
+                .map(|game| LibraryGame {
+                    id: game.id.clone(),
+                    name: game.name.clone(),
+                })
+                .collect(),
             library,
         });
     }
@@ -1536,6 +1601,82 @@ mod tests {
             })
             .unwrap();
         (directory, database, game.id)
+    }
+
+    #[test]
+    fn summary_groups() {
+        let (directory, database, id) = installed_fixture();
+        let base = dunce::canonicalize(&directory).unwrap();
+        let root = base.join("games");
+        fs::create_dir(base.join("hop")).unwrap();
+        let alias = base.join("hop").join("..").join("games");
+        let missing = base.join("missing");
+        let missing_alias = base.join("hop").join("..").join("missing");
+        let add_library = |id: &str, root: &Path| {
+            database
+                .with_connection(|c| {
+                    c.execute(
+                        "INSERT INTO game_libraries (id, root) VALUES (?1, ?2)",
+                        params![id, root.to_string_lossy()],
+                    )
+                    .map_err(database_error)
+                })
+                .unwrap();
+        };
+        database
+            .with_connection(|c| {
+                for (id, name, folder) in [
+                    ("alpha", "alpha", alias.join("Alpha")),
+                    ("missing", "Missing", missing.join("Game")),
+                    ("missing-alias", "Missing alias", missing_alias.join("Game")),
+                    ("detached", "Detached", base.join("detached").join("Game")),
+                ] {
+                    c.execute(
+                    "INSERT INTO games (id, automatic_name, installation_root) VALUES (?1, ?2, ?3)",
+                    params![id, name, folder.to_string_lossy()],
+                ).map_err(database_error)?;
+                }
+                // A game can retain its hidden flag after its Steam install path is cleared.
+                c.execute("INSERT INTO hidden_games (game_id) VALUES (?1)", [&id])
+                    .map_err(database_error)?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert!(summaries(&database, &root).unwrap().is_empty());
+        add_library("games", &root);
+        let single = summaries(&database, &root).unwrap();
+        let names = |summary: &LibrarySummary| {
+            summary
+                .games
+                .iter()
+                .map(|game| game.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(single.len(), 1);
+        assert_eq!(names(&single[0]), ["alpha", "Game"]);
+
+        add_library("a", &base.join("a"));
+        add_library("alias", &alias);
+        add_library("missing", &missing);
+        add_library("z", &base.join("z"));
+        let multiple = summaries(&database, &root).unwrap();
+        assert_eq!(
+            multiple
+                .iter()
+                .map(|s| s.library.id.as_str())
+                .collect::<Vec<_>>(),
+            ["games", "a", "alias", "missing", "z"]
+        );
+        assert!(multiple[0].is_default);
+        assert_eq!(names(&multiple[0]), ["alpha", "Game"]);
+        assert!(multiple[1].games.is_empty());
+        assert_eq!(names(&multiple[2]), ["alpha"]);
+        assert_eq!(names(&multiple[3]), ["Missing"]);
+        assert_eq!(multiple[3].free_bytes, None);
+        assert!(multiple[4].games.is_empty());
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

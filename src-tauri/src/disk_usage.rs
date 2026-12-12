@@ -5,7 +5,7 @@
 //! survive restarts without touching the database schema.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use crate::{
     database::{Database, DatabaseState},
     folder_size::{self, Measurement},
-    game_library, installed_folder,
+    game_library::{self, LibraryGameRow},
+    installed_folder,
 };
 
 const CACHE_FILE: &str = "disk-usage.json";
@@ -110,15 +111,16 @@ fn is_fresh(entry: &Entry, path: &Path, modified: Option<u64>, now: u64) -> bool
 
 /// Folder holding each game's files, for games Legio already knows about. Steam
 /// games count only when their install folder is already recorded.
-fn game_folders(database: &Database) -> Result<Vec<(String, PathBuf)>, String> {
-    Ok(database
-        .games()?
-        .into_iter()
+fn game_folders(rows: &[LibraryGameRow]) -> Vec<(String, PathBuf)> {
+    rows.iter()
         .filter_map(|game| {
-            let folder = game.steam_install_path.or(game.installation_root)?;
-            Some((game.id, PathBuf::from(folder)))
+            let folder = game
+                .steam_install_path
+                .as_deref()
+                .or(game.installation_root.as_deref())?;
+            Some((game.id.clone(), PathBuf::from(folder)))
         })
-        .collect())
+        .collect()
 }
 
 fn load_cache(file: &Path) -> BTreeMap<String, Entry> {
@@ -325,7 +327,11 @@ fn library_usage(
 pub async fn get_disk_usage(app: AppHandle) -> Result<DiskUsageSnapshot, String> {
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let folders = game_folders(app.state::<DatabaseState>().database()?)?;
+        let rows = app
+            .state::<DatabaseState>()
+            .database()?
+            .library_game_rows()?;
+        let folders = game_folders(&rows);
         Ok(app.state::<DiskUsageState>().snapshot(&folders))
     })
     .await
@@ -338,7 +344,11 @@ pub async fn get_disk_usage(app: AppHandle) -> Result<DiskUsageSnapshot, String>
 pub async fn refresh_disk_usage(app: AppHandle, game_id: Option<String>) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut folders = game_folders(app.state::<DatabaseState>().database()?)?;
+        let rows = app
+            .state::<DatabaseState>()
+            .database()?
+            .library_game_rows()?;
+        let mut folders = game_folders(&rows);
         if let Some(id) = game_id {
             folders.retain(|(candidate, _)| *candidate == id);
         }
@@ -364,34 +374,44 @@ pub async fn get_library_usage(app: AppHandle) -> Result<Vec<LibraryUsage>, Stri
     crate::startup_recovery::wait(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DatabaseState>();
-        let database = state.database()?;
-        let folders = game_folders(database)?;
-        let snapshot = app.state::<DiskUsageState>().snapshot(&folders);
-        let mut usages = Vec::new();
-        for library in game_library::libraries(database)? {
-            let root = PathBuf::from(&library.root);
-            let games = game_library::library_games(database, &root)?;
-            let sizes: Vec<(u64, bool)> = games
-                .iter()
-                .filter_map(|game| {
-                    snapshot
-                        .games
-                        .iter()
-                        .find(|size| size.game_id == game.id)
-                        .map(|size| (size.bytes, size.partial))
-                })
-                .collect();
-            let space = if root.is_dir() {
-                installed_folder::disk_space(&root).ok()
-            } else {
-                None
-            };
-            usages.push(library_usage(&library.id, space, &sizes, games.len()));
-        }
-        Ok(usages)
+        library_usages(state.database()?, &app.state::<DiskUsageState>())
     })
     .await
     .map_err(|error| format!("Library usage task failed: {error}"))?
+}
+
+fn library_usages(
+    database: &Database,
+    state: &DiskUsageState,
+) -> Result<Vec<LibraryUsage>, String> {
+    let libraries = game_library::libraries(database)?;
+    if libraries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = database.library_game_rows()?;
+    let groups = game_library::group_library_games(&libraries, &rows);
+    let snapshot = state.snapshot(&game_folders(&rows));
+    let sizes_by_id: HashMap<_, _> = snapshot
+        .games
+        .iter()
+        .map(|size| (size.game_id.as_str(), (size.bytes, size.partial)))
+        .collect();
+    let mut usages = Vec::with_capacity(libraries.len());
+    for library in libraries {
+        let root = Path::new(&library.root);
+        let games = &groups[root];
+        let sizes: Vec<_> = games
+            .iter()
+            .filter_map(|game| sizes_by_id.get(game.id.as_str()).copied())
+            .collect();
+        let space = if root.is_dir() {
+            installed_folder::disk_space(root).ok()
+        } else {
+            None
+        };
+        usages.push(library_usage(&library.id, space, &sizes, games.len()));
+    }
+    Ok(usages)
 }
 
 #[cfg(test)]
@@ -484,6 +504,59 @@ mod tests {
         assert!(cancel.load(Ordering::Relaxed));
         state.finish();
         assert!(state.begin().is_some());
+    }
+
+    #[test]
+    fn library_usage_matches_sizes() {
+        use crate::database::database_error;
+        use rusqlite::params;
+
+        let directory = std::env::temp_dir().join(format!("legio-usage-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&directory).unwrap();
+        let state = DiskUsageState::new(Err(tauri::Error::UnknownPath));
+        let root = directory.join("a");
+        let hidden = root.join("hidden");
+        let steam = directory.join("steam");
+        database.with_connection(|c| {
+            for (id, path) in [("z", directory.join("z")), ("a", root.clone())] {
+                c.execute("INSERT INTO game_libraries (id, root) VALUES (?1, ?2)", params![id, path.to_string_lossy()])
+                    .map_err(database_error)?;
+            }
+            for (id, path, steam_path) in [
+                ("hidden", hidden.clone(), None),
+                ("unmeasured", root.join("unmeasured"), None),
+                ("steam", root.join("other"), Some(steam.to_string_lossy())),
+            ] {
+                c.execute("INSERT INTO games (id, automatic_name, installation_root, steam_install_path) VALUES (?1, ?1, ?2, ?3)", params![id, path.to_string_lossy(), steam_path])
+                    .map_err(database_error)?;
+            }
+            c.execute("INSERT INTO hidden_games (game_id) VALUES ('hidden'), ('steam')", []).map_err(database_error)?;
+            Ok(())
+        }).unwrap();
+        let generation = state.generation.load(Ordering::Acquire);
+        for (id, path, bytes) in [("hidden", &hidden, 10), ("steam", &steam, 100)] {
+            state.store(
+                id,
+                path,
+                Measurement {
+                    bytes,
+                    partial: false,
+                },
+                generation,
+            );
+        }
+        let rows = database.library_game_rows().unwrap();
+        assert_eq!(state.snapshot(&game_folders(&rows)).games.len(), 2);
+        let usages = library_usages(&database, &state).unwrap();
+        assert_eq!(
+            usages,
+            [
+                library_usage("a", None, &[(10, false)], 2),
+                library_usage("z", None, &[], 0),
+            ]
+        );
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
