@@ -30,8 +30,17 @@ export class ExpandingSurface {
 
     $effect(() => {
       if (!this.open) return;
+      const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      const settle = () => {
+        if (!preference?.matches) return;
+        for (const animation of this.panel?.getAnimations() ?? []) animation.finish();
+      };
+      preference?.addEventListener?.("change", settle);
       window.addEventListener("resize", this.dismiss);
-      return () => window.removeEventListener("resize", this.dismiss);
+      return () => {
+        preference?.removeEventListener?.("change", settle);
+        window.removeEventListener("resize", this.dismiss);
+      };
     });
   }
 
@@ -62,7 +71,7 @@ export class ExpandingSurface {
       return;
     }
     this.closing = true;
-    const animation = this.panel.animate([{ height: `${this.panel.offsetHeight}px` }, this.#collapsed], { duration: popoverDuration, easing: popoverEasing, fill: "forwards" });
+    const animation = this.panel.animate([{ height: `${this.panel.offsetHeight}px` }, this.#collapsed], { duration: popoverDuration * 0.75, easing: popoverEasing, fill: "forwards" });
     animation.onfinish = this.dismiss;
   };
 

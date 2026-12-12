@@ -107,7 +107,7 @@
       {#if $notifications.length === 0}
         <p class="px-4 pt-4 pb-6 text-center text-sm text-legio-fg-subtle">{t("Nessuna notifica in questa sessione.", $language)}</p>
       {:else}
-        <ol class="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2 pb-2">
+        <ol class="flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
           {#each $notifications as entry (entry.id)}
             {@const tone = noticeTones[entry.tone]}
             {@const technical = technicalDetail(entry.message, entry.detail)}

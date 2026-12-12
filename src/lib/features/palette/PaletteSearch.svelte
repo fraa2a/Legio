@@ -74,7 +74,7 @@
       return;
     }
     closing = true;
-    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration: popoverDuration, easing: popoverEasing, fill: "forwards" });
+    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration: popoverDuration * 0.75, easing: popoverEasing, fill: "forwards" });
     animation.onfinish = () => {
       open = false;
       closing = false;
@@ -146,7 +146,7 @@
       tabindex="-1"
       aria-label={t("Risultati", $language)}
       onpointerdown={(event) => event.preventDefault()}
-      class="absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-b-card border-t border-legio-line-subtle p-1 {openSurface}"
+      class="absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-b-card border-t border-legio-line-subtle p-1 {openSurface}"
     >
       {#each results as entry, index (entry.id)}
         <button
