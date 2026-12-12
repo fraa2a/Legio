@@ -9,7 +9,10 @@
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
   import { launchStateByGame, launchStates } from "../../stores/launch";
-  import { openGame, selectSection } from "../../stores/navigation";
+  import { activeSection, openGame, playtimeRecapOpen, selectSection } from "../../stores/navigation";
+  import { appInfo } from "../../stores/app-info";
+  import { settings } from "../../stores/settings";
+  import { markStartup } from "../../utils/startup-metrics";
   import { playtime, recentGameIds } from "../../stores/playtime";
   import GameCard from "../library/GameCard.svelte";
   import GameSettingsDialog from "../library/GameSettingsDialog.svelte";
@@ -25,6 +28,12 @@
   const loading = $derived(($games.status === 'idle' || $games.status === 'loading' || $playtime.status === 'idle' || $playtime.status === 'loading') && lastPlayed === null);
 
   onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
+
+  $effect(() => {
+    if ($activeSection === "home" && !$playtimeRecapOpen && !$settings.data.launchInLibrary
+      && $appInfo.data.startupLaunchGameId === null && !loading
+      && ($games.status === "ready" || $games.status === "empty")) markStartup("route-usable");
+  });
 </script>
 
 <div class="@container flex h-full min-h-0 flex-col gap-2.5">

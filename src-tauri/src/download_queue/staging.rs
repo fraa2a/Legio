@@ -262,14 +262,15 @@ pub(crate) fn schedule_installations<R: Runtime>(app: &AppHandle<R>) {
 pub(super) fn recover_staging(
     queue: &DownloadQueueState,
     database: &Database,
-) -> Result<(), String> {
-    for id in store::ids_with_status(database, DownloadStatus::Staging)? {
+) -> Result<usize, String> {
+    let ids = store::ids_with_status(database, DownloadStatus::Staging)?;
+    for id in &ids {
         let recovered = (|| {
-            let stage = queue.path(&id, "stage")?;
+            let stage = queue.path(id, "stage")?;
             finalize_install::remove_stage_directory(&stage)?;
-            let files = match stored_layout(database, &id)? {
-                Some(layout) => queue.part_paths(&id, &layout)?,
-                None => vec![queue.path(&id, "archive")?],
+            let files = match stored_layout(database, id)? {
+                Some(layout) => queue.part_paths(id, &layout)?,
+                None => vec![queue.path(id, "archive")?],
             };
             Ok::<_, String>(if files.iter().all(|file| file.is_file()) {
                 DownloadStatus::Downloaded
@@ -281,9 +282,9 @@ pub(super) fn recover_staging(
             Ok(next) => (next, None),
             Err(error) => (DownloadStatus::Failed, Some(error)),
         };
-        store::end_staging(database, &id, next, error.as_deref())?;
+        store::end_staging(database, id, next, error.as_deref())?;
     }
-    Ok(())
+    Ok(ids.len())
 }
 
 #[cfg(test)]

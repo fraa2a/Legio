@@ -635,34 +635,68 @@ impl TransferRecorder for StoreRecorder {
     }
 }
 
-fn recover_on_start(app: &AppHandle) -> Result<(), String> {
+fn recover_on_start(
+    app: &AppHandle,
+    timings: &mut crate::startup_recovery::RecoveryTimings,
+) -> Result<usize, String> {
+    use crate::startup_recovery::{RecoveryTimings, completed};
+
     let database = app.state::<DatabaseState>();
     let database = database.database()?;
     let queue = app.state::<DownloadQueueState>();
     // Each step runs even when an earlier one failed.
-    let errors: Vec<String> = [
-        clean_cancelled(&queue, database),
-        recover_staging(&queue, database),
-        crate::overlay_update::recover(database),
-        app.path()
-            .app_data_dir()
-            .map_err(|error| format!("Could not locate app data: {error}"))
-            .and_then(|data_dir| database.storage_root(&data_dir))
-            .and_then(|storage| finalize_install::recover(database, &storage)),
-        recover(database),
-    ]
-    .into_iter()
-    .filter_map(Result::err)
-    .collect();
+    let results = [
+        RecoveryTimings::measure(
+            Some(timings),
+            "cancelled_downloads",
+            || clean_cancelled(&queue, database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "download_staging",
+            || recover_staging(&queue, database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "overlay_update",
+            || crate::overlay_update::recover(database),
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "install_finalization",
+            || {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|error| format!("Could not locate app data: {error}"))
+                    .and_then(|data_dir| database.storage_root(&data_dir))
+                    .and_then(|storage| finalize_install::recover(database, &storage))
+            },
+            completed,
+        ),
+        RecoveryTimings::measure(
+            Some(timings),
+            "requeue_downloads",
+            || recover(database),
+            completed,
+        ),
+    ];
+    let count = results.iter().map(completed).sum();
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {
-        Ok(())
+        Ok(count)
     } else {
         Err(errors.join("; "))
     }
 }
 
-pub fn start(app: AppHandle) -> Result<(), String> {
-    let recovered = recover_on_start(&app);
+pub(crate) fn start(
+    app: AppHandle,
+    timings: &mut crate::startup_recovery::RecoveryTimings,
+) -> Result<usize, String> {
+    let recovered = recover_on_start(&app, timings);
     // Claims may only start once interrupted transfers have been reset.
     app.state::<DownloadQueueState>()
         .starting

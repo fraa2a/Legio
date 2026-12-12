@@ -595,8 +595,9 @@ pub(crate) fn retry(database: &Database, data_dir: &Path, id: &str) -> Result<()
     finalize(database, data_dir, id, &intent.executable.to_string_lossy())
 }
 
-pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<(), String> {
+pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<usize, String> {
     let ids = store::ids_with_status(database, DownloadStatus::Finalizing)?;
+    let count = ids.len();
     for id in ids {
         let result =
             load_intent(database, data_dir, &id).and_then(|intent| finish(database, &intent));
@@ -610,8 +611,7 @@ pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<(), String
             }
         }
     }
-    recover_cleanup(database, data_dir)?;
-    Ok(())
+    Ok(count + recover_cleanup(database, data_dir)?)
 }
 
 fn staged_download_directory(
@@ -649,8 +649,9 @@ fn staged_download_directory(
     Ok((expected_stage, name))
 }
 
-fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
+fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String> {
     let ids = store::uncleaned_installs(database)?;
+    let count = ids.len();
     for id in ids {
         let id = Uuid::parse_str(&id)
             .map_err(|_| "Stored download ID is invalid".to_owned())?
@@ -693,7 +694,7 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<(), String> {
             crate::application_log::failure("recover_install_cleanup", error);
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 pub(crate) fn create_install_shortcut<R: tauri::Runtime>(

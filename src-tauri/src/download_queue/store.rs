@@ -343,15 +343,14 @@ pub(super) fn finish(
 }
 
 /// Requeues transfers interrupted by the previous run.
-pub(super) fn recover(database: &Database) -> Result<(), String> {
+pub(super) fn recover(database: &Database) -> Result<usize, String> {
     database.with_connection(|connection| {
         connection
             .execute(
                 "UPDATE downloads SET status = ?1, speed_bps = 0, eta_seconds = NULL WHERE status = ?2",
                 params![DownloadStatus::Queued, DownloadStatus::Downloading],
             )
-            .map_err(database_error)?;
-        Ok(())
+            .map_err(database_error)
     })
 }
 

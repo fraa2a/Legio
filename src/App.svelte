@@ -32,6 +32,7 @@
   import ShortcutsDialog from "./lib/features/shortcuts/ShortcutsDialog.svelte";
   import { closeSettings, settingsOpen } from "./lib/stores/navigation";
   import { settings } from "./lib/stores/settings";
+  import { onboarding } from "./lib/stores/onboarding";
   import { databaseFailure } from "./lib/stores/database-recovery";
   import { updateState } from "./lib/services/app-updater";
   import { startPeriodicChecks } from "./lib/services/update-schedule";
@@ -43,6 +44,7 @@
   import { startArtworkDisplayTracking } from "./lib/services/artwork-display";
   import { applicationErrorStack, describeApplicationError, logApplicationEvent } from "./lib/services/application-log";
   import { allowsNativeContextMenu } from "./lib/utils/context-menu";
+  import { markStartup } from "./lib/utils/startup-metrics";
 
   const mediaActive = derived([windowVisible, hasRunningGame], ([$visible, $running]) => $visible && !$running);
   const backgroundActive = derived([windowActive, hasRunningGame], ([$active, $running]) => $active && !$running);
@@ -81,6 +83,12 @@
   $effect(() => {
     applyAppearance(document.documentElement, theme, appearance, $prefersDark,
       isHyprland($appInfo.data), gameAccent);
+  });
+
+  $effect(() => {
+    if ($databaseFailure.status !== "ready") return;
+    if ($databaseFailure.data !== null || ($settings.status === "ready" && $appInfo.status === "ready"
+      && !$settings.data.onboardingCompleted && $onboarding.draft !== null)) markStartup("route-usable");
   });
 
   function blockContextMenu(event: MouseEvent) {

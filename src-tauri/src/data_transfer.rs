@@ -481,11 +481,11 @@ fn replace_with_import(data_dir: &Path, staged: &Path) -> Result<String, String>
 }
 
 /// Applies an import staged by the previous run. Runs before the database opens.
-pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<(), String> {
+pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<bool, String> {
     let root = data_dir.join(IMPORT_DIRECTORY);
     let ready = root.join(READY_DIRECTORY);
     if !exists(&ready) {
-        return Ok(());
+        return Ok(false);
     }
     // Renamed first so an interrupted apply is never repeated at the next start.
     let applying = root.join(APPLYING_DIRECTORY);
@@ -501,7 +501,7 @@ pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<(), String> {
                 "data_import",
                 &format!("Applied the staged import (previous database: {kept_as})"),
             );
-            Ok(())
+            Ok(true)
         }
         Err(error) => {
             crate::application_log::failure("data_import", &error);

@@ -9,6 +9,7 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import type { LibrarySortKey, LibraryViewMode, LibraryViewPreferences } from "../../services/local-state";
   import { games } from "../../stores/games";
+  import { markStartup } from "../../utils/startup-metrics";
   import { addGameDialogOpen, libraryPortrait, libraryQuery, libraryView, updateLibraryView } from "../../stores/library-ui";
   import { libraryOrganization, organizationByGame, setFavorite } from "../../stores/library-organization";
   import { launchStateByGame } from "../../stores/launch";
@@ -62,6 +63,11 @@
   const listStatus = $derived(
     $steamLibrary.importing && $games.data.length === 0 ? "loading" : $games.status,
   );
+
+  $effect(() => {
+    if ($activeSection === "library" && $selectedGameId === null
+      && (listStatus === "ready" || listStatus === "empty")) markStartup("route-usable");
+  });
 
   function reportError(error: unknown): void {
     showToast(toMessage(error), "error");

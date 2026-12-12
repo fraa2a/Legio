@@ -35,6 +35,7 @@
   import { showToast } from "../../stores/toast";
   import { libraryOrganization, organizationByGame, setFavorite } from "../../stores/library-organization";
   import { collectionMembership, libraryEntries } from "./library-organize";
+  import { markStartup } from "../../utils/startup-metrics";
 
   let { gameId }: { gameId: string } = $props();
 
@@ -81,6 +82,7 @@
 
   $effect(() => {
     if ($selectedGameId !== null && game === null && !gameSettingsOpen) closeGame();
+    if ($selectedGameId === gameId && game !== null) markStartup("route-usable");
   });
 
   $effect(() => {

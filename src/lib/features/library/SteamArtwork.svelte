@@ -17,6 +17,7 @@
   import { artworkDisplayWidth } from "../../stores/artwork-display";
   import { isArtworkCancelled, type ArtworkWork } from "../../services/artwork-work";
   import { logApplicationEvent } from "../../services/application-log";
+  import { markStartupCover } from "../../utils/startup-metrics";
 
   let {
     steamAppId,
@@ -66,6 +67,12 @@
   const visibleWarning = $derived(publishedImage ? publishedImage.cacheWarning : warning);
   const displayedUrl = $derived(candidateUrl === failedUrl ? null : candidateUrl);
 
+  function imageLoaded(event: Event): void {
+    const image = event.currentTarget as HTMLImageElement;
+    if (asset !== "logo" && asset !== "screenshot" && asset !== "client_icon") markStartupCover(image);
+    onLoad?.(image, steamAppId);
+  }
+
   function imageFailed(event: Event): void {
     failedUrl = (event.currentTarget as HTMLImageElement).src;
     error = "Artwork display failed";
@@ -98,7 +105,7 @@
 </script>
 
 {#if displayedUrl !== null}
-  <img draggable="false" src={displayedUrl} {alt} class={className} onerror={imageFailed} onload={(event) => onLoad?.(event.currentTarget as HTMLImageElement, steamAppId)} in:fade={{ duration: cached !== undefined || fromCache ? 0 : fadeDuration }} />
+  <img draggable="false" src={displayedUrl} {alt} class={className} onerror={imageFailed} onload={imageLoaded} in:fade={{ duration: cached !== undefined || fromCache ? 0 : fadeDuration }} />
 {:else if placeholder !== undefined}
   {@render placeholder()}
 {:else if error !== null || (candidateUrl !== null && candidateUrl === failedUrl)}

@@ -21,6 +21,7 @@ import { checkForAppUpdate } from "./app-updater";
 import { databaseFailure } from "./database-recovery";
 import { announceInstalledVersion } from "./update-notes";
 import { toMessage } from "../utils/errors";
+import { markStartup } from "../utils/startup-metrics";
 
 let steamScanTimer: ReturnType<typeof setInterval> | null = null;
 let startupWarningsShown = false;
@@ -145,4 +146,5 @@ export async function hydrateApp(): Promise<void> {
   await startModLinks();
   void loadChangelog();
   await Promise.all([checkConnectivity(), refreshSource()]);
+  markStartup("hydrate-complete");
 }

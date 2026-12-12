@@ -785,13 +785,14 @@ fn recover_transfer(database: &Database, intent: &TransferIntent) -> Result<(), 
     }
 }
 
-pub(crate) fn recover(database: &Database) -> Result<(), String> {
-    for intent in pending_transfers(database, None)? {
-        if let Err(error) = recover_transfer(database, &intent) {
+pub(crate) fn recover(database: &Database) -> Result<usize, String> {
+    let intents = pending_transfers(database, None)?;
+    for intent in &intents {
+        if let Err(error) = recover_transfer(database, intent) {
             crate::application_log::failure("recover_game_transfer", error);
         }
     }
-    Ok(())
+    Ok(intents.len())
 }
 
 pub(crate) fn ensure_launchable(database: &Database, game: &str) -> Result<(), String> {

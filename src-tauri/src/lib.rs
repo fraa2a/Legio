@@ -219,7 +219,14 @@ fn run_application(
             setup_links(app)?;
             let app_data_dir = app.path().app_data_dir()?;
             gofile::initialize(app_data_dir.clone());
-            let import_failure = data_transfer::apply_staged_import(&app_data_dir).err();
+            let mut recovery_timings = startup_recovery::RecoveryTimings::default();
+            let import_failure = startup_recovery::RecoveryTimings::measure(
+                Some(&mut recovery_timings),
+                "staged_import",
+                || data_transfer::apply_staged_import(&app_data_dir),
+                |result| usize::from(matches!(result, Ok(true))),
+            )
+            .err();
             app.manage(data_transfer::ImportFailure(import_failure));
             let database = database::DatabaseState::new(Ok(app_data_dir.clone()));
             // A database that cannot open or migrate starts the recovery screen instead of failing.
@@ -284,7 +291,7 @@ fn run_application(
                 game_id: shortcut_game_id.clone(),
                 error: std::sync::Mutex::new(None),
             });
-            startup_recovery::start(app.handle().clone());
+            startup_recovery::start(app.handle().clone(), recovery_timings);
             if let Some(game_id) = shortcut_game_id {
                 launch_shortcut(app.handle(), game_id);
             }

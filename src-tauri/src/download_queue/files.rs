@@ -155,11 +155,12 @@ pub(super) fn remove_cancelled_files(
 pub(super) fn clean_cancelled(
     queue: &DownloadQueueState,
     database: &Database,
-) -> Result<(), String> {
-    for id in store::ids_with_status(database, DownloadStatus::Cancelled)? {
-        if let Err(error) = remove_cancelled_files(queue, &id, false) {
-            store::set_error_in(database, &id, DownloadStatus::Cancelled, &error)?;
+) -> Result<usize, String> {
+    let ids = store::ids_with_status(database, DownloadStatus::Cancelled)?;
+    for id in &ids {
+        if let Err(error) = remove_cancelled_files(queue, id, false) {
+            store::set_error_in(database, id, DownloadStatus::Cancelled, &error)?;
         }
     }
-    Ok(())
+    Ok(ids.len())
 }

@@ -420,11 +420,12 @@ pub(crate) fn apply(
     crate::finalize_install::cleanup_stage(database, &job, &archive_stage)
 }
 
-pub(crate) fn recover(database: &Database) -> Result<(), String> {
+pub(crate) fn recover(database: &Database) -> Result<usize, String> {
     let records: Vec<(String,String,String,String,String,bool)> = database.with_connection(|connection| {
         let mut query = connection.prepare("SELECT job_id, game_id, target, backup, manifest, committed FROM game_update_journals").map_err(database_error)?;
         query.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).map_err(database_error)?.collect::<Result<_,_>>().map_err(database_error)
     })?;
+    let count = records.len();
     for (job, game, target, backup, manifest, committed) in records {
         let result = (|| -> Result<(), String> {
             let parsed = uuid::Uuid::parse_str(&job)
@@ -463,7 +464,7 @@ pub(crate) fn recover(database: &Database) -> Result<(), String> {
             crate::application_log::failure("recover_game_update", error);
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 #[cfg(test)]
