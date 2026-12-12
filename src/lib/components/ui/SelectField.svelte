@@ -89,7 +89,13 @@
     });
     if (listbox === null) return;
     const selected = listbox.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
-    (selected ?? listbox.querySelector<HTMLButtonElement>('[role="option"]'))?.focus({ preventScroll: true });
+    const option = selected ?? listbox.querySelector<HTMLButtonElement>('[role="option"]');
+    if (!option) return;
+    option.focus({ preventScroll: true });
+    const offset = option.getBoundingClientRect().top - listbox.getBoundingClientRect().top;
+    if (offset < 0 || offset + option.offsetHeight > listbox.clientHeight) {
+      listbox.scrollTop += offset - (listbox.clientHeight - option.offsetHeight) / 2;
+    }
   }
 
   function choose(next: T): void {
@@ -153,7 +159,7 @@
       style:right="auto"
       style:width="{optionsWidth}px"
       style:max-height="{optionsMaxHeight}px"
-      class="fixed z-50 m-0 overflow-auto border-legio-line-subtle p-1 {listShape} {listBorder} {openSurface}"
+      class="fixed z-50 m-0 overflow-auto overscroll-contain border-legio-line-subtle p-1 {listShape} {listBorder} {openSurface}"
     >
       {#each options as option (option.value)}
         <button

@@ -84,6 +84,7 @@
   onDestroy(() => {
     cancelAnimationFrame(openFrame);
     if (closeTimer !== undefined) clearTimeout(closeTimer);
+    if (dialog?.open) dialog.close();
   });
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -100,7 +101,7 @@
   data-visible="false"
   class="legio-dialog m-auto {widthClass} max-w-[calc(100vw-2rem)] rounded-panel bg-zinc-900 text-legio-fg shadow-2xl shadow-black/40 backdrop:bg-black/70 light:bg-zinc-50 {flush
     ? size === 'large' ? 'h-[min(48rem,calc(100dvh-3rem))] overflow-hidden' : 'h-[min(40rem,calc(100dvh-3rem))] overflow-hidden'
-    : 'max-h-[calc(100dvh-3rem)] overflow-y-auto'}"
+    : 'max-h-[calc(100dvh-3rem)] overflow-y-auto overscroll-contain'}"
   oncancel={(event) => {
     event.preventDefault();
     close();

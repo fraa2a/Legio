@@ -64,7 +64,7 @@
   aria-label={icon ? label : undefined}
   aria-pressed={pressed}
   onclick={onClick}
-  class="inline-flex items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 {sizeClass} {shapeClass} {variantClass} {className}"
+  class="inline-flex items-center justify-center transition-[background-color,color,border-color,filter,scale] duration-(--legio-motion-fast) ease-out enabled:active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50 {sizeClass} {shapeClass} {variantClass} {className}"
 >
   {@render children?.()}
   {#if !icon}{label}{/if}
