@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::source_catalog::{self, SourceCatalog, SourceFormat};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, Runtime};
 
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
 
 const STALE_SECONDS: i64 = 24 * 60 * 60;
 const MAX_SOURCES: i64 = 16;
+const NO_SOURCE_REVISION: &str = "none";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,8 @@ pub struct InstalledSource {
 #[serde(rename_all = "camelCase")]
 pub struct SourceSnapshot {
     pub manifest: Option<Arc<Manifest>>,
+    pub content_revision: String,
+    pub availability_revision: String,
     pub cached_at: Option<i64>,
     pub stale: bool,
     pub warning: Option<String>,
@@ -44,6 +48,8 @@ pub struct SourceSnapshot {
 #[derive(Clone)]
 pub(crate) struct CachedSource {
     pub manifest: Arc<Manifest>,
+    content_revision: String,
+    availability_revision: String,
     pub fetched_at: i64,
     pub warning: Option<String>,
     pub(crate) rows: Arc<Vec<SourceRow>>,
@@ -97,10 +103,43 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
         .collect()
 }
 
-fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
-    if rows.is_empty() {
-        return None;
+fn content_revision(manifest: &Manifest) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
+    // Merge orders the entries; list lengths distinguish the two trust groups.
+    for entries in [&manifest.verified, &manifest.unverified] {
+        hash.update((entries.len() as u64).to_le_bytes());
+        for entry in entries {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, entry)
+                .map_err(|error| format!("Could not encode source revision: {error}"))?;
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(&bytes);
+        }
     }
+    Ok(crate::sha256::hex(&hash.finalize()))
+}
+
+fn availability_revision(manifest: &Manifest) -> String {
+    // Verified releases take precedence in the catalog, regardless of other releases.
+    let availability: BTreeMap<_, _> = manifest
+        .unverified
+        .iter()
+        .map(|entry| (entry.steam_app_id, false))
+        .chain(manifest.verified.iter().map(|entry| (entry.steam_app_id, true)))
+        .collect();
+    let mut hash = Sha256::new();
+    for (app_id, verified) in availability {
+        hash.update(app_id.to_le_bytes());
+        hash.update([u8::from(verified)]);
+    }
+    crate::sha256::hex(&hash.finalize())
+}
+
+fn merge(rows: &[SourceRow]) -> Result<Option<CachedSource>, String> {
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
     let mut entries = BTreeMap::new();
     let mut conflicts = false;
     for row in rows {
@@ -131,7 +170,7 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
         schema_version: 2,
         name: None,
         support_game_updates: false,
-        generated_at: rows[0].manifest.generated_at.clone(),
+        generated_at: first.manifest.generated_at.clone(),
         verified: Vec::new(),
         unverified: Vec::new(),
     };
@@ -144,10 +183,12 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
             manifest.unverified.push(entry);
         }
     }
-    Some(CachedSource {
+    Ok(Some(CachedSource {
         rows: Arc::new(rows.to_vec()),
+        content_revision: content_revision(&manifest)?,
+        availability_revision: availability_revision(&manifest),
         manifest: Arc::new(manifest),
-        fetched_at: rows.iter().map(|row| row.fetched_at).min()?,
+        fetched_at: rows.iter().fold(first.fetched_at, |oldest, row| oldest.min(row.fetched_at)),
         warning: if conflicts {
             Some("Conflicting releases were omitted. Review the installed sources.".to_owned())
         } else if rows.iter().any(|row| row.warning.is_some()) {
@@ -158,7 +199,7 @@ fn merge(rows: &[SourceRow]) -> Option<CachedSource> {
         } else {
             None
         },
-    })
+    }))
 }
 
 pub(crate) fn cached(database: &Database) -> Result<Option<CachedSource>, String> {
@@ -167,7 +208,7 @@ pub(crate) fn cached(database: &Database) -> Result<Option<CachedSource>, String
         .lock()
         .map_err(|_| "Source cache is unavailable".to_owned())?;
     if cache.is_none() {
-        *cache = merge(&rows(database)?);
+        *cache = merge(&rows(database)?)?;
     }
     Ok(cache.clone())
 }
@@ -208,6 +249,8 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
     let warning = cache.as_ref().and_then(|cache| cache.warning.clone());
     Ok(SourceSnapshot {
         manifest: cache.as_ref().map(|cache| cache.manifest.clone()),
+        content_revision: cache.as_ref().map_or_else(|| NO_SOURCE_REVISION.to_owned(), |cache| cache.content_revision.clone()),
+        availability_revision: cache.as_ref().map_or_else(|| NO_SOURCE_REVISION.to_owned(), |cache| cache.availability_revision.clone()),
         cached_at: cache.as_ref().map(|cache| cache.fetched_at),
         stale: warning.is_some() || sources.iter().any(|source| source.stale),
         warning,
@@ -937,5 +980,160 @@ mod tests {
         assert!(!is_stale(100, 101));
         assert!(is_stale(100, 100 + STALE_SECONDS));
         assert!(is_stale(100, 99));
+    }
+
+    #[test]
+    fn freshness_refresh_keeps_revisions_stable() {
+        let (directory, database) = database();
+        let empty = snapshot(&database, 100).unwrap();
+        assert_eq!(empty.content_revision, NO_SOURCE_REVISION);
+        assert_eq!(empty.availability_revision, NO_SOURCE_REVISION);
+        let serialized = serde_json::to_value(&empty).unwrap();
+        assert_eq!(serialized["contentRevision"], NO_SOURCE_REVISION);
+        assert_eq!(serialized["availabilityRevision"], NO_SOURCE_REVISION);
+
+        insert(
+            &database,
+            "https://example.invalid/one.json",
+            valid(400),
+            100,
+        )
+        .unwrap();
+        let initial = snapshot(&database, 101).unwrap();
+        assert_ne!(initial.content_revision, NO_SOURCE_REVISION);
+        assert_ne!(initial.availability_revision, NO_SOURCE_REVISION);
+        assert!(!initial.stale);
+
+        let stale = snapshot(&database, 100 + STALE_SECONDS).unwrap();
+        assert!(stale.stale);
+        assert_eq!(stale.content_revision, initial.content_revision);
+        assert_eq!(stale.availability_revision, initial.availability_revision);
+
+        let id = initial.sources[0].id.clone();
+        let mut refreshed_manifest = valid(400);
+        refreshed_manifest.generated_at = "2026-09-23T00:00:00Z".to_owned();
+        update(
+            &database,
+            &id,
+            Ok(refreshed_manifest),
+            100 + STALE_SECONDS + 50,
+        )
+        .unwrap();
+        let refreshed = snapshot(&database, 100 + STALE_SECONDS + 51).unwrap();
+        assert!(!refreshed.stale);
+        assert_ne!(refreshed.cached_at, initial.cached_at);
+        assert_eq!(refreshed.content_revision, initial.content_revision);
+        assert_eq!(
+            refreshed.availability_revision,
+            initial.availability_revision
+        );
+
+        update(
+            &database,
+            &id,
+            Err("Offline".to_owned()),
+            100 + STALE_SECONDS + 60,
+        )
+        .unwrap();
+        let failed = snapshot(&database, 100 + STALE_SECONDS + 61).unwrap();
+        assert!(failed.stale);
+        assert_eq!(failed.content_revision, initial.content_revision);
+        assert_eq!(failed.availability_revision, initial.availability_revision);
+
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn release_content_change_preserves_availability_revision() {
+        let (directory, database) = database();
+        insert(
+            &database,
+            "https://example.invalid/one.json",
+            valid(400),
+            100,
+        )
+        .unwrap();
+        let initial = snapshot(&database, 101).unwrap();
+        let id = initial.sources[0].id.clone();
+
+        let mut updated = valid(400);
+        updated.verified[0].release.version = "2".to_owned();
+        updated.verified[0].download.url = "https://example.invalid/b.zip".to_owned();
+        update(&database, &id, Ok(updated.clone()), 102).unwrap();
+        let after_url_change = snapshot(&database, 103).unwrap();
+        assert_ne!(after_url_change.content_revision, initial.content_revision);
+        assert_eq!(
+            after_url_change.availability_revision,
+            initial.availability_revision
+        );
+
+        // Verified still takes precedence over an added unverified release for the same app.
+        let mut extra = valid(400).verified.remove(0);
+        extra.download.url = "https://example.invalid/unverified.zip".to_owned();
+        extra.download.sha256 = None;
+        updated.unverified.push(extra);
+        update(&database, &id, Ok(updated), 104).unwrap();
+        let after_extra = snapshot(&database, 105).unwrap();
+        assert_ne!(
+            after_extra.content_revision,
+            after_url_change.content_revision
+        );
+        assert_eq!(
+            after_extra.availability_revision,
+            initial.availability_revision
+        );
+
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn availability_change_moves_both_revisions() {
+        let (directory, database) = database();
+        insert(
+            &database,
+            "https://example.invalid/one.json",
+            valid(400),
+            100,
+        )
+        .unwrap();
+        let initial = snapshot(&database, 101).unwrap();
+        let id = initial.sources[0].id.clone();
+
+        // Moving an app from verified to unverified changes its catalog availability.
+        let mut unverified = valid(400);
+        let mut entry = unverified.verified.remove(0);
+        entry.download.sha256 = None;
+        unverified.unverified.push(entry);
+        update(&database, &id, Ok(unverified), 102).unwrap();
+        let after_trust_change = snapshot(&database, 103).unwrap();
+        assert_ne!(
+            after_trust_change.content_revision,
+            initial.content_revision
+        );
+        assert_ne!(
+            after_trust_change.availability_revision,
+            initial.availability_revision
+        );
+
+        update(&database, &id, Ok(valid(401)), 104).unwrap();
+        let after_app_change = snapshot(&database, 105).unwrap();
+        assert_ne!(
+            after_app_change.content_revision,
+            after_trust_change.content_revision
+        );
+        assert_ne!(
+            after_app_change.availability_revision,
+            after_trust_change.availability_revision
+        );
+
+        remove(&database, &id).unwrap();
+        let removed = snapshot(&database, 106).unwrap();
+        assert_eq!(removed.content_revision, NO_SOURCE_REVISION);
+        assert_eq!(removed.availability_revision, NO_SOURCE_REVISION);
+
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

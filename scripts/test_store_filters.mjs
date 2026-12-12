@@ -27,7 +27,7 @@ test("store controls combine filters and reset pagination when either choice cha
   globalThis.storeFilterFixture = {
     catalog: writable({ results, total: 120, status: "ready", refreshing: false, error: null, nextOffset: null }),
     settings: writable({ data: { storeSort: "relevance", storeAvailability: "all" }, status: "ready" }),
-    source: writable({ data: { manifest: null, warning: null } }),
+    source: writable({ data: { manifest: null, contentRevision: "none", availabilityRevision: "none", warning: null } }),
     query: writable("portal"),
     search: (...args) => calls.push(args), more: (...args) => more.push(args),
     releases: (_manifest, id) => {
@@ -112,7 +112,7 @@ test("store controls combine filters and reset pagination when either choice cha
     await choose("Disponibilità", "Solo disponibili");
     assert.deepEqual(calls.at(-1), ["portal", { sort: "name_desc", availability: "available" }]);
     assert.deepEqual(get(globalThis.storeFilterFixture.settings).data, { storeSort: "name_desc", storeAvailability: "available" });
-    globalThis.storeFilterFixture.source.set({ data: { manifest: { verified: [], unverified: [] }, warning: null } });
+    globalThis.storeFilterFixture.source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", warning: null } });
     await searchDelay();
     assert.deepEqual(calls.at(-1), ["portal", { sort: "name_desc", availability: "available" }]);
     globalThis.storeFilterFixture.catalog.set({ results, total: 120, status: "ready", refreshing: false, error: "Offline", nextOffset: null });
@@ -134,4 +134,105 @@ test("store controls combine filters and reset pagination when either choice cha
     assert.ok(target.querySelector('[role="status"][aria-busy="true"]'), "loading shows skeletons without cached games");
   } finally { await unmount(barInstance); await unmount(instance); bar.remove(); target.remove(); }
   assert.equal(get(titleBarContent), null, "the filter menu leaves the title bar with the page");
+});
+
+test("store keeps pagination on freshness refresh and resets on revision changes", async () => {
+  const calls = [];
+  const results = Array.from({ length: 80 }, (_, index) => ({ steamAppId: 80 - index, name: `Game ${80 - index}`, availability: "verified" }));
+  globalThis.storeRevisionFixture = {
+    catalog: writable({ results, total: 80, status: "ready", refreshing: false, error: null, nextOffset: null }),
+    settings: writable({ data: { storeSort: "relevance", storeAvailability: "all" }, status: "ready" }),
+    source: writable({
+      data: {
+        manifest: { verified: [], unverified: [] },
+        contentRevision: "content-1",
+        availabilityRevision: "avail-1",
+        cachedAt: 100,
+        stale: true,
+        warning: null,
+      },
+    }),
+    query: writable("portal"),
+    search: (...args) => calls.push(args),
+    more: () => {},
+    releases: () => [],
+  };
+  const stores = import.meta.resolve("svelte/store");
+  const mocks = {
+    "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(stores)}; export const language = writable("it"); export const t = (value, language, values = []) => value.replace(/\\{(\\d+)\\}/g, (_, index) => String(values[index] ?? ""));`),
+    "src/lib/stores/catalog": dataModule("export const catalog = globalThis.storeRevisionFixture.catalog; export const runCatalogSearch = (...args) => globalThis.storeRevisionFixture.search(...args); export const loadMoreCatalog = (...args) => globalThis.storeRevisionFixture.more(...args);"),
+    "src/lib/stores/library-ui": dataModule("export const storeQuery = globalThis.storeRevisionFixture.query;"),
+    "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(stores)}; export const source = globalThis.storeRevisionFixture.source; export const sourceRefreshError = writable(null); export const refreshSource = async () => {};`),
+    "src/lib/stores/settings": dataModule(`export const settings = globalThis.storeRevisionFixture.settings; export const updateSettings = async () => {};`),
+    "src/lib/stores/navigation": dataModule(`import { writable } from ${JSON.stringify(stores)}; export const activeSection = writable("store"); export const selectedStoreGame = writable(null); export const openStoreGame = () => {};`),
+    "src/lib/stores/toast": dataModule("export const showToast = () => {};"),
+    "src/lib/features/store/source-status": dataModule("export const sourceReleasesFor = (...args) => globalThis.storeRevisionFixture.releases(...args);"),
+    "src/lib/features/store/StoreGameDetail.svelte": dataModule("export default function () {}"),
+  };
+  const { load, resolveImports } = createModuleLoader(mocks);
+  const card = '<script>let { steamAppId, name } = $props();</script><li data-id={steamAppId}>{name}</li>';
+  mocks["src/lib/features/store/StoreGameCard.svelte"] = dataModule(await resolveImports(compile(card, { generate: "client" }).js.code, "stub.svelte"));
+  const StoreView = (await import(await load("src/lib/features/store/StoreView.svelte"))).default;
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(StoreView, { target });
+  const nextPage = () => target.querySelector('button[aria-label="Pagina successiva"]').click();
+  const current = () => target.querySelector('nav button[aria-pressed="true"]')?.getAttribute("aria-label");
+  try {
+    await searchDelay();
+    assert.equal(calls.length, 1);
+    assert.equal(current(), "Pagina 1");
+
+    nextPage(); await settle();
+    nextPage(); await settle();
+    assert.equal(current(), "Pagina 3");
+
+    // Freshness-only refresh with a new manifest object must preserve pagination and skip search.
+    globalThis.storeRevisionFixture.source.set({
+      data: {
+        manifest: { verified: [], unverified: [] },
+        contentRevision: "content-1",
+        availabilityRevision: "avail-1",
+        cachedAt: 200,
+        stale: false,
+        warning: null,
+      },
+    });
+    await searchDelay();
+    assert.equal(current(), "Pagina 3", "freshness-only refresh must not reset pagination");
+    assert.equal(calls.length, 1, "freshness-only refresh must not re-run catalog search");
+
+    // Content-only change resets pagination and re-runs search.
+    globalThis.storeRevisionFixture.source.set({
+      data: {
+        manifest: { verified: [], unverified: [] },
+        contentRevision: "content-2",
+        availabilityRevision: "avail-1",
+        cachedAt: 201,
+        stale: false,
+        warning: null,
+      },
+    });
+    await searchDelay();
+    assert.equal(current(), "Pagina 1", "content revision change must reset pagination");
+    assert.equal(calls.length, 2, "content revision change must re-run catalog search");
+
+    nextPage(); await settle();
+    assert.equal(current(), "Pagina 2");
+
+    // Availability change resets pagination and re-runs search.
+    globalThis.storeRevisionFixture.source.set({
+      data: {
+        manifest: { verified: [], unverified: [] },
+        contentRevision: "content-3",
+        availabilityRevision: "avail-2",
+        cachedAt: 202,
+        stale: false,
+        warning: null,
+      },
+    });
+    await searchDelay();
+    assert.equal(current(), "Pagina 1", "availability revision change must reset pagination");
+    assert.equal(calls.length, 3, "availability revision change must re-run catalog search");
+  } finally { await unmount(instance); target.remove(); }
 });

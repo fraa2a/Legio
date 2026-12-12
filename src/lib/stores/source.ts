@@ -5,8 +5,18 @@ import { writable } from "svelte/store";
 import { createResource } from "./resource";
 import { invalidateCatalogAvailability } from "../services/catalog";
 
+const noSourceRevision = "none";
+
 export const source = createResource<SourceSnapshot>(
-  { manifest: null, cachedAt: null, stale: false, warning: null, sources: [] },
+  {
+    manifest: null,
+    contentRevision: noSourceRevision,
+    availabilityRevision: noSourceRevision,
+    cachedAt: null,
+    stale: false,
+    warning: null,
+    sources: [],
+  },
   getLegioSource,
   (snapshot) => snapshot.sources.length === 0,
 );
@@ -14,10 +24,16 @@ export const source = createResource<SourceSnapshot>(
 export const sourceRefreshError = writable<string | null>(null);
 export const sourceActionError = writable<string | null>(null);
 export const sourceBusy = writable(false);
-let previousManifest: SourceSnapshot["manifest"] = null;
+
+function availabilityKey(snapshot: SourceSnapshot): string | SourceSnapshot["manifest"] {
+  return snapshot.availabilityRevision ?? (snapshot.manifest === null ? noSourceRevision : snapshot.manifest);
+}
+
+let previousAvailability: string | SourceSnapshot["manifest"] = noSourceRevision;
 source.subscribe((snapshot) => {
-  if (snapshot.data.manifest !== previousManifest) {
-    previousManifest = snapshot.data.manifest;
+  const nextAvailability = availabilityKey(snapshot.data);
+  if (nextAvailability !== previousAvailability) {
+    previousAvailability = nextAvailability;
     invalidateCatalogAvailability();
   }
 });

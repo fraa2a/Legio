@@ -1,5 +1,6 @@
 import { get, writable } from "svelte/store";
 import { cachedCatalogSearch, refreshCatalogCached, refreshCatalogPage, rememberCatalogSearch, searchCatalog, type CatalogGame, type CatalogSearch, type CatalogOptions } from "../services/catalog";
+import type { SourceSnapshot } from "../services/legio-source";
 import { toMessage } from "../utils/errors";
 import type { LoadStatus } from "./resource";
 import { source } from "./source";
@@ -30,12 +31,32 @@ const initial: CatalogState = {
 
 export const catalog = writable<CatalogState>(initial);
 
+const noSourceRevision = "none";
+
+interface SourceRevision {
+  availability: string | SourceSnapshot["manifest"];
+  content: string | SourceSnapshot["manifest"];
+}
+
+function sourceRevisionOf(snapshot: SourceSnapshot): SourceRevision {
+  const fallback = snapshot.manifest === null ? noSourceRevision : snapshot.manifest;
+  return {
+    availability: snapshot.availabilityRevision ?? fallback,
+    content: snapshot.contentRevision ?? fallback,
+  };
+}
+
+function sameSourceRevision(left: SourceRevision, right: SourceRevision): boolean {
+  return left.availability === right.availability && left.content === right.content;
+}
+
 let requestId = 0;
-let previousManifest = get(source).data.manifest;
+let previousRevision = sourceRevisionOf(get(source).data);
 
 source.subscribe(({ data }) => {
-  if (data.manifest !== previousManifest) {
-    previousManifest = data.manifest;
+  const nextRevision = sourceRevisionOf(data);
+  if (!sameSourceRevision(nextRevision, previousRevision)) {
+    previousRevision = nextRevision;
     requestId++;
   }
 });

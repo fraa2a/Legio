@@ -28,6 +28,8 @@
   }
 
   const manifest = $derived($source.data.manifest);
+  const availabilityRevision = $derived($source.data.availabilityRevision ?? (manifest === null ? "none" : manifest));
+  const contentRevision = $derived($source.data.contentRevision ?? (manifest === null ? "none" : manifest));
   const trimmed = $derived($storeQuery.trim());
   const options = $derived({ sort: $settings.data.storeSort, availability: $settings.data.storeAvailability });
   const onPage = $derived($activeSection === "store" && $selectedStoreGame === null);
@@ -108,12 +110,13 @@
     return $catalog.results.length > 0 ? "ready" : "empty";
   });
 
-  $effect(() => { void $storeQuery; void options; void manifest; page = 1; });
+  $effect(() => { void $storeQuery; void options; void availabilityRevision; void contentRevision; page = 1; });
 
   $effect(() => {
     const value = $storeQuery;
     const selection = options;
-    void manifest;
+    void availabilityRevision;
+    void contentRevision;
     const timer = setTimeout(() => void runCatalogSearch(value, selection), 300);
     return () => clearTimeout(timer);
   });

@@ -15,7 +15,7 @@ function fixture(name, invoke) {
   return createModuleLoader({
     "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.${name}(...args);`),
     "src/lib/utils/errors": dataModule("export const toMessage = error => String(error);"),
-    "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const source = writable({ data: { manifest: null, stale: false } });`),
+    "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const source = writable({ data: { manifest: null, contentRevision: "none", availabilityRevision: "none", stale: false } });`),
   });
 }
 
@@ -90,7 +90,7 @@ test("source changes invalidate a local load-more response before the next searc
   const loading = store.loadMoreCatalog("portal", 40);
   await new Promise(setImmediate);
   service.invalidateCatalogAvailability();
-  source.set({ data: { manifest: { verified: [], unverified: [] }, stale: false } });
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", stale: false } });
   finish(result(99));
   await loading;
   assert.equal(service.cachedCatalogSearch("portal", filtered), null);
@@ -117,4 +117,61 @@ test("retry after a failed remote page bypasses cached local results and preserv
     ["refresh_catalog", { query: "portal", skip: 0, limit: undefined, options: filtered }],
   ]);
   assert.equal(get(store.catalog).error, null);
+});
+
+test("freshness-only refresh preserves in-flight catalog responses and cache", async () => {
+  let finishRemote;
+  let finishMore;
+  const { load } = fixture("catalogFreshnessStable", async (command, args) => {
+    if (command === "refresh_catalog") return new Promise(resolve => { finishRemote = resolve; });
+    if (command === "search_catalog" && args.limit) return new Promise(resolve => { finishMore = resolve; });
+    return result(1, null, 2);
+  });
+  const store = await import(await load("src/lib/stores/catalog.ts"));
+  const service = await import(await load("src/lib/services/catalog.ts"));
+  const { source } = await import(await load("src/lib/stores/source"));
+
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", cachedAt: 100, stale: true } });
+  const search = store.runCatalogSearch("portal", filtered);
+  await new Promise(setImmediate);
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", cachedAt: 200, stale: false } });
+  finishRemote(result(7, null, 2));
+  await search;
+  assert.equal(get(store.catalog).results[0].steamAppId, 7);
+  assert.equal(service.cachedCatalogSearch("portal", filtered)?.games[0].steamAppId, 7);
+
+  const loading = store.loadMoreCatalog("portal", 40);
+  await new Promise(setImmediate);
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", cachedAt: 300, stale: false } });
+  finishMore(result(8, null, 2));
+  await loading;
+  assert.equal(get(store.catalog).results[0].steamAppId, 8);
+  assert.equal(service.cachedCatalogSearch("portal", filtered)?.games[0].steamAppId, 8);
+});
+
+test("content and availability revision changes discard stale in-flight responses", async () => {
+  const remote = [];
+  const { load } = fixture("catalogRevisionDiscard", async (command) => {
+    if (command === "refresh_catalog") return new Promise(resolve => remote.push(resolve));
+    return result(1, null, 2);
+  });
+  const store = await import(await load("src/lib/stores/catalog.ts"));
+  const service = await import(await load("src/lib/services/catalog.ts"));
+  const { source } = await import(await load("src/lib/stores/source"));
+
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-1", availabilityRevision: "avail-1", stale: false } });
+  const first = store.runCatalogSearch("portal", filtered);
+  await new Promise(setImmediate);
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-2", availabilityRevision: "avail-1", stale: false } });
+  remote[0](result(88));
+  await first;
+  assert.equal(get(store.catalog).results[0].steamAppId, 1);
+
+  service.invalidateCatalogAvailability();
+  const second = store.runCatalogSearch("portal", filtered);
+  await new Promise(setImmediate);
+  source.set({ data: { manifest: { verified: [], unverified: [] }, contentRevision: "content-3", availabilityRevision: "avail-2", stale: false } });
+  remote[1](result(99));
+  await second;
+  assert.equal(get(store.catalog).results[0].steamAppId, 1);
 });
