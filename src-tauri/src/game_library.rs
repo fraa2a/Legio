@@ -1552,7 +1552,12 @@ pub(crate) fn initialize(
         Ok(libraries) => {
             count = libraries.len();
             for library in libraries {
-                refresh_on_startup(database, Path::new(&library.root), default_root.as_deref(), timings);
+                refresh_on_startup(
+                    database,
+                    Path::new(&library.root),
+                    default_root.as_deref(),
+                    timings,
+                );
             }
         }
         Err(error) => crate::application_log::failure("library_index", error),
@@ -1732,7 +1737,8 @@ mod tests {
         for fail in [false, true] {
             let directory = TempDir::new();
             let file = directory.join("disk-usage.json");
-            let entry = serde_json::json!({"path": "test", "bytes": 1, "partial": false, "measuredAt": 0});
+            let entry =
+                serde_json::json!({"path": "test", "bytes": 1, "partial": false, "measuredAt": 0});
             let initial = serde_json::to_vec(&serde_json::json!({
                 "version": 1,
                 "games": {"a": entry, "b": entry, "c": entry}
@@ -1958,8 +1964,12 @@ mod tests {
         let root_for = |id: &str| -> Option<String> {
             database
                 .with_connection(|c| {
-                    c.query_row("SELECT installation_root FROM games WHERE id=?1", [id], |r| r.get(0))
-                        .map_err(database_error)
+                    c.query_row(
+                        "SELECT installation_root FROM games WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(database_error)
                 })
                 .unwrap()
         };
@@ -2256,7 +2266,10 @@ mod tests {
         fs::create_dir(&dirty).unwrap();
         let dirty = dunce::canonicalize(dirty).unwrap();
         register(&database, &dirty, None).unwrap();
-        let held = (manifest::lock(&root).unwrap(), manifest::lock(&dirty).unwrap());
+        let held = (
+            manifest::lock(&root).unwrap(),
+            manifest::lock(&dirty).unwrap(),
+        );
 
         std::thread::scope(|scope| {
             let (send, receive) = std::sync::mpsc::channel();
@@ -2274,7 +2287,11 @@ mod tests {
 
         assert!(database.game(&id).unwrap().installation_root.is_some());
         assert!(manifest::read(&dirty).unwrap().is_none());
-        assert!(manifest::read(&directory.join("installed")).unwrap().is_some());
+        assert!(
+            manifest::read(&directory.join("installed"))
+                .unwrap()
+                .is_some()
+        );
         let status = libraries(&database).unwrap();
         for path in [&root, &dirty] {
             let library = status.iter().find(|l| Path::new(&l.root) == path).unwrap();
@@ -2291,7 +2308,12 @@ mod tests {
             &mut crate::startup_recovery::RecoveryTimings::default(),
         );
         assert!(manifest::read(&dirty).unwrap().is_some());
-        assert!(libraries(&database).unwrap().iter().all(|l| l.warning.is_none()));
+        assert!(
+            libraries(&database)
+                .unwrap()
+                .iter()
+                .all(|l| l.warning.is_none())
+        );
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }

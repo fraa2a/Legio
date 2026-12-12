@@ -873,7 +873,12 @@ mod tests {
         // The default root retries before the dirty registered roots are flushed.
         assert_eq!(
             publications(),
-            [root_string.clone(), other_string.clone(), root_string.clone(), other_string]
+            [
+                root_string.clone(),
+                other_string.clone(),
+                root_string.clone(),
+                other_string
+            ]
         );
         let library = crate::library_manifest::read(&root).unwrap().unwrap();
         assert_eq!(library.games[0].name, "Pending");
@@ -902,7 +907,11 @@ mod tests {
             .unwrap();
         let (_, published) = automatic(&database, &data_dir, &id).unwrap();
         assert!(published.is_none());
-        assert!(game_library::libraries(&database).unwrap()[0].warning.is_some());
+        assert!(
+            game_library::libraries(&database).unwrap()[0]
+                .warning
+                .is_some()
+        );
         database
             .with_connection(|c| {
                 c.execute_batch("DROP TRIGGER fail_publication")
@@ -910,7 +919,11 @@ mod tests {
             })
             .unwrap();
         game_library::sync_storage(&database, &data_dir, published.as_ref()).unwrap();
-        assert!(game_library::libraries(&database).unwrap()[0].warning.is_none());
+        assert!(
+            game_library::libraries(&database).unwrap()[0]
+                .warning
+                .is_none()
+        );
         drop(database);
         fs::remove_dir_all(data_dir).unwrap();
     }

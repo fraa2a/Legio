@@ -1223,7 +1223,7 @@ mod tests {
         assert_eq!(cleanup.published.len(), 1);
         retry_source_publication(&database, &alias, &cleanup.published);
         game_library::flush_registered(&database);
-        assert_eq!(publication_log(&database), [root.clone()]);
+        assert_eq!(publication_log(&database), std::slice::from_ref(&root));
         assert_transfer_owned(&database, &intent);
         drop(database);
         fs::remove_dir_all(root).unwrap();

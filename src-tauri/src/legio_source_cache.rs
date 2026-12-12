@@ -126,7 +126,12 @@ fn availability_revision(manifest: &Manifest) -> String {
         .unverified
         .iter()
         .map(|entry| (entry.steam_app_id, false))
-        .chain(manifest.verified.iter().map(|entry| (entry.steam_app_id, true)))
+        .chain(
+            manifest
+                .verified
+                .iter()
+                .map(|entry| (entry.steam_app_id, true)),
+        )
         .collect();
     let mut hash = Sha256::new();
     for (app_id, verified) in availability {
@@ -188,7 +193,9 @@ fn merge(rows: &[SourceRow]) -> Result<Option<CachedSource>, String> {
         content_revision: content_revision(&manifest)?,
         availability_revision: availability_revision(&manifest),
         manifest: Arc::new(manifest),
-        fetched_at: rows.iter().fold(first.fetched_at, |oldest, row| oldest.min(row.fetched_at)),
+        fetched_at: rows
+            .iter()
+            .fold(first.fetched_at, |oldest, row| oldest.min(row.fetched_at)),
         warning: if conflicts {
             Some("Conflicting releases were omitted. Review the installed sources.".to_owned())
         } else if rows.iter().any(|row| row.warning.is_some()) {
@@ -249,8 +256,14 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
     let warning = cache.as_ref().and_then(|cache| cache.warning.clone());
     Ok(SourceSnapshot {
         manifest: cache.as_ref().map(|cache| cache.manifest.clone()),
-        content_revision: cache.as_ref().map_or_else(|| NO_SOURCE_REVISION.to_owned(), |cache| cache.content_revision.clone()),
-        availability_revision: cache.as_ref().map_or_else(|| NO_SOURCE_REVISION.to_owned(), |cache| cache.availability_revision.clone()),
+        content_revision: cache.as_ref().map_or_else(
+            || NO_SOURCE_REVISION.to_owned(),
+            |cache| cache.content_revision.clone(),
+        ),
+        availability_revision: cache.as_ref().map_or_else(
+            || NO_SOURCE_REVISION.to_owned(),
+            |cache| cache.availability_revision.clone(),
+        ),
         cached_at: cache.as_ref().map(|cache| cache.fetched_at),
         stale: warning.is_some() || sources.iter().any(|source| source.stale),
         warning,

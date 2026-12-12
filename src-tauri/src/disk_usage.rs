@@ -325,7 +325,10 @@ pub(crate) struct DeferredInvalidation<'a, R: Runtime> {
 
 impl<'a, R: Runtime> DeferredInvalidation<'a, R> {
     pub(crate) fn new(app: &'a AppHandle<R>) -> Self {
-        Self { app, changed: false }
+        Self {
+            app,
+            changed: false,
+        }
     }
 
     pub(crate) fn invalidate(&mut self, game_id: &str) {
@@ -338,7 +341,9 @@ impl<'a, R: Runtime> DeferredInvalidation<'a, R> {
 
 impl<R: Runtime> Drop for DeferredInvalidation<'_, R> {
     fn drop(&mut self) {
-        if self.changed && let Some(state) = self.app.try_state::<DiskUsageState>() {
+        if self.changed
+            && let Some(state) = self.app.try_state::<DiskUsageState>()
+        {
             state.flush_cache();
         }
     }
