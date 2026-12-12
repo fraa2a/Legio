@@ -74,23 +74,23 @@
     return showTitleBarContent({ start: filterControls });
   });
 
-  // Each title appears once; its releases are selected on the detail page.
-  const entries: StoreEntry[] = $derived($catalog.results
-      .map((result) => ({
-        steamAppId: result.steamAppId,
-        name: result.name,
-        status: { availability: result.availability, entry: sourceReleasesFor(manifest, result.steamAppId)[0]?.entry ?? null },
-      })));
-
-  const pageCount = $derived(pageCountFor(entries.length));
+  const pageCount = $derived(pageCountFor($catalog.results.length));
   const currentPage = $derived(Math.min(page, pageCount));
+  const visibleResults = $derived(pageItems($catalog.results, currentPage));
+  // Each title appears once; its releases are selected on the detail page.
+  const visibleEntries: StoreEntry[] = $derived(visibleResults.map((result) => ({
+    steamAppId: result.steamAppId,
+    name: result.name,
+    status: { availability: result.availability, entry: sourceReleasesFor(manifest, result.steamAppId)[0]?.entry ?? null },
+  })));
+
   // The catalog holds more games than are loaded; they are fetched when the last loaded page is reached.
-  const hasMore = $derived($catalog.total > $catalog.results.length || ($catalog.nextOffset !== null && entries.length >= currentPage * pageSize));
+  const hasMore = $derived($catalog.total > $catalog.results.length || ($catalog.nextOffset !== null && $catalog.results.length >= currentPage * pageSize));
 
   function goToPage(next: number): void {
     const forward = next > currentPage;
     page = next;
-    if (forward && hasMore && entries.length <= next * pageSize) {
+    if (forward && hasMore && $catalog.results.length <= next * pageSize) {
       void loadMoreCatalog($storeQuery, Math.max(next * pageSize, $catalog.results.length + pageSize));
     }
   }
@@ -104,8 +104,8 @@
   });
 
   const listStatus = $derived.by((): LoadStatus => {
-    if ($catalog.status !== "ready" && entries.length === 0) return $catalog.status;
-    return entries.length > 0 ? "ready" : "empty";
+    if ($catalog.status !== "ready" && $catalog.results.length === 0) return $catalog.status;
+    return $catalog.results.length > 0 ? "ready" : "empty";
   });
 
   $effect(() => { void $storeQuery; void options; void manifest; page = 1; });
@@ -154,7 +154,7 @@
 
     <StateBlock
       status={listStatus}
-      hasData={entries.length > 0}
+      hasData={$catalog.results.length > 0}
       loadingMessage={t("Ricerca in corso...", $language)}
       skeletonRows={4}
       skeletonClass="h-28 sm:h-32"
@@ -164,9 +164,9 @@
       onRetry={() => void runCatalogSearch($storeQuery, options, true)}
     />
 
-    {#if entries.length > 0}
+    {#if visibleEntries.length > 0}
       <ul class="flex flex-col gap-2">
-        {#each pageItems(entries, currentPage) as entry (entry.steamAppId)}
+        {#each visibleEntries as entry (entry.steamAppId)}
           <StoreGameCard
             steamAppId={entry.steamAppId}
             name={entry.name}
