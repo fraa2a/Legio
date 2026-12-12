@@ -75,7 +75,8 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadJob> {
                 u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, value))
             })
             .transpose()?,
-        // Rows cannot see staging tasks; `list_downloads` adds them.
+        // Rows cannot see staging tasks or runtime attempt ids; `list_downloads` adds them.
+        attempt_id: 0,
         actions: DownloadActions::new(status, error.is_some(), false),
         status,
         error,

@@ -701,3 +701,170 @@ test("loader cache leaves package modules shared", async () => {
   assert.equal(second, first);
   assert.equal(typeof (await import(second)).default, "function");
 });
+
+test("download progress attemptId resets on mirror switch or retry, ignores stale deltas, prunes finished jobs, and decouples structural derivations", async () => {
+  let snapshotJobs = [];
+  let progressHandler;
+  let gamesReloads = 0;
+  let updatesReloads = 0;
+  globalThis.legioAttemptFixture = {
+    windowVisible: writable(true),
+    invoke: async (command) => {
+      assert.equal(command, "list_downloads");
+      return { jobs: snapshotJobs, hasUnfinishedWork: snapshotJobs.some((job) => job.status === "downloading") };
+    },
+    listenProgress: async (handler) => {
+      progressHandler = handler;
+      return () => {};
+    },
+    reloadGames: async () => { gamesReloads += 1; },
+    reloadUpdates: async () => { updatesReloads += 1; },
+  };
+  const { load } = createModuleLoader({
+    "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.legioAttemptFixture.invoke(...args);"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = (handler) => globalThis.legioAttemptFixture.listenProgress(handler);"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: () => globalThis.legioAttemptFixture.reloadUpdates() };"),
+    "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: () => globalThis.legioAttemptFixture.reloadGames() };"),
+    "src/lib/stores/window-activity": dataModule("export const windowVisible = globalThis.legioAttemptFixture.windowVisible;"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = () => ({});
+  globalThis.clearInterval = () => {};
+  try {
+    const store = await import(await load("src/lib/stores/downloads.ts"));
+    snapshotJobs = [
+      { id: "job-a", status: "downloading", attemptId: 1, downloadedBytes: 500, speedBps: 10, etaSeconds: 5, updatedAt: 10 },
+      { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+    ];
+    store.startDownloadProgressPolling();
+    await new Promise((resolve) => setImmediate(resolve));
+    await store.downloads.load();
+    assert.equal(gamesReloads, 1);
+    assert.equal(updatesReloads, 1);
+
+    let structuralNotifications = 0;
+    let activeCountNotifications = 0;
+    let finishedCountNotifications = 0;
+    let downloadsNotifications = 0;
+    const stopStructural = store.downloadSnapshot.subscribe(() => { structuralNotifications += 1; });
+    const stopActiveCount = store.activeDownloadCount.subscribe(() => { activeCountNotifications += 1; });
+    const stopFinishedCount = store.finishedDownloadCount.subscribe(() => { finishedCountNotifications += 1; });
+    const stopDownloads = store.downloads.subscribe(() => { downloadsNotifications += 1; });
+    try {
+      // Advance within attempt 1, then verify out-of-order smaller byte count is ignored.
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 800, speedBps: 100, etaSeconds: 2 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 800);
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 600, speedBps: 50, etaSeconds: 5 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 800);
+      assert.equal(get(store.downloads).data[0].speedBps, 100);
+
+      // Mirror switch or retry with strictly newer attemptId resets downloadedBytes to 0.
+      progressHandler({ id: "job-a", attemptId: 2, downloadedBytes: 0, speedBps: 0, etaSeconds: null });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 0);
+      assert.equal(get(store.downloads).data[0].attemptId, 2);
+      assert.equal(get(store.activeDownloads)[0].downloadedBytes, 0);
+      assert.equal(get(store.currentDownload).downloadedBytes, 0);
+
+      // Progress advances on attempt 2, while a late delta from attempt 1 is ignored.
+      progressHandler({ id: "job-a", attemptId: 2, downloadedBytes: 150, speedBps: 75, etaSeconds: 10 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 150);
+      progressHandler({ id: "job-a", attemptId: 1, downloadedBytes: 950, speedBps: 200, etaSeconds: 1 });
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 150);
+      assert.equal(get(store.downloads).data[0].attemptId, 2);
+      assert.equal(get(store.currentDownload).downloadedBytes, 150);
+
+      // Byte progress ticks must not re-fire structural stores or installedRevision reloads.
+      assert.equal(structuralNotifications, 1);
+      assert.equal(activeCountNotifications, 1);
+      assert.equal(finishedCountNotifications, 1);
+      assert.equal(gamesReloads, 1);
+      assert.equal(updatesReloads, 1);
+      assert.ok(downloadsNotifications >= 4);
+
+      // Completed and removed jobs are pruned from progressById when snapshot updates.
+      snapshotJobs = [
+        { id: "job-a", status: "installed", attemptId: 2, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 2000 },
+        { id: "job-b", status: "downloading", downloadedBytes: 50, speedBps: 10, etaSeconds: 5, updatedAt: 20 },
+        { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+      ];
+      await store.downloads.reload();
+      assert.equal(gamesReloads, 2, "newly installed job triggers installedRevision reload");
+      assert.equal(updatesReloads, 2);
+      assert.equal(get(store.activeDownloadCount), 1);
+      assert.equal(get(store.finishedDownloadCount), 2);
+
+      // Record live progress for job-b (omitting attemptId like legacy stubs), then remove job-b.
+      progressHandler({ id: "job-b", downloadedBytes: 400, speedBps: 40, etaSeconds: 1 });
+      assert.equal(get(store.downloads).data[1].downloadedBytes, 400);
+      snapshotJobs = [
+        { id: "job-done", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, updatedAt: 1000 },
+      ];
+      await store.downloads.reload();
+
+      // Re-introducing job-a and job-b at 0 bytes without attemptId proves old progress entries were pruned.
+      snapshotJobs = [
+        { id: "job-a", status: "downloading", downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 30 },
+        { id: "job-b", status: "downloading", downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 30 },
+      ];
+      await store.downloads.reload();
+      assert.equal(get(store.downloads).data[0].downloadedBytes, 0);
+      assert.equal(get(store.downloads).data[1].downloadedBytes, 0);
+    } finally {
+      stopStructural();
+      stopActiveCount();
+      stopFinishedCount();
+      stopDownloads();
+    }
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    delete globalThis.legioAttemptFixture;
+  }
+});
+
+test("currentDownload single-pass scan preserves exact status rank and tie-break order", async () => {
+  const { load } = createModuleLoader({
+    "@tauri-apps/api/core": dataModule("export const invoke = async () => ({ jobs: [], hasUnfinishedWork: false });"),
+    "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = async () => () => {};"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/window-activity": dataModule("export const windowVisible = { subscribe: (fn) => { fn(false); return () => {}; } };"),
+    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+  });
+  const store = await import(await load("src/lib/stores/downloads.ts"));
+  const job = (id, status) => ({ id, status, downloadedBytes: 0, speedBps: 0, etaSeconds: null, updatedAt: 1 });
+
+  store.downloads.set([]);
+  assert.equal(get(store.currentDownload), null);
+
+  store.downloads.set([job("f", "failed"), job("i", "installed"), job("c", "cancelled")]);
+  assert.equal(get(store.currentDownload), null);
+
+  store.downloads.set([job("f", "failed"), job("p1", "paused"), job("p2", "paused")]);
+  assert.equal(get(store.currentDownload)?.id, "p1");
+
+  // Active jobs always beat paused jobs even when staged has higher numeric rank (4 > 2).
+  store.downloads.set([job("p", "paused"), job("s", "staged")]);
+  assert.equal(get(store.currentDownload)?.id, "s");
+
+  store.downloads.set([job("s", "staged"), job("q", "queued")]);
+  assert.equal(get(store.currentDownload)?.id, "q");
+
+  // Ties at the same rank preserve input order.
+  store.downloads.set([job("w", "waiting"), job("q", "queued")]);
+  assert.equal(get(store.currentDownload)?.id, "w");
+
+  store.downloads.set([job("q", "queued"), job("d", "downloading"), job("st", "staging")]);
+  assert.equal(get(store.currentDownload)?.id, "d");
+
+  store.downloads.set([job("st", "staging"), job("d", "downloading")]);
+  assert.equal(get(store.currentDownload)?.id, "st");
+
+  store.downloads.set([job("fin", "finalizing"), job("dn", "downloaded"), job("d", "downloading")]);
+  assert.equal(get(store.currentDownload)?.id, "fin");
+
+  store.downloads.set([job("u", "unknown_future_status"), job("p", "paused")]);
+  assert.equal(get(store.currentDownload)?.id, "p");
+});

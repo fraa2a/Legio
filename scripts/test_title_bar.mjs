@@ -99,14 +99,14 @@ test("toasts are recorded once and share their retry with the history", async ()
 });
 
 test("background downloads, updates and source failures enter the history", async () => {
-  const downloads = writable({ status: "idle", data: [], error: null });
+  const downloadSnapshot = writable({ status: "idle", data: [], error: null });
   const updateState = writable({ version: null });
   const sourceRefreshError = writable(null);
   const retried = [];
-  globalThis.notificationEvents = { downloads, updateState, sourceRefreshError, retryJob: async id => { retried.push(id); }, refreshSource: async () => { retried.push("source"); } };
+  globalThis.notificationEvents = { downloadSnapshot, updateState, sourceRefreshError, retryJob: async id => { retried.push(id); }, refreshSource: async () => { retried.push("source"); } };
   const { load } = createModuleLoader({
     "src/lib/i18n": i18n,
-    "src/lib/stores/downloads": fromGlobal("notificationEvents", ["downloads", "retryJob"]),
+    "src/lib/stores/downloads": fromGlobal("notificationEvents", ["downloadSnapshot", "retryJob"]),
     "src/lib/stores/app-updater": fromGlobal("notificationEvents", ["updateState"]),
     "src/lib/stores/source": fromGlobal("notificationEvents", ["sourceRefreshError", "refreshSource"]),
   });
@@ -115,14 +115,14 @@ test("background downloads, updates and source failures enter the history", asyn
   const stop = startNotificationEvents();
   try {
     const job = (id, status, error = null) => ({ id, name: id.toUpperCase(), status, error });
-    downloads.set({ status: "ready", data: [job("a", "downloading"), job("b", "installed"), job("c", "failed", "old")], error: null });
+    downloadSnapshot.set({ status: "ready", data: [job("a", "downloading"), job("b", "installed"), job("c", "failed", "old")], error: null });
     assert.deepEqual(get(history.notifications), [], "outcomes from before the session are not replayed");
-    downloads.set({ status: "ready", data: [job("a", "failed", "disk full"), job("b", "installed"), job("c", "failed", "old")], error: null });
+    downloadSnapshot.set({ status: "ready", data: [job("a", "failed", "disk full"), job("b", "installed"), job("c", "failed", "old")], error: null });
     const failure = get(history.notifications)[0];
     assert.deepEqual([failure.message, failure.tone], ["Download di A non riuscito: disk full", "error"]);
-    downloads.set({ status: "ready", data: [job("a", "queued"), job("b", "installed")], error: null });
+    downloadSnapshot.set({ status: "ready", data: [job("a", "queued"), job("b", "installed")], error: null });
     assert.equal(get(history.notifications)[0].retry, null, "a download retried elsewhere drops the retry");
-    downloads.set({ status: "ready", data: [job("a", "installed"), job("b", "installed")], error: null });
+    downloadSnapshot.set({ status: "ready", data: [job("a", "installed"), job("b", "installed")], error: null });
     assert.equal(get(history.notifications)[0].message, "A installato.");
 
     updateState.set({ version: "2.0.0" });
@@ -255,4 +255,83 @@ test("the bell counts unread notices and opens an accessible history panel", asy
     document.body.click(); await settle();
     assert.equal(bell().getAttribute("aria-expanded"), "false", "a click outside closes the panel");
   } finally { await destroy(); }
+});
+
+test("byte progress ticks do not re-fire notification events while terminal transitions record immediately", async () => {
+  let jobs = [
+    { id: "a", name: "Alpha", status: "downloading", attemptId: 1, downloadedBytes: 100, speedBps: 10, etaSeconds: 5, error: null, updatedAt: 1 },
+  ];
+  let progressHandler;
+  globalThis.notificationProgressFixture = {
+    windowVisible: writable(true),
+    updateState: writable({ version: null }),
+    sourceRefreshError: writable(null),
+    refreshSource: async () => {},
+    invoke: async (command) => {
+      assert.equal(command, "list_downloads");
+      return { jobs, hasUnfinishedWork: jobs.some((job) => job.status === "downloading") };
+    },
+    listenProgress: async (handler) => {
+      progressHandler = handler;
+      return () => {};
+    },
+  };
+  const fakeTimers = new Set();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = () => {
+    const handle = {};
+    fakeTimers.add(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    if (fakeTimers.has(handle)) {
+      fakeTimers.delete(handle);
+      return;
+    }
+    originalClearInterval(handle);
+  };
+  try {
+    const { load } = createModuleLoader({
+      "@tauri-apps/api/core": dataModule("export const invoke = (...args) => globalThis.notificationProgressFixture.invoke(...args);"),
+      "src/lib/i18n": i18n,
+      "src/lib/services/download-events": dataModule("export const onDownloadListChanged = async () => () => {}; export const onDownloadProgress = (handler) => globalThis.notificationProgressFixture.listenProgress(handler);"),
+      "src/lib/stores/window-activity": dataModule("export const windowVisible = globalThis.notificationProgressFixture.windowVisible;"),
+      "src/lib/stores/games": dataModule("export const games = { load: async () => {}, reload: async () => {} };"),
+      "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
+      "src/lib/stores/app-updater": fromGlobal("notificationProgressFixture", ["updateState"]),
+      "src/lib/stores/source": fromGlobal("notificationProgressFixture", ["sourceRefreshError", "refreshSource"]),
+    });
+    const downloadsStore = await import(await load("src/lib/stores/downloads.ts"));
+    const { notifications: history } = await notificationStores(load);
+    const { startNotificationEvents } = await import(await load("src/lib/stores/notification-events.ts"));
+    const stop = startNotificationEvents();
+    let snapshotTriggers = 0;
+    const stopSpy = downloadsStore.downloadSnapshot.subscribe(() => { snapshotTriggers += 1; });
+    try {
+      downloadsStore.startDownloadProgressPolling();
+      await new Promise((resolve) => setImmediate(resolve));
+      await downloadsStore.downloads.load();
+      const triggersAfterLoad = snapshotTriggers;
+
+      progressHandler({ id: "a", attemptId: 1, downloadedBytes: 250, speedBps: 50, etaSeconds: 3 });
+      progressHandler({ id: "a", attemptId: 1, downloadedBytes: 500, speedBps: 100, etaSeconds: 1 });
+      assert.equal(get(downloadsStore.downloads).data[0].downloadedBytes, 500);
+      assert.equal(snapshotTriggers, triggersAfterLoad, "byte progress deltas must not trigger structural notification subscriptions");
+      assert.deepEqual(get(history.notifications), []);
+
+      jobs = [
+        { id: "a", name: "Alpha", status: "installed", attemptId: 1, downloadedBytes: 1000, speedBps: 0, etaSeconds: null, error: null, updatedAt: 2 },
+      ];
+      await downloadsStore.downloads.reload();
+      assert.equal(get(history.notifications)[0].message, "Alpha installato.");
+    } finally {
+      stopSpy();
+      stop();
+    }
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    delete globalThis.notificationProgressFixture;
+  }
 });

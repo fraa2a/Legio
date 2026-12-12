@@ -241,6 +241,7 @@ pub(crate) fn enqueue(
         downloaded_bytes: 0,
         speed_bps: 0,
         eta_seconds: None,
+        attempt_id: 0,
         status: DownloadStatus::Queued,
         error: None,
         updated_at: created,

@@ -39,6 +39,7 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
                 queue.is_processing(&job.id)?,
             );
         }
+        queue.apply_attempt_ids(&mut jobs)?;
         Ok(DownloadQueueSnapshot {
             has_unfinished_work: has_unfinished_work(&queue, database)?,
             jobs,
@@ -268,7 +269,13 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         &[DownloadStatus::Failed],
         DownloadStatus::Queued,
     )?;
-    store::restart_mirror_plan(database, id)
+    store::restart_mirror_plan(database, id)?;
+    let canonical = Uuid::parse_str(id)
+        .map_err(|_| "Download ID is invalid".to_owned())?
+        .to_string();
+    app.state::<DownloadQueueState>()
+        .advance_attempt(&canonical)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -363,7 +370,9 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
     }
     remove_part_files(&queue.directory()?, &id, PartFiles::All, false)?;
     finalize_install::remove_stage_directory(&queue.path(&id, "stage")?)?;
-    store::delete(database, &id)
+    store::delete(database, &id)?;
+    queue.remove_attempt(&id);
+    Ok(())
 }
 
 #[tauri::command]
