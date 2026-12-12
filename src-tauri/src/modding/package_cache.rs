@@ -756,7 +756,7 @@ fn web_address(value: Option<String>) -> String {
 /// are skipped and counted rather than failing the whole sync.
 fn parse_chunk(compressed: &[u8]) -> Result<(Vec<ParsedPackage>, usize), String> {
     let json = gunzip_bounded(compressed, MAX_CHUNK_JSON_BYTES)?;
-    let entries: Vec<Box<RawValue>> = serde_json::from_slice(&json)
+    let entries: Vec<&RawValue> = serde_json::from_slice(&json)
         .map_err(|error| format!("A Thunderstore package list is invalid: {error}"))?;
     let mut packages = Vec::with_capacity(entries.len());
     let mut skipped = 0;
@@ -1307,8 +1307,12 @@ mod tests {
     const COMMUNITY: &str = "lethal-company";
 
     fn gzip(value: &Json) -> Vec<u8> {
+        gzip_bytes(value.to_string().as_bytes())
+    }
+
+    fn gzip_bytes(bytes: &[u8]) -> Vec<u8> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(value.to_string().as_bytes()).unwrap();
+        encoder.write_all(bytes).unwrap();
         encoder.finish().unwrap()
     }
 
@@ -1565,9 +1569,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_chunk_commits_nothing() {
+    fn rolls_back_failed_chunks() {
         let fixture = Fixture::synced();
+        fixture.set_synced_at(0);
         let before = fixture.names(&query());
+        let status = fixture.cache.status(COMMUNITY).unwrap().unwrap();
         let replacement = json!([package(
             "Zed",
             "New_Mod",
@@ -1580,22 +1586,26 @@ mod tests {
         // Chunk URLs differ from the synced ones; the first part would already be written.
         let urls = [fixture.server.url("/chunk3"), fixture.server.url("/chunk4")];
         fixture.server.set("/chunk3", Reply::ok(gzip(&replacement)));
-        fixture.server.set("/chunk4", Reply::status(500));
         fixture.server.set("/index", Reply::ok(gzip(&json!(urls))));
-        let error = fixture.sync(true).unwrap_err();
-        assert!(error.contains("HTTP 500"), "{error}");
-        assert_eq!(fixture.names(&query()), before);
         let zed = "Zed-New_Mod".parse().unwrap();
-        assert!(fixture.cache.package(COMMUNITY, &zed).unwrap().is_none());
-        assert_eq!(
-            fixture
-                .cache
-                .status(COMMUNITY)
-                .unwrap()
-                .unwrap()
-                .package_count,
-            5
-        );
+        let malformed = format!("[{},]", replacement[0]);
+        for (reply, expected) in [
+            (Reply::status(500), "HTTP 500"),
+            (
+                Reply::ok(gzip_bytes(malformed.as_bytes())),
+                "package list is invalid",
+            ),
+        ] {
+            fixture.server.set("/chunk4", reply);
+            let error = fixture.sync(true).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(fixture.names(&query()), before);
+            assert!(fixture.cache.package(COMMUNITY, &zed).unwrap().is_none());
+            assert_eq!(
+                fixture.cache.status(COMMUNITY).unwrap().as_ref(),
+                Some(&status)
+            );
+        }
 
         // The failed attempt did not record the new index hash.
         fixture.server.set("/chunk4", Reply::ok(gzip(&json!([]))));
@@ -1626,31 +1636,48 @@ mod tests {
     }
 
     #[test]
-    fn caps_decompressed_size() {
-        let big = json!(["x".repeat(2048)]);
-        let compressed = gzip(&big);
-        assert!(compressed.len() < 512, "highly compressible");
-        let error = gunzip_bounded(&compressed, 1024).unwrap_err();
-        assert!(error.contains("larger than allowed"), "{error}");
-        assert!(gunzip_bounded(&compressed, 4096).is_ok());
+    fn caps_index_records() {
+        let mut urls = vec!["https://thunderstore.io/chunk"; MAX_CHUNKS];
+        let parsed = tauri::async_runtime::block_on(parse_index(gzip(&json!(urls)))).unwrap();
+        assert_eq!(parsed, urls);
+
+        urls.push(urls[0]);
+        let error = tauri::async_runtime::block_on(parse_index(gzip(&json!(urls)))).unwrap_err();
+        assert!(error.contains("too many parts"), "{error}");
     }
 
     #[test]
-    fn skips_unreadable_packages_but_keeps_the_rest() {
-        let fixture = Fixture::new();
+    fn caps_decompressed_size() {
+        let json = json!(["x".repeat(2048)]).to_string();
+        let compressed = gzip_bytes(json.as_bytes());
+        assert!(compressed.len() < 512, "highly compressible");
+        let error = gunzip_bounded(&compressed, json.len() - 1).unwrap_err();
+        assert!(error.contains("larger than allowed"), "{error}");
+        assert_eq!(
+            gunzip_bounded(&compressed, json.len()).unwrap(),
+            json.as_bytes()
+        );
+    }
+
+    #[test]
+    fn skips_invalid_records() {
+        let (first, _) = sample_chunks();
         let chunk = json!([
-            package("Good", "Mod", "2025-01-01T00:00:00+00:00", 1, &[], (false, false), vec![version("Mod", "1.0.0", 1, &[])]),
             {"full_name": 5},
+            first[0],
             package("No", "Versions", "2025-01-01T00:00:00+00:00", 1, &[], (false, false), vec![]),
+            first[1],
             package("Bad", "Version", "2025-01-01T00:00:00+00:00", 1, &[], (false, false), vec![version("Version", "latest", 1, &[])]),
+            first[2],
             {"name": "Mod", "full_name": "Other-Mod", "owner": "Good", "versions": []},
         ]);
-        fixture.server.set("/chunk1", Reply::ok(gzip(&chunk)));
-        fixture
-            .server
-            .set("/index", Reply::ok(gzip(&json!([fixture.chunks[0]]))));
-        assert_eq!(fixture.sync(true).unwrap().package_count, 1);
-        assert_eq!(fixture.names(&query()), ["Good-Mod"]);
+        let (packages, skipped) = parse_chunk(&gzip(&chunk)).unwrap();
+        assert_eq!(skipped, 4);
+        let names: Vec<_> = packages
+            .iter()
+            .map(|package| package.name.to_string())
+            .collect();
+        assert_eq!(names, ["Alice-Big_Mod", "Bob-Small_Mod", "Carol-Old_Mod"]);
     }
 
     #[test]
