@@ -44,7 +44,7 @@ pub(crate) struct ResolvedDownload {
 }
 
 /// Plain HTTP is only acceptable when the archive hash is verified after the transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PlainHttp {
     Allowed,
     Refused,
