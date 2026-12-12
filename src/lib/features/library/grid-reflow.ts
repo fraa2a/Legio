@@ -52,17 +52,17 @@ function currentOffset(card: HTMLElement): { x: number; y: number } {
  * that comes with it from also gliding.
  */
 export function reflowOnResize(grid: HTMLElement, layout?: Readable<unknown>): { destroy: () => void } {
-  const preference = matchMedia("(prefers-reduced-motion: reduce)");
+  const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   let observer: { destroy: () => void } | undefined;
   function refresh(): void {
     observer?.destroy();
-    observer = preference.matches ? undefined : observeGrid(grid, layout);
+    observer = preference?.matches ? undefined : observeGrid(grid, layout);
   }
   refresh();
-  preference.addEventListener?.("change", refresh);
+  preference?.addEventListener?.("change", refresh);
   return {
     destroy() {
-      preference.removeEventListener?.("change", refresh);
+      preference?.removeEventListener?.("change", refresh);
       observer?.destroy();
     },
   };

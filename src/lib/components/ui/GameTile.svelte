@@ -9,6 +9,7 @@
     disabled?: boolean;
     actions?: Snippet;
   } = $props();
+  const descriptionId = $props.id();
 </script>
 
 <ArtworkTile {...artwork}>
@@ -17,12 +18,13 @@
       type="button"
       class="relative flex min-w-0 flex-1 flex-col text-start focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-inset disabled:cursor-default disabled:bg-black/40"
       aria-label={label}
-      aria-description={description}
+      aria-describedby={description ? descriptionId : undefined}
       {disabled}
       onclick={onOpen}
     >
       {@render content(visible)}
     </button>
+    {#if description}<span id={descriptionId} hidden>{description}</span>{/if}
     {#if actions && !disabled}
       <div class="absolute end-2 bottom-2 flex items-center gap-1.5">
         {@render actions()}
