@@ -20,8 +20,6 @@
   let bindingTarget = $state<ModdableGame | null>(null);
 
   const sorted = $derived(sortModdableGames($moddableGames.data));
-  const ready = $derived(sorted.filter((game) => moddableGameState(game) === "ready"));
-  const others = $derived(sorted.filter((game) => moddableGameState(game) !== "ready"));
 
   function open(game: ModdableGame): void {
     if (moddableGameState(game) === "ready") openModManager(game.gameId);
@@ -60,28 +58,15 @@
     </EmptyState>
   {/if}
 
-  {#if ready.length > 0}
+  {#if sorted.length > 0}
     <section class="flex flex-col gap-3 rounded-panel legio-glass p-5" aria-labelledby="mods-ready-title">
       <div>
         <h2 id="mods-ready-title" class="legio-section-title">{t("Giochi con mod", $language)}</h2>
         <p class="mt-0.5 text-sm text-legio-fg-muted">{t("Le mod vivono nei profili di Legio: la cartella del gioco resta pulita e puoi tornare alla versione vanilla in ogni momento.", $language)}</p>
-      </div>
-      <ul class="grid auto-rows-max grid-cols-[repeat(auto-fill,minmax(min(100%,var(--library-tile-width)),1fr))] gap-4">
-        {#each ready as game (game.gameId)}
-          <ModdableGameCard {game} onOpen={() => open(game)} />
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  {#if others.length > 0}
-    <section class="flex flex-col gap-3 rounded-panel legio-glass p-5" aria-labelledby="mods-other-title">
-      <div>
-        <h2 id="mods-other-title" class="legio-section-title">{t("Altri giochi", $language)}</h2>
         <p class="mt-0.5 text-sm text-legio-fg-muted">{t("Per ora Legio installa le mod dei giochi che usano BepInEx. Collega a mano i giochi che Thunderstore non ha riconosciuto.", $language)}</p>
       </div>
       <ul class="grid auto-rows-max grid-cols-[repeat(auto-fill,minmax(min(100%,var(--library-tile-width)),1fr))] gap-4">
-        {#each others as game (game.gameId)}
+        {#each sorted as game (game.gameId)}
           <ModdableGameCard {game} onOpen={() => open(game)} />
         {/each}
       </ul>

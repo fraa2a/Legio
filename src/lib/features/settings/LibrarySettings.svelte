@@ -135,7 +135,7 @@
       </IconButton>
     </div>
   </SettingsRow>
-  <SettingsRow label={t("Dimensione copertine", $language)} description={t("Vale per la griglia e gli scaffali.", $language)}>
+  <SettingsRow label={t("Dimensione copertine", $language)} description={t("Vale per la griglia.", $language)}>
     <Slider
       label={t("Dimensione copertine", $language)}
       class="w-48"

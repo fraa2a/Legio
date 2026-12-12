@@ -22,13 +22,6 @@ export interface LibraryFilters {
   playStatus: PlayStatus | null;
 }
 
-export interface LibraryShelf {
-  // null holds the games outside every collection.
-  id: string | null;
-  name: string;
-  entries: LibraryEntry[];
-}
-
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const noCollections: ReadonlySet<string> = new Set();
 
@@ -84,9 +77,10 @@ export function libraryEntries(
   });
 }
 
-export function filterEntries(entries: LibraryEntry[], filters: LibraryFilters): LibraryEntry[] {
+export function filterEntries(entries: LibraryEntry[], filters: LibraryFilters, collectionId: string | null = null): LibraryEntry[] {
   return entries.filter((entry) =>
-    (!filters.favoritesOnly || entry.favorite)
+    (collectionId === null || entry.collectionIds.has(collectionId))
+    && (!filters.favoritesOnly || entry.favorite)
     && (filters.playStatus === null || entry.playStatus === filters.playStatus));
 }
 
@@ -96,11 +90,6 @@ export function hasActiveFilters(filters: LibraryFilters): boolean {
 
 export function defaultDescending(key: LibrarySortKey): boolean {
   return key === "playtime" || key === "lastPlayed" || key === "added";
-}
-
-/** Choosing the current key flips the direction; a new key starts in its natural one. */
-export function nextSort(current: { sort: LibrarySortKey; descending: boolean }, key: LibrarySortKey): { sort: LibrarySortKey; descending: boolean } {
-  return current.sort === key ? { sort: key, descending: !current.descending } : { sort: key, descending: defaultDescending(key) };
 }
 
 function compareKey(left: LibraryEntry, right: LibraryEntry, key: LibrarySortKey): number | null {
@@ -122,39 +111,4 @@ export function sortEntries(entries: LibraryEntry[], sort: LibrarySortKey, desce
     if (compared !== 0) return compared * direction;
     return collator.compare(left.game.name, right.game.name) || left.game.id.localeCompare(right.game.id);
   });
-}
-
-const SHELF_BUCKET_WORK_THRESHOLD = 2_500;
-
-/** One shelf per collection in collection order, then the games outside every collection. */
-export function libraryShelves(entries: LibraryEntry[], collections: Collection[], uncollectedName: string): LibraryShelf[] {
-  if (entries.length * collections.length < SHELF_BUCKET_WORK_THRESHOLD) {
-    const shelves: LibraryShelf[] = collections.map((collection) => ({
-      id: collection.id,
-      name: collection.name,
-      entries: entries.filter((entry) => entry.collectionIds.has(collection.id)),
-    }));
-    shelves.push({ id: null, name: uncollectedName, entries: entries.filter((entry) => entry.collectionIds.size === 0) });
-    return shelves.filter((shelf) => shelf.entries.length > 0);
-  }
-
-  const buckets = new Map<string, LibraryEntry[]>();
-  for (const { id } of collections) buckets.set(id, []);
-  const uncollected: LibraryEntry[] = [];
-  for (const entry of entries) {
-    // Stale memberships still count as memberships, even if none match a shelf.
-    if (entry.collectionIds.size === 0) {
-      uncollected.push(entry);
-      continue;
-    }
-    for (const id of entry.collectionIds) buckets.get(id)?.push(entry);
-  }
-
-  const shelves: LibraryShelf[] = [];
-  for (const { id, name } of collections) {
-    const bucket = buckets.get(id);
-    if (bucket !== undefined && bucket.length > 0) shelves.push({ id, name, entries: bucket });
-  }
-  if (uncollected.length > 0) shelves.push({ id: null, name: uncollectedName, entries: uncollected });
-  return shelves;
 }

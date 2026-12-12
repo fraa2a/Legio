@@ -5,6 +5,8 @@ import { settings, updateSettings } from "./settings";
 
 export const libraryPortrait = derived(settings, ($settings) => $settings.data.libraryPortrait);
 export const libraryQuery = writable("");
+// Session-only: the collection whose games the library shows, or null for all.
+export const libraryCollection = writable<string | null>(null);
 export const storeQuery = writable("");
 export const addGameDialogOpen = writable(false);
 

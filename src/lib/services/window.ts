@@ -44,6 +44,8 @@ export function onWindowActivity(
 
 async function readWindowFlag(query: "isFocused" | "isVisible" | "isMinimized", fallback: boolean): Promise<boolean> {
   try {
+    // The native focus flag can lag behind the first focus or miss it at startup, so the page's own focus also counts.
+    if (query === "isFocused" && document.hasFocus()) return true;
     return await appWindow[query]();
   } catch {
     console.warn(`Could not inspect window activity: ${query}`);

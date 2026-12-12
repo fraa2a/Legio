@@ -10,6 +10,7 @@ for (const key of ["window", "document", "HTMLElement", "HTMLMediaElement", "Ele
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 let focused = true;
+document.hasFocus = () => focused;
 let visible = true;
 let minimized = false;
 let focusChanged;
