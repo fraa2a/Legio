@@ -78,6 +78,6 @@
      An explicit clip-path is honoured on the promoted layer, so it restores the
      rounded shape; the card keeps overflow-hidden as the fallback elsewhere. */
   .tile {
-    clip-path: inset(0 round 1rem);
+    clip-path: inset(0 round var(--radius-panel));
   }
 </style>

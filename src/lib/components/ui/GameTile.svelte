@@ -1,0 +1,32 @@
+<script lang="ts">
+  import type { ComponentProps, Snippet } from "svelte";
+  import ArtworkTile from "./ArtworkTile.svelte";
+
+  let { label, description, onOpen, disabled = false, children: content, actions, ...artwork }: ComponentProps<typeof ArtworkTile> & {
+    label: string;
+    description?: string;
+    onOpen: () => void;
+    disabled?: boolean;
+    actions?: Snippet;
+  } = $props();
+</script>
+
+<ArtworkTile {...artwork}>
+  {#snippet children(visible)}
+    <button
+      type="button"
+      class="relative flex min-w-0 flex-1 flex-col text-start focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-inset disabled:cursor-default disabled:bg-black/40"
+      aria-label={label}
+      aria-description={description}
+      {disabled}
+      onclick={onOpen}
+    >
+      {@render content(visible)}
+    </button>
+    {#if actions && !disabled}
+      <div class="absolute end-2 bottom-2 flex items-center gap-1.5">
+        {@render actions()}
+      </div>
+    {/if}
+  {/snippet}
+</ArtworkTile>

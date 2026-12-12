@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import ArtworkTile from "../../components/ui/ArtworkTile.svelte";
+  import GameTile from "../../components/ui/GameTile.svelte";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import type { ModdableGame } from "../../services/modding";
@@ -43,36 +43,30 @@
   });
 </script>
 
-<ArtworkTile steamAppId={game.steamAppId} {monogram} asset="header">
-  {#if modState !== "ready"}
-    <div class="absolute inset-0 bg-zinc-500/45 light:bg-zinc-300/60" aria-hidden="true"></div>
-  {/if}
-  <button
-    type="button"
-    class="relative flex flex-1 flex-col text-left focus-visible:-outline-offset-2 disabled:cursor-default"
-    disabled={!interactive}
-    aria-label={modState === "ready" ? t("Gestisci le mod di {0}", $language, [game.name]) : t("Collega {0} a Thunderstore", $language, [game.name])}
-    onclick={onOpen}
-  >
-    <div class="absolute inset-x-2 top-2 flex items-center justify-end gap-1.5">
+<GameTile steamAppId={game.steamAppId} {monogram} asset="header"
+  {onOpen}
+  disabled={!interactive}
+  description={[location, summary].filter(Boolean).join(". ")}
+  label={modState === "ready" ? t("Gestisci le mod di {0}", $language, [game.name]) : t("Collega {0} a Thunderstore", $language, [game.name])}
+>
+  <div class="relative flex w-full items-center px-2 pt-2 justify-end gap-1.5">
       {#if modState === "unsupported"}
-        <Badge tone="warning" title={t("Loader non supportato", $language)} />
+        <Badge overlay tone="warning" title={t("Loader non supportato", $language)} />
       {:else if modState === "unmatched"}
-        <Badge title={t("Non disponibile per le mod", $language)} />
+        <Badge overlay title={t("Non disponibile per le mod", $language)} />
       {:else if profileCount > 0}
         <span
-          class="flex items-center gap-1 rounded-full legio-glass px-2 py-0.5 text-xs font-medium tabular-nums text-legio-fg"
+          class="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium tabular-nums text-white"
           title={profileCount === 1 ? t("1 profilo mod", $language) : t("{0} profili mod", $language, [profileCount])}
         >
           <Icon name="mods" size="sm" />
           {profileCount}
         </span>
       {/if}
-    </div>
-    <div class="mt-auto bg-gradient-to-t from-zinc-950/85 via-zinc-950/55 to-transparent px-3 pt-10 pb-3 light:from-zinc-50/95 light:via-zinc-50/70">
-      <p class="truncate font-semibold text-legio-fg">{game.name}</p>
-      {#if location !== null}<p class="truncate text-xs text-legio-fg-muted" title={location}>{location}</p>{/if}
-      <p class="truncate text-xs text-legio-fg">{summary}</p>
-    </div>
-  </button>
-</ArtworkTile>
+  </div>
+  <div class="mt-auto w-full min-w-0 bg-black/75 p-3 text-white">
+      <p class="truncate font-medium">{game.name}</p>
+      {#if location !== null}<p class="truncate text-xs text-white/85" title={location}>{location}</p>{/if}
+      <p class="truncate text-xs">{summary}</p>
+  </div>
+</GameTile>

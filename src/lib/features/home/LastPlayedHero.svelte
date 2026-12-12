@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../../components/ui/Badge.svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import type { PlaytimeSummary } from "../../services/playtime";
@@ -56,15 +57,15 @@
       <SteamArtwork {steamAppId} asset="hero" fallbackAsset="header" caption={false} class="size-full scale-110 object-cover blur-md" />
     {/if}
   </div>
-  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/30 to-transparent"></div>
+  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/55 to-black/20"></div>
   <div class="flex min-w-0 flex-col items-start gap-2 text-white">
     <div class="flex flex-wrap items-center gap-2">
       <p class="text-xs font-medium uppercase tracking-wide text-white/70">{t("Continua a giocare", $language)}</p>
       {#if status === "running"}
-        <span class="rounded-full bg-legio-play px-2 py-0.5 text-xs font-medium text-white">{t("In esecuzione", $language)}</span>
+        <Badge overlay tone="success" title={t("In esecuzione", $language)} />
       {/if}
       {#if hasUpdate}
-        <span class="rounded-full bg-legio-download px-2 py-0.5 text-xs font-medium text-white">{t("Aggiornamento disponibile", $language)}</span>
+        <Badge overlay tone="info" title={t("Aggiornamento disponibile", $language)} />
       {/if}
     </div>
     <h2 class="sr-only">{game.name}</h2>

@@ -4,14 +4,21 @@
   let {
     tone = "neutral",
     title,
+    overlay = false,
     children,
   }: {
     tone?: "neutral" | "info" | "success" | "warning" | "danger" | "tier-platinum" | "tier-gold" | "tier-silver" | "tier-bronze" | "tier-borked";
     title: string;
+    overlay?: boolean;
     children?: Snippet;
   } = $props();
 
   const toneClass = $derived.by(() => {
+    if (overlay) {
+      if (tone === "success") return "bg-black/85 text-green-300";
+      if (tone === "warning") return "bg-black/85 text-amber-200";
+      return "bg-black/85 text-white";
+    }
     if (tone === "tier-platinum") return "bg-legio-tier-platinum/15 text-legio-tier-platinum";
     if (tone === "tier-gold") return "bg-legio-tier-gold/15 text-legio-tier-gold";
     if (tone === "tier-silver") return "bg-legio-tier-silver/15 text-legio-tier-silver";
