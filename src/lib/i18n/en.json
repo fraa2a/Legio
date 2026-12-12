@@ -392,7 +392,6 @@
   "Eseguibile del gioco": "Game executable",
   "Scegli il file del gioco oppure scansiona la sua cartella. Puoi aggiungerlo anche senza eseguibile se hai selezionato un gioco Steam.": "Choose the game file or scan its folder. You can also add it without an executable if you selected a Steam game.",
   "Ripristina {0}": "Reset {0}",
-  "Ripristina trasparenza": "Reset transparency",
   "Ripristina lingua": "Reset language",
   "Ripristina intervallo di controllo": "Reset check interval",
   "Ripristina limite di banda": "Reset bandwidth limit",
