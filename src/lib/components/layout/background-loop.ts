@@ -61,6 +61,41 @@ export interface BackgroundLoop<C> {
   dispose(): void;
 }
 
+export function createBackgroundPointer(container: HTMLElement) {
+  let left = 0;
+  let top = 0;
+  let clientX = 0;
+  let clientY = 0;
+  let pending = false;
+  let dirty = true;
+  let pointer: CanvasFrame["pointer"] = null;
+
+  function cacheBounds(bounds: Pick<DOMRect, "left" | "top">): void {
+    if (pointer && (left !== bounds.left || top !== bounds.top)) pending = true;
+    left = bounds.left;
+    top = bounds.top;
+    dirty = false;
+  }
+
+  return {
+    cacheBounds,
+    invalidateBounds() { dirty = true; },
+    move(event: PointerEvent) {
+      clientX = event.clientX;
+      clientY = event.clientY;
+      pending = true;
+    },
+    sample() {
+      if (dirty && (pending || pointer)) cacheBounds(container.getBoundingClientRect());
+      if (pending) {
+        pointer = { x: clientX - left, y: clientY - top };
+        pending = false;
+      }
+      return pointer;
+    },
+  };
+}
+
 // Drives a canvas renderer: sizing with a capped device ratio, one frame per change while
 // paused for reduced motion or inactive, a frame-time guard and context recovery.
 export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): BackgroundLoop<C> {
@@ -78,11 +113,12 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
   let stale = true;
   let lost = false;
   let quality = initialQuality();
-  let pointer: { x: number; y: number } | null = null;
+  let resizePending = false;
+  const pointer = options.pointer ? createBackgroundPointer(container) : null;
 
   // An inactive background still draws its pending change once, so it never stays blank.
   function schedule(): void {
-    if ((active || stale) && !lost && frame === 0) frame = requestAnimationFrame(render);
+    if (frame === 0 && !lost && (resizePending || active || stale)) frame = requestAnimationFrame(render);
   }
 
   function cancel(): void {
@@ -93,8 +129,10 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
 
   function render(now: number): void {
     frame = 0;
-    if ((!active && !stale) || lost || width === 0 || height === 0) return;
+    if (lost) return;
+    if (resizePending) resize();
     const reduced = motion.matches;
+    if (((!active || reduced) && !stale) || width === 0 || height === 0) return;
     if (!stale && previous !== null && now - previous < interval - 2) {
       schedule();
       return;
@@ -104,7 +142,7 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
       quality = stepQuality(quality, now - previous, interval);
       time += delta / 1000;
     }
-    renderer.draw({ time, delta, quality: qualityLevels[quality.level], reduced, pointer: reduced ? null : pointer });
+    renderer.draw({ time, delta, quality: qualityLevels[quality.level], reduced, pointer: reduced ? null : (pointer?.sample() ?? null) });
     stale = false;
     if (active && !reduced && renderer.animating()) {
       previous = now;
@@ -118,7 +156,9 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
   }
 
   function resize(): void {
+    resizePending = false;
     const bounds = container.getBoundingClientRect();
+    pointer?.cacheBounds(bounds);
     const nextRatio = Math.min(window.devicePixelRatio || 1, 2) * (options.resolution ?? 1);
     if (bounds.width === width && bounds.height === height && nextRatio === ratio) return;
     width = bounds.width;
@@ -127,13 +167,18 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
     canvas.width = Math.max(1, Math.round(width * ratio));
     canvas.height = Math.max(1, Math.round(height * ratio));
     renderer.resize(width, height, ratio);
-    invalidate();
+    stale = true;
+  }
+
+  function resized(): void {
+    resizePending = true;
+    pointer?.invalidateBounds();
+    schedule();
   }
 
   function moved(event: PointerEvent): void {
     if (!active || motion.matches) return;
-    const bounds = container.getBoundingClientRect();
-    pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    pointer?.move(event);
     schedule();
   }
 
@@ -155,13 +200,18 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
   }
 
   renderer.configure(options.config);
-  const observer = new ResizeObserver(resize);
+  const observer = new ResizeObserver(resized);
   observer.observe(container);
-  if (options.pointer) window.addEventListener("pointermove", moved);
+  window.addEventListener("resize", resized, { passive: true });
+  if (pointer) {
+    window.addEventListener("pointermove", moved, { passive: true });
+    window.addEventListener("scroll", pointer.invalidateBounds, { passive: true, capture: true });
+  }
   motion.addEventListener("change", motionChanged);
   canvas.addEventListener("contextlost", contextLost);
   canvas.addEventListener("contextrestored", contextRestored);
   resize();
+  if (width && height) schedule();
 
   return {
     setActive(enabled) {
@@ -169,6 +219,7 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
       active = enabled;
       cancel();
       if (active) invalidate();
+      else if (resizePending) schedule();
     },
     configure(config) {
       const key = JSON.stringify(config);
@@ -181,7 +232,11 @@ export function startBackgroundLoop<C>(options: BackgroundLoopOptions<C>): Backg
       active = false;
       cancel();
       observer.disconnect();
-      if (options.pointer) window.removeEventListener("pointermove", moved);
+      window.removeEventListener("resize", resized);
+      if (pointer) {
+        window.removeEventListener("pointermove", moved);
+        window.removeEventListener("scroll", pointer.invalidateBounds, true);
+      }
       motion.removeEventListener("change", motionChanged);
       canvas.removeEventListener("contextlost", contextLost);
       canvas.removeEventListener("contextrestored", contextRestored);
