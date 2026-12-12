@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { t, language } from "../../i18n";
   import type { LoadStatus } from "../../stores/resource";
   import EmptyState from "./EmptyState.svelte";
@@ -11,6 +12,7 @@
     status,
     hasData = false,
     loadingMessage = t("Caricamento...", $language),
+    loadingContent,
     skeletonRows = 0,
     skeletonClass = "h-24",
     emptyMessage,
@@ -21,6 +23,7 @@
     status: LoadStatus;
     hasData?: boolean;
     loadingMessage?: string;
+    loadingContent?: Snippet;
     skeletonRows?: number;
     skeletonClass?: string;
     emptyMessage?: string;
@@ -30,10 +33,14 @@
   } = $props();
 </script>
 
-{#if status === "loading" && !hasData && skeletonRows > 0}
+{#if status === "loading" && !hasData && (loadingContent || skeletonRows > 0)}
   <div class="flex flex-col gap-2" role="status" aria-busy="true">
     <span class="sr-only">{loadingMessage}</span>
-    {#each Array.from({ length: skeletonRows }, (_, row) => row) as row (row)}<Skeleton class={skeletonClass} />{/each}
+    {#if loadingContent}
+      {@render loadingContent()}
+    {:else}
+      {#each Array.from({ length: skeletonRows }, (_, row) => row) as row (row)}<Skeleton class={skeletonClass} />{/each}
+    {/if}
   </div>
 {:else if status === "loading" && !hasData}
   <div

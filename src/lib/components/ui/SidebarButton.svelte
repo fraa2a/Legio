@@ -33,6 +33,7 @@
 <button
   type="button"
   aria-label={accessibleName}
+  title={expanded ? undefined : label}
   aria-current={active ? "page" : undefined}
   aria-expanded={togglesSidebar ? expanded : undefined}
   class="flex w-full items-center {active
@@ -44,16 +45,16 @@
     class="flex h-control-lg items-center gap-2 overflow-hidden rounded-control transition-colors {pillClass}"
   >
     {#if children}
-      <span class="ml-2 flex size-8 shrink-0 items-center justify-center">{@render children()}</span>
+      <span class="ms-2 flex size-8 shrink-0 items-center justify-center">{@render children()}</span>
     {/if}
     {#if label !== undefined}
-      <span class="overflow-hidden whitespace-nowrap text-sm font-medium">
+      <span class="truncate text-sm font-medium">
         {label}
       </span>
     {/if}
     {#if count !== undefined && count > 0 && expanded}
       <span
-        class="ml-auto mr-2 rounded-full bg-legio-fill-active px-1.5 py-0.5 text-xs leading-4 font-semibold text-legio-fg"
+        class="ms-auto me-2 rounded-full bg-legio-fill-active px-1.5 py-0.5 text-xs leading-4 font-semibold text-legio-fg"
         aria-hidden="true"
       >
         {count}

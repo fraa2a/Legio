@@ -13,7 +13,7 @@ async function sourceFiles(directory) {
   for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) files.push(...await sourceFiles(path));
-    else if (path !== catalogPath && sourceExtensions.some((extension) => entry.name.endsWith(extension))) files.push(path);
+    else if (path.replaceAll("\\", "/") !== catalogPath && sourceExtensions.some((extension) => entry.name.endsWith(extension))) files.push(path);
   }
   return files;
 }

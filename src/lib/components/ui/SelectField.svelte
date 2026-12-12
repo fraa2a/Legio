@@ -89,7 +89,13 @@
     });
     if (listbox === null) return;
     const selected = listbox.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
-    (selected ?? listbox.querySelector<HTMLButtonElement>('[role="option"]'))?.focus({ preventScroll: true });
+    const option = selected ?? listbox.querySelector<HTMLButtonElement>('[role="option"]');
+    if (!option) return;
+    option.focus({ preventScroll: true });
+    const offset = option.getBoundingClientRect().top - listbox.getBoundingClientRect().top;
+    if (offset < 0 || offset + option.offsetHeight > listbox.clientHeight) {
+      listbox.scrollTop += offset - (listbox.clientHeight - option.offsetHeight) / 2;
+    }
   }
 
   function choose(next: T): void {
@@ -129,7 +135,7 @@
     aria-controls={`${id}-options`}
     onkeydown={handleKeydown}
     onclick={() => expanded ? surface.close(true) : void showOptions()}
-    class="flex w-full items-center justify-between gap-3 px-3 text-left text-sm text-legio-fg transition-colors disabled:cursor-not-allowed disabled:opacity-50 {variant === 'hero'
+    class="flex w-full items-center justify-between gap-3 px-3 text-start text-sm text-legio-fg transition-colors disabled:cursor-not-allowed disabled:opacity-50 {variant === 'hero'
       ? 'h-control-md rounded-control bg-transparent'
       : variant === 'toolbar'
         ? `h-control-md ${boxShape} ${open ? openSurface : 'legio-glass'}`
@@ -153,7 +159,7 @@
       style:right="auto"
       style:width="{optionsWidth}px"
       style:max-height="{optionsMaxHeight}px"
-      class="fixed z-50 m-0 overflow-auto border-legio-line-subtle p-1 {listShape} {listBorder} {openSurface}"
+      class="fixed z-50 m-0 overflow-auto overscroll-contain border-legio-line-subtle p-1 {listShape} {listBorder} {openSurface}"
     >
       {#each options as option (option.value)}
         <button
@@ -162,9 +168,9 @@
           aria-selected={option.value === value}
           tabindex={option.value === value ? 0 : -1}
           onclick={() => choose(option.value)}
-          class="flex w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-left text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
+          class="flex w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-start text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
         >
-          <span class="min-w-0 break-words">{option.label}</span>
+          <span class="min-w-0 [overflow-wrap:anywhere]">{option.label}</span>
           {#if option.value === value}<Icon name="check" class="shrink-0 text-legio-success" />{/if}
         </button>
       {/each}

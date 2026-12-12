@@ -61,7 +61,7 @@
   }
 </script>
 
-<section class="flex flex-col gap-6">
+<section class="flex flex-col gap-rhythm-group">
   {#if error !== null}<ErrorBanner message={error} onRetry={() => void refresh()} />{/if}
   <SettingsGroup icon="logs" title={t("Log e diagnostica", $language)}>
     <ToggleSetting label={t("Salva log applicativi", $language)} defaultValue={defaultSettings.applicationLoggingEnabled} checked={$settings.data.applicationLoggingEnabled} disabled={saving} onChange={(enabled) => void setLogging("application", enabled)} />

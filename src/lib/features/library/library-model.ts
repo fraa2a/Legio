@@ -4,6 +4,10 @@ import type { GameLaunchState } from "../../services/steam-accounts";
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 
+export function coverWidth(scale: number, portrait = false): string {
+  return `${(portrait ? 11 : 18) * scale / 100}rem`;
+}
+
 interface LibraryItem {
   game: Game;
   group: Game[];

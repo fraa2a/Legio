@@ -238,7 +238,7 @@
         <li class="flex flex-wrap items-center gap-3 rounded-card legio-glass p-3 transition-colors hover:bg-legio-fill {opened ? 'ring-1 ring-legio-accent ring-inset' : ''}">
           <button
             type="button"
-            class="flex min-w-0 flex-1 basis-64 items-center gap-3 rounded-control text-left"
+            class="flex min-w-0 flex-1 basis-64 items-center gap-3 rounded-control text-start"
             aria-label={t("Dettagli di {0}", $language, [packageTitle(item.name)])}
             aria-current={opened ? "true" : undefined}
             onclick={() => onTabsChange(openModTab(tabs, item.fullName, item))}

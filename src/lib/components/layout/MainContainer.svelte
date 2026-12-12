@@ -2,6 +2,7 @@
   import { flushSync, onDestroy, onMount, untrack } from "svelte";
   import ArtworkScope from "../ui/ArtworkScope.svelte";
   import HomeView from "../../features/home/HomeView.svelte";
+  import { rememberLibraryPosition } from "../../features/library/library-position";
   import LibraryView from "../../features/library/LibraryView.svelte";
   import { activeSection, playtimeRecapOpen, selectedGameId, selectedModGame } from "../../stores/navigation";
   import { pageTransitionDuration, reducedMotion } from "../../utils/motion";
@@ -29,6 +30,22 @@
   let page: HTMLDivElement | undefined = $state();
   let transition: ForegroundAnimation | undefined;
   let navigationRequest = 0;
+  let restoreLibrary: ReturnType<typeof rememberLibraryPosition> | undefined;
+
+  function display(next: string): void {
+    if (displayedTarget === "library" && page && next.startsWith(gamePrefix)) {
+      restoreLibrary = rememberLibraryPosition(page, next.slice(gamePrefix.length));
+    } else if (next !== "library") {
+      restoreLibrary = undefined;
+    }
+    displayedTarget = next;
+  }
+
+  $effect(() => {
+    if (displayedTarget !== "library" || !page || !restoreLibrary) return;
+    restoreLibrary(page);
+    restoreLibrary = undefined;
+  });
 
   onMount(() => void (mounted = true));
   onDestroy(() => {
@@ -50,12 +67,12 @@
   async function transitionTo(next: string, request: number): Promise<void> {
     const duration = reducedMotion ? 0 : pageTransitionDuration / 2;
     const previous = page;
-    const outgoing = previous ? animateForeground(previous, "out", duration) : undefined;
+    const outgoing = previous ? animateForeground(previous, "out", duration / 2) : undefined;
     transition = outgoing;
     await outgoing?.finished;
     if (!mounted || target !== next || navigationRequest !== request) return;
     logApplicationEvent("info", "navigation", `DOM update starting: ${pageName(next)}`);
-    flushSync(() => { displayedTarget = next; });
+    flushSync(() => display(next));
     outgoing?.cancel();
     logApplicationEvent("info", "navigation", `DOM update completed: ${pageName(next)}`);
     const incoming = page ? animateForeground(page, "in", duration) : undefined;
@@ -74,7 +91,7 @@
     if (next === untrack(() => displayedTarget)) return;
     logApplicationEvent("info", "navigation", `Requested: ${pageName(next)}; transition: foreground`);
     if (!mounted || reducedMotion) {
-      displayedTarget = next;
+      untrack(() => display(next));
       return;
     }
     untrack(() => { void transitionTo(next, request); });

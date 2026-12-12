@@ -37,5 +37,6 @@ export function handleShortcutKey(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.repeat) return;
   const dialogOpen = document.querySelector("dialog[open], [aria-modal='true']") !== null;
   const action = matchShortcut(event, shortcutScope(event.target, dialogOpen));
+  if (dialogOpen && action?.type === "palette" && !document.getElementById(searchFieldId)?.closest("dialog[open], [aria-modal='true']")) return;
   if (action !== null && run(action)) event.preventDefault();
 }

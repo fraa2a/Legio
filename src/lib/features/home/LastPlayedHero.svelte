@@ -1,4 +1,5 @@
 <script lang="ts">
+  import GameStatusBadges from "../library/GameStatusBadges.svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import type { PlaytimeSummary } from "../../services/playtime";
@@ -48,7 +49,7 @@
   });
 </script>
 
-<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
+<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end-safe overflow-y-auto overscroll-contain rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
   <div class="absolute inset-0 -z-20 bg-gradient-to-br from-zinc-700 to-zinc-950">
     {#if bannerUrl !== null}
       <img src={bannerUrl} alt="" class="size-full scale-110 object-cover blur-md" onload={(event) => markStartupCover(event.currentTarget as HTMLImageElement)} />
@@ -56,20 +57,15 @@
       <SteamArtwork {steamAppId} asset="hero" fallbackAsset="header" caption={false} class="size-full scale-110 object-cover blur-md" />
     {/if}
   </div>
-  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/30 to-transparent"></div>
+  <div class="absolute inset-0 -z-10 bg-gradient-to-t from-black/80 via-black/60 to-black/35"></div>
   <div class="flex min-w-0 flex-col items-start gap-2 text-white">
     <div class="flex flex-wrap items-center gap-2">
-      <p class="text-xs font-medium uppercase tracking-wide text-white/70">{t("Continua a giocare", $language)}</p>
-      {#if status === "running"}
-        <span class="rounded-full bg-legio-play px-2 py-0.5 text-xs font-medium text-white">{t("In esecuzione", $language)}</span>
-      {/if}
-      {#if hasUpdate}
-        <span class="rounded-full bg-legio-download px-2 py-0.5 text-xs font-medium text-white">{t("Aggiornamento disponibile", $language)}</span>
-      {/if}
+      <p class="text-xs font-medium uppercase tracking-wide text-white/90">{t("Continua a giocare", $language)}</p>
+      <GameStatusBadges {status} {hasUpdate} />
     </div>
     <h2 class="sr-only">{game.name}</h2>
-    <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left @min-[30rem]:h-24" />
-    <p class="flex flex-wrap gap-x-2 text-sm text-white/70">
+    <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left rtl:object-right @min-[30rem]:h-24" />
+    <p class="flex flex-wrap gap-x-2 text-sm tabular-nums text-white/90">
       {#each stats as part, index (index)}
         {#if index > 0}<span aria-hidden="true">&middot;</span>{/if}
         <span>{part}</span>

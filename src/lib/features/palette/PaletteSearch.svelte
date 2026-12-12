@@ -3,7 +3,8 @@
   import { t, language } from "../../i18n";
   import Icon from "../../components/ui/Icon.svelte";
   import { openSurface } from "../../components/ui/expanding-surface.svelte.js";
-  import { popoverDuration, popoverEasing } from "../../utils/motion";
+  import { animatePanel } from "../../components/ui/panel-motion";
+  import { popoverDuration } from "../../utils/motion";
   import { appInfo } from "../../stores/app-info";
   import { diskUsageDialogOpen } from "../../stores/disk-usage";
   import { shortcutsOpen } from "../../stores/shortcuts";
@@ -58,13 +59,15 @@
   // The list grows out of the input as one surface and collapses back into it.
   async function show(): Promise<void> {
     if (expanded) return;
-    animation?.cancel();
-    animation = undefined;
-    closing = false;
+    if (closing && animation && list) {
+      closing = false;
+      animation = animatePanel(list, collapsed, animation);
+      return;
+    }
     if (open) return;
     open = true;
     await tick();
-    if (popoverDuration > 0 && list) animation = list.animate([collapsed, { height: `${list.offsetHeight}px` }], { duration: popoverDuration, easing: popoverEasing });
+    if (open && !closing && popoverDuration > 0 && list) animation = animatePanel(list, collapsed);
   }
 
   function hide(): void {
@@ -74,11 +77,11 @@
       return;
     }
     closing = true;
-    animation = list.animate([{ height: `${list.offsetHeight}px` }, collapsed], { duration: popoverDuration, easing: popoverEasing, fill: "forwards" });
-    animation.onfinish = () => {
+    animation = animatePanel(list, collapsed, animation, () => {
+      animation = undefined;
       open = false;
       closing = false;
-    };
+    });
   }
 
   function choose(entry: PaletteEntry): void {
@@ -146,7 +149,7 @@
       tabindex="-1"
       aria-label={t("Risultati", $language)}
       onpointerdown={(event) => event.preventDefault()}
-      class="absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-b-card border-t border-legio-line-subtle p-1 {openSurface}"
+      class="absolute inset-x-0 top-full z-50 flex max-h-80 flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-b-card border-t border-legio-line-subtle p-1 {openSurface}"
     >
       {#each results as entry, index (entry.id)}
         <button
@@ -157,7 +160,7 @@
           aria-selected={index === Math.min(active, results.length - 1)}
           onpointermove={() => { active = index; }}
           onclick={() => choose(entry)}
-          class="flex h-control-md w-full shrink-0 items-center gap-3 rounded-control px-3 text-left text-sm text-legio-fg aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
+          class="flex h-control-md w-full shrink-0 items-center gap-3 rounded-control px-3 text-start text-sm text-legio-fg aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
         >
           <span class="shrink-0 text-legio-fg-muted"><Icon name={entry.icon} /></span>
           <span class="min-w-0 flex-1 truncate">{entry.label}</span>

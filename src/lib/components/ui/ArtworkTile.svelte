@@ -7,14 +7,14 @@
 
   let {
     steamAppId,
-    monogram,
+    fallbackTitle,
     portrait = false,
     asset: assetOverride = null,
     class: className = "",
     children,
   }: {
     steamAppId: number | null;
-    monogram: string;
+    fallbackTitle?: string;
     portrait?: boolean;
     asset?: SteamAssetKind | null;
     class?: string;
@@ -67,7 +67,9 @@
     class="flex size-full items-center justify-center bg-gradient-to-br from-zinc-700/70 to-zinc-900 light:from-zinc-300 light:to-zinc-100"
     aria-hidden="true"
   >
-    <span class="text-4xl font-semibold text-zinc-400/80 light:text-zinc-500">{monogram}</span>
+    {#if fallbackTitle}
+      <span class="line-clamp-2 px-3 text-center font-medium text-white [overflow-wrap:anywhere] light:text-black">{fallbackTitle}</span>
+    {/if}
   </div>
 {/snippet}
 
@@ -78,6 +80,24 @@
      An explicit clip-path is honoured on the promoted layer, so it restores the
      rounded shape; the card keeps overflow-hidden as the fallback elsewhere. */
   .tile {
-    clip-path: inset(0 round 1rem);
+    clip-path: inset(0 round var(--radius-panel));
+  }
+
+  .tile::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    outline: 1px solid oklch(1 0 0 / 0.1);
+    outline-offset: -1px;
+  }
+
+  :global([data-theme="light"]) .tile::after {
+    outline-color: oklch(0 0 0 / 0.1);
+  }
+
+  @media (forced-colors: active) {
+    .tile::after { outline-color: CanvasText; }
   }
 </style>

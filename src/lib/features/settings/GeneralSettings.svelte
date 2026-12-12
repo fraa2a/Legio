@@ -44,7 +44,7 @@
 
 </script>
 
-<section class="flex flex-col gap-6">
+<section class="flex flex-col gap-rhythm-group">
   {#if $settingsError}
     <ErrorBanner message={t("Impossibile salvare le impostazioni.", $language)} detail={$settingsError} />
   {/if}

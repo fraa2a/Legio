@@ -22,6 +22,7 @@
   import TextField from "../../components/ui/TextField.svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
+  import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
@@ -304,7 +305,7 @@
   onpointercancel={() => { adjusting = false; }}
 />
 
-<section class="appearance-settings flex flex-col gap-6">
+<section class="appearance-settings flex flex-col gap-rhythm-group">
   {#if error}<ErrorBanner message={error} />{/if}
 
   <SettingsGroup title={t("Tema", $language)} icon="palette" collapsible>
@@ -340,7 +341,7 @@
         type="button"
         disabled={busy || saving}
         aria-label={t("Scegli uno sfondo", $language)}
-        class="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-control text-left disabled:cursor-not-allowed disabled:opacity-50"
+        class="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-control text-start disabled:cursor-not-allowed disabled:opacity-50"
         onclick={() => void selectBackground()}
       >
         <span class="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-control bg-legio-fill text-legio-fg-subtle" aria-hidden="true">
@@ -414,7 +415,7 @@
 
   {#if hyprland}
     <SettingsGroup title={t("Trasparenza della finestra", $language)} icon="window" collapsible>
-      <div class="flex items-center gap-2"><div class="min-w-0 flex-1"><Toggle label={t("Trasparenza della finestra su Hyprland", $language)} checked={draft.transparent} disabled={busy} onChange={(checked) => { draft.transparent = checked; }} /></div><ResetSetting label={t("Ripristina trasparenza", $language)} disabled={busy || !draft.transparent} onClick={() => { draft.transparent = false; }} /></div>
+      <ToggleSetting label={t("Trasparenza della finestra su Hyprland", $language)} checked={draft.transparent} defaultValue={true} disabled={busy} onChange={(checked) => { draft.transparent = checked; }} />
     </SettingsGroup>
   {/if}
 

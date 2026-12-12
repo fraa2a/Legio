@@ -2,7 +2,10 @@
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import { startVisibleRefresh } from "../../stores/visible-refresh";
+  import Button from "../../components/ui/Button.svelte";
+  import { playStatusLabel } from "./library-labels";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
+  import Skeleton from "../../components/ui/Skeleton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import Icon, { type IconName } from "../../components/ui/Icon.svelte";
@@ -27,8 +30,8 @@
   import LibraryFilterMenu from "./LibraryFilterMenu.svelte";
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";
   import { reflowOnResize } from "./grid-reflow";
-  import { filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
-  import { collectionMembership, filterEntries, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
+  import { coverWidth, filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
+  import { collectionMembership, filterEntries, hasActiveFilters, libraryEntries, libraryShelves, nextSort, sortEntries, type LibraryEntry } from "./library-organize";
 
   onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
 
@@ -60,7 +63,7 @@
   ]);
   const shelves = $derived($libraryView.mode === "shelves" ? libraryShelves(visible, collections, t("Senza raccolta", $language)) : []);
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
-  const tileWidth = $derived(`${($libraryPortrait ? 11 : 18) * $libraryView.coverScale / 100}rem`);
+  const tileWidth = $derived(coverWidth($libraryView.coverScale, $libraryPortrait));
   const listStatus = $derived(
     $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0) ? "loading" : $games.status,
   );
@@ -109,15 +112,43 @@
   <StateBlock
     status={listStatus}
     hasData={$games.data.length > 0}
-    skeletonRows={3}
-    skeletonClass="h-32"
+    loadingContent={libraryPlaceholder}
     emptyIcon="library"
     emptyMessage={$settings.data.syncSteamGames
-      ? t("Nessun gioco visibile in libreria. Puoi aggiungerne uno con + o riabilitare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
-      : t("Nessun gioco visibile in libreria. Puoi aggiungerne uno con + o riabilitare i giochi Steam nascosti nelle impostazioni delle librerie. Sync Steam games è disattivato.", $language)}
+      ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
+      : t("La libreria è vuota. La sincronizzazione con Steam è disattivata.", $language)}
     error={$games.error}
     onRetry={() => void games.load()}
   />
+
+  {#if listStatus === "empty"}
+    <div class="flex justify-center">
+      <Button label={t("Aggiungi gioco", $language)} onClick={() => addGameDialogOpen.set(true)} />
+    </div>
+  {:else if listStatus === "loading" && $games.data.length > 0}
+    <p class="text-sm text-legio-fg-muted" role="status">{t("Aggiornamento in corso...", $language)}</p>
+  {/if}
+
+  {#snippet libraryPlaceholder()}
+    {#if $libraryView.mode === "list"}
+      {#each Array.from({ length: 7 }, (_, index) => index) as index (index)}
+        <Skeleton class="h-control-md" />
+      {/each}
+    {:else}
+      {@const shelvesMode = $libraryView.mode === "shelves"}
+      {#if shelvesMode}<Skeleton class="h-6 w-40" />{/if}
+      <div
+        style:--library-tile-width={tileWidth}
+        class={shelvesMode
+          ? "flex gap-4 overflow-hidden"
+          : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,var(--library-tile-width)),1fr))] gap-4"}
+      >
+        {#each Array.from({ length: 8 }, (_, index) => index) as index (index)}
+          <Skeleton class="{shelvesMode ? 'w-(--library-tile-width) shrink-0' : 'w-full'} {$libraryPortrait ? 'aspect-[2/3]' : 'aspect-[2.14/1]'}" />
+        {/each}
+      </div>
+    {/if}
+  {/snippet}
 
   {#snippet card(entry: LibraryEntry, className = "")}
     <GameCard
@@ -132,6 +163,20 @@
       class={className}
     />
   {/snippet}
+
+  {#if onPage && listStatus === "ready" && ($libraryQuery.trim() || hasActiveFilters($libraryView))}
+    <div class="flex flex-wrap items-center gap-2 text-sm text-legio-fg-muted">
+      <span class="tabular-nums" role="status">{t("Risultati", $language)} ({visible.length})</span>
+      {#if $libraryView.favoritesOnly}<span>{t("Solo preferiti", $language)}</span>{/if}
+      {#if $libraryView.playStatus !== null}<span>{playStatusLabel($libraryView.playStatus, $language)}</span>{/if}
+      {#if $libraryQuery.trim()}
+        <Button size="sm" variant="secondary" label={t("Cancella ricerca", $language)} onClick={() => libraryQuery.set("")} />
+      {/if}
+      {#if hasActiveFilters($libraryView)}
+        <Button size="sm" variant="secondary" label={t("Azzera i filtri", $language)} onClick={() => changeView({ favoritesOnly: false, playStatus: null })} />
+      {/if}
+    </div>
+  {/if}
 
   {#if visible.length > 0}
     {#if $libraryView.mode === "list"}
@@ -148,10 +193,10 @@
       <div class="flex flex-col gap-6" style:--library-tile-width={tileWidth}>
         {#each shelves as shelf (shelf.id ?? "")}
           <section class="flex min-w-0 flex-col gap-2" aria-label={shelf.name}>
-            <h2 class="text-base font-semibold text-legio-fg">
+            <h2 class="legio-section-title">
               {shelf.name} <span class="text-sm font-normal text-legio-fg-muted tabular-nums">{shelf.entries.length}</span>
             </h2>
-            <ul use:reflowOnResize={libraryPortrait} class="relative flex gap-4 overflow-x-auto pb-2">
+            <ul data-shelf={shelf.id ?? ""} use:reflowOnResize={libraryPortrait} class="relative flex gap-4 overflow-x-auto overscroll-x-contain pb-2">
               {#each shelf.entries as entry (entry.game.id)}
                 {@render card(entry, "w-(--library-tile-width) shrink-0")}
               {/each}
@@ -170,9 +215,9 @@
         {/each}
       </ul>
     {/if}
-  {:else if $games.data.length > 0}
+  {:else if $games.data.length > 0 && listStatus === "ready"}
     <div class="rounded-card legio-glass p-6 text-legio-fg-muted">
-      <p>{$libraryQuery.trim() ? t("Nessun gioco corrisponde alla ricerca.", $language) : t("Nessun gioco corrisponde ai filtri.", $language)}</p>
+      <p>{groups.length === 0 && $libraryQuery.trim() ? t("Nessun gioco corrisponde alla ricerca.", $language) : t("Nessun gioco corrisponde ai filtri.", $language)}</p>
     </div>
   {/if}
 

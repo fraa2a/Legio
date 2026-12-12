@@ -44,13 +44,14 @@ export function titleBarPath(
 
 export interface DownloadSummary {
   count: number;
-  percent: number;
+  percent: number | null;
   speedBps: number;
 }
 
 // Progress is weighted by size, so a large download moves the total more than a small one.
 export function summarizeDownloads(jobs: readonly { sizeBytes: number; downloadedBytes: number; speedBps: number }[]): DownloadSummary | null {
   if (jobs.length === 0) return null;
+  let known = true;
   let size = 0;
   let done = 0;
   let speedBps = 0;
@@ -58,8 +59,8 @@ export function summarizeDownloads(jobs: readonly { sizeBytes: number; downloade
     if (Number.isFinite(job.sizeBytes) && job.sizeBytes > 0) {
       size += job.sizeBytes;
       done += Number.isFinite(job.downloadedBytes) ? Math.min(job.sizeBytes, Math.max(0, job.downloadedBytes)) : 0;
-    }
+    } else known = false;
     if (Number.isFinite(job.speedBps) && job.speedBps > 0) speedBps += job.speedBps;
   }
-  return { count: jobs.length, percent: size === 0 ? 0 : Math.floor((done / size) * 100), speedBps };
+  return { count: jobs.length, percent: known ? Math.floor((done / size) * 100) : null, speedBps };
 }

@@ -44,7 +44,7 @@
     alt?: string;
     caption?: boolean;
     class?: string;
-    placeholder?: Snippet;
+    placeholder?: Snippet<[boolean]>;
     onLoad?: (image: HTMLImageElement, steamAppId: number) => void;
   } = $props();
 
@@ -122,7 +122,7 @@
 {#if displayedUrl !== null}
   <img draggable="false" src={displayedUrl} {alt} class={className} onerror={imageFailed} onload={imageLoaded} in:fade={{ duration: cached !== undefined || fromCache ? 0 : fadeDuration }} />
 {:else if placeholder !== undefined}
-  {@render placeholder()}
+  {@render placeholder(error !== null)}
 {:else if error !== null || (candidateUrl !== null && candidateUrl === failedUrl)}
   <div class="flex items-center justify-center rounded-control text-xs text-zinc-500 {className}">
     <span aria-hidden="true">{alt.trim().charAt(0).toUpperCase() || "?"}</span>

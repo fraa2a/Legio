@@ -26,7 +26,6 @@
   import { toMessage } from "../../utils/errors";
   import { recentGames } from "../../features/home/home-model";
 
-  const fadeMs = fadeDuration > 0 ? 100 : 0;
 
   const icons: Record<Section, "home" | "library" | "store" | "mods" | "downloads"> = {
     home: "home",
@@ -105,7 +104,7 @@
     {#if gamesList.length > 0}
       <div class="flex h-4 items-center px-2">
         <div
-          transition:fade={{ duration: fadeMs, easing: cubicOut }}
+          transition:fade={{ duration: fadeDuration, easing: cubicOut }}
           class="h-px w-full rounded-full bg-zinc-700/50 light:bg-zinc-400/30"
           aria-hidden="true"
         ></div>
@@ -113,7 +112,7 @@
       <section
         bind:this={gamesScroller}
         onscroll={updateGamesOverflow}
-        transition:fade={{ duration: fadeMs, easing: cubicOut }}
+        transition:fade={{ duration: fadeDuration, easing: cubicOut }}
         class="mt-2 flex min-h-0 flex-col gap-1.5 overflow-y-auto scrollbar-none {gamesHaveMoreBelow
           ? '[mask-image:linear-gradient(to_bottom,black_calc(100%_-_2rem),transparent)]'
           : ''}"

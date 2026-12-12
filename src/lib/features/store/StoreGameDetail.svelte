@@ -127,11 +127,11 @@
           </div>
           <div class="flex flex-wrap gap-x-3">
             <dt class="w-40 shrink-0 text-legio-fg-muted">{t("Dimensione", $language)}</dt>
-            <dd class="min-w-0 flex-1 break-words text-legio-fg">{entry?.download.sizeBytes == null ? t("Dimensione sconosciuta", $language) : formatBytes(entry.download.sizeBytes, $language)}</dd>
+            <dd class="min-w-0 flex-1 break-words tabular-nums text-legio-fg">{entry?.download.sizeBytes == null ? t("Dimensione sconosciuta", $language) : formatBytes(entry.download.sizeBytes, $language)}</dd>
           </div>
           <div class="flex flex-wrap gap-x-3">
             <dt class="w-40 shrink-0 text-legio-fg-muted">Manifest</dt>
-            <dd class="min-w-0 flex-1 break-words text-legio-fg">
+            <dd class="min-w-0 flex-1 break-words tabular-nums text-legio-fg">
               {entry === null || $source.data.cachedAt === null ? t("non disponibile", $language) : formatDateTime($source.data.cachedAt, $language)}
               {#if entry !== null && $source.data.stale} <span class="text-legio-warning">{t("· cache scaduta", $language)}</span>{/if}
             </dd>

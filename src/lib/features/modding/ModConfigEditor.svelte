@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { slide } from "svelte/transition";
-  import { reducedMotion } from "../../utils/motion";
+  import { popoverDuration } from "../../utils/motion";
   import { t, language } from "../../i18n";
   import {
     deleteModConfigFile, listModConfigFiles, openModConfigFile, readModConfigFile, saveModConfigEntries, saveModConfigText,
@@ -259,7 +259,7 @@
               type="button"
               aria-current={item.file.relativePath === selectedPath ? "true" : undefined}
               onclick={() => selectFile(item.file.relativePath)}
-              class="flex w-full flex-col gap-0.5 rounded-control px-3 py-2 text-left text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover aria-[current=true]:bg-legio-fill-active aria-[current=true]:text-legio-fg"
+              class="flex w-full flex-col gap-0.5 rounded-control px-3 py-2 text-start text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover aria-[current=true]:bg-legio-fill-active aria-[current=true]:text-legio-fg"
             >
               <span class="truncate font-medium">{item.name}</span>
               {#if item.directory}<span class="truncate text-xs text-legio-fg-subtle">{item.directory}</span>{/if}
@@ -350,7 +350,7 @@
                     type="button"
                     aria-expanded={expanded}
                     onclick={() => toggleSection(section.id)}
-                    class="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm font-semibold text-legio-fg transition-colors hover:bg-legio-fill-hover"
+                    class="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-start text-sm font-semibold text-legio-fg transition-colors hover:bg-legio-fill-hover"
                   >
                     <span class="shrink-0 text-legio-fg-muted transition-transform motion-reduce:transition-none {expanded ? '' : '-rotate-90'}"><Icon name="chevron-down" /></span>
                     <span class="min-w-0 truncate">{section.name}</span>
@@ -358,7 +358,7 @@
                     {#if changedCount > 0}<Badge tone="info" title={t("{0} modificate", $language, [changedCount])} />{/if}
                   </button>
                   {#if expanded}
-                    <div class="flex flex-col gap-2" transition:slide={{ duration: reducedMotion ? 0 : 200 }}>
+                    <div class="flex flex-col gap-2" transition:slide={{ duration: popoverDuration }}>
                       {#each section.entries as entry (entry.line)}
                         <ModConfigEntry
                           id={`mod-config-line-${entry.line}`}

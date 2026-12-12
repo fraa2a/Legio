@@ -8,7 +8,7 @@
   const entries: { keys: string[]; label: string }[] = $derived([
     { keys: ["Ctrl", "K"], label: t("Cerca ovunque", $language) },
     ...sections.slice(0, sectionShortcutCount).map((section, index) => ({ keys: ["Ctrl", String(index + 1)], label: t("Vai a {0}", $language, [t(sectionLabels[section], $language)]) })),
-    { keys: ["Ctrl", "F"], label: t("Vai alla ricerca", $language) },
+    { keys: ["Ctrl", "F"], label: t("Cerca in questa pagina", $language) },
     { keys: [t("Invio", $language)], label: t("Gioca dalla pagina del gioco", $language) },
     { keys: ["?"], label: t("Mostra le scorciatoie", $language) },
   ]);

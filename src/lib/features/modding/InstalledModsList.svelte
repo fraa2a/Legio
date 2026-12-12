@@ -304,7 +304,7 @@
               <div class="min-w-0 flex-1 basis-48">
                 <button
                   type="button"
-                  class="flex w-full min-w-0 items-center gap-3 rounded-control text-left"
+                  class="flex w-full min-w-0 items-center gap-3 rounded-control text-start"
                   aria-label={t("Dettagli di {0}", $language, [title])}
                   aria-current={opened ? "true" : undefined}
                   onclick={() => onTabsChange(openModTab(tabs, mod.fullName))}

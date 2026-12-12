@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
-  import { reducedMotion } from "../../utils/motion";
+  import { popoverDuration, reducedMotion } from "../../utils/motion";
 
   let {
     open = false,
@@ -27,7 +27,6 @@
   let dialog: HTMLDialogElement | undefined = $state();
 
   const widthClass = $derived(size === "large" ? "w-[72rem]" : size === "wide" ? "w-[52rem]" : "w-[26rem]");
-  const dialogDuration = reducedMotion ? 0 : 200;
   let openFrame = 0;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let notifyOnClose = false;
@@ -65,11 +64,11 @@
     cancelAnimationFrame(openFrame);
     dialog.dataset.visible = "false";
     notifyOnClose = notifyParent;
-    if (dialogDuration === 0) {
+    if (reducedMotion) {
       finishClose();
       return;
     }
-    closeTimer = setTimeout(finishClose, dialogDuration + 50);
+    closeTimer = setTimeout(finishClose, popoverDuration + 50);
   }
 
   function finishClose(): void {
@@ -84,6 +83,7 @@
   onDestroy(() => {
     cancelAnimationFrame(openFrame);
     if (closeTimer !== undefined) clearTimeout(closeTimer);
+    if (dialog?.open) dialog.close();
   });
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -100,7 +100,7 @@
   data-visible="false"
   class="legio-dialog m-auto {widthClass} max-w-[calc(100vw-2rem)] rounded-panel bg-zinc-900 text-legio-fg shadow-2xl shadow-black/40 backdrop:bg-black/70 light:bg-zinc-50 {flush
     ? size === 'large' ? 'h-[min(48rem,calc(100dvh-3rem))] overflow-hidden' : 'h-[min(40rem,calc(100dvh-3rem))] overflow-hidden'
-    : 'max-h-[calc(100dvh-3rem)] overflow-y-auto'}"
+    : 'max-h-[calc(100dvh-3rem)] overflow-y-auto overscroll-contain'}"
   oncancel={(event) => {
     event.preventDefault();
     close();
@@ -117,14 +117,14 @@
 >
   <div class="legio-dialog-surface" aria-hidden="true"></div>
   <div
-    class={flush ? 'legio-dialog-content relative z-10 flex h-full min-h-0 flex-col' : 'legio-dialog-content relative z-10 flex flex-col gap-rhythm-row p-inset-wide'}
+    class={flush ? 'legio-dialog-content @container/dialog relative z-10 flex h-full min-h-0 flex-col' : 'legio-dialog-content relative z-10 flex flex-col gap-rhythm-row p-inset-wide'}
   >
     <div
       class="flex items-center justify-between gap-rhythm-row {flush
         ? 'shrink-0 border-b border-legio-line px-inset-wide py-inset-compact'
         : ''}"
     >
-      <h2 id={titleId} class="text-lg font-semibold">{title}</h2>
+      <h2 id={titleId} class="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{title}</h2>
       {#if actions}
         <div class="shrink-0">{@render actions(() => close())}</div>
       {/if}

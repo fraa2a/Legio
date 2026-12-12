@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { slide } from "svelte/transition";
   import { t, language } from "../../i18n";
-  import { reducedMotion } from "../../utils/motion";
+  import { popoverDuration, reducedMotion } from "../../utils/motion";
   import Icon from "../../components/ui/Icon.svelte";
   import { focusRovingItem, isRovingKey } from "../../components/ui/roving-focus";
   import type { ProfileMenuOption } from "./launch-profiles";
@@ -131,7 +131,7 @@
         role="menu"
         tabindex="-1"
         aria-label={t("Profili di avvio", $language)}
-        transition:slide={{ duration: reducedMotion ? 0 : 200 }}
+        transition:slide={{ duration: popoverDuration }}
         onoutroend={() => (collapsing = false)}
         onkeydown={handleKeydown}
         class="flex flex-col gap-0.5 p-1 text-legio-fg {menuAbove ? 'border-t-0 border-b' : 'border-t'} border-legio-line-subtle"
@@ -143,7 +143,7 @@
             aria-checked={option.id === selectedId}
             tabindex={option.id === selectedId ? 0 : -1}
             onclick={() => choose(option.id)}
-            class="flex min-h-control-md w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-left text-sm outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover aria-checked:bg-legio-fill-hover"
+            class="flex min-h-control-md w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-start text-sm outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover aria-checked:bg-legio-fill-hover"
           >
             <span class="min-w-0 break-words">{option.name}</span>
             {#if option.id === selectedId}<Icon name="check" class="shrink-0 text-legio-success" />{/if}
