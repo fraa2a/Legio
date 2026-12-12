@@ -223,6 +223,7 @@
         <div class="self-end pb-2">
           <ToggleSetting label={t("Abilita log di debug per gli avvii", $language)}
             checked={defaults.debugLogging}
+            defaultValue={emptyCompatibilityDefaults.debugLogging}
             onChange={(checked) => (defaults = { ...defaults, debugLogging: checked })} />
         </div>
       </div>
@@ -248,10 +249,10 @@
 
     <SettingsGroup icon="terminal" title={t("Argomenti e ambiente", $language)}>
       <div class="grid gap-4 md:grid-cols-2">
-        <div class="relative"><TextField id="compat-argumentsBefore" label={t("Argomenti prima dell'eseguibile", $language)} type="textarea" rows={4} bind:value={argumentsBefore} hint={t("Un argomento per riga. Le righe vuote rappresentano argomenti vuoti.", $language)} /><span class="absolute right-0 top-0"><ResetSetting label={t("Ripristina argomenti iniziali", $language)} disabled={argumentsBefore === ""} onClick={() => { argumentsBefore = ""; }} /></span></div>
-        <div class="relative"><TextField id="compat-argumentsAfter" label={t("Argomenti dopo l'eseguibile", $language)} type="textarea" rows={4} bind:value={argumentsAfter} hint={t("Un argomento per riga, passato senza interpretazione shell.", $language)} /><span class="absolute right-0 top-0"><ResetSetting label={t("Ripristina argomenti finali", $language)} disabled={argumentsAfter === ""} onClick={() => { argumentsAfter = ""; }} /></span></div>
-        <div class="relative"><TextField id="compat-environmentText" label={t("Variabili ambiente", $language)} type="textarea" rows={5} bind:value={environmentText} hint={t("Una voce KEY=VALUE per riga. I controlli tipizzati hanno priorità.", $language)} /><span class="absolute right-0 top-0"><ResetSetting label={t("Ripristina variabili ambiente", $language)} disabled={environmentText === ""} onClick={() => { environmentText = ""; }} /></span></div>
-        <div class="relative"><TextField id="compat-dllOverridesText" label={t("Override DLL", $language)} type="textarea" rows={5} bind:value={dllOverridesText} hint={t("Una voce KEY=VALUE per riga, ad esempio d3d11=n,b.", $language)} /><span class="absolute right-0 top-0"><ResetSetting label={t("Ripristina override DLL", $language)} disabled={dllOverridesText === ""} onClick={() => { dllOverridesText = ""; }} /></span></div>
+        <div class="relative"><TextField id="compat-argumentsBefore" label={t("Argomenti prima dell'eseguibile", $language)} type="textarea" rows={4} bind:value={argumentsBefore} hint={t("Un argomento per riga. Le righe vuote rappresentano argomenti vuoti.", $language)} /><span class="absolute end-0 top-0"><ResetSetting label={t("Ripristina argomenti iniziali", $language)} disabled={argumentsBefore === ""} onClick={() => { argumentsBefore = ""; }} /></span></div>
+        <div class="relative"><TextField id="compat-argumentsAfter" label={t("Argomenti dopo l'eseguibile", $language)} type="textarea" rows={4} bind:value={argumentsAfter} hint={t("Un argomento per riga, passato senza interpretazione shell.", $language)} /><span class="absolute end-0 top-0"><ResetSetting label={t("Ripristina argomenti finali", $language)} disabled={argumentsAfter === ""} onClick={() => { argumentsAfter = ""; }} /></span></div>
+        <div class="relative"><TextField id="compat-environmentText" label={t("Variabili ambiente", $language)} type="textarea" rows={5} bind:value={environmentText} hint={t("Una voce KEY=VALUE per riga. I controlli tipizzati hanno priorità.", $language)} /><span class="absolute end-0 top-0"><ResetSetting label={t("Ripristina variabili ambiente", $language)} disabled={environmentText === ""} onClick={() => { environmentText = ""; }} /></span></div>
+        <div class="relative"><TextField id="compat-dllOverridesText" label={t("Override DLL", $language)} type="textarea" rows={5} bind:value={dllOverridesText} hint={t("Una voce KEY=VALUE per riga, ad esempio d3d11=n,b.", $language)} /><span class="absolute end-0 top-0"><ResetSetting label={t("Ripristina override DLL", $language)} disabled={dllOverridesText === ""} onClick={() => { dllOverridesText = ""; }} /></span></div>
       </div>
     </SettingsGroup>
 

@@ -153,6 +153,8 @@
 
   // Media controls read better as solid shapes at small sizes.
   const filled: ReadonlySet<IconName> = new Set(["play", "pause", "stop"]);
+  // Icons whose meaning follows reading direction mirror in RTL.
+  const directional: ReadonlySet<IconName> = new Set(["back", "previous", "next", "external-link"]);
 
   export type IconSize = "sm" | "md" | "lg" | "xl";
 
@@ -166,4 +168,7 @@
   const Component = $derived(icons[name]);
 </script>
 
-<Component class="{sizes[size]} {filled.has(name) ? 'fill-current' : ''} {className}" aria-hidden="true" />
+<Component
+  class="{sizes[size]} {filled.has(name) ? 'fill-current' : ''} {directional.has(name) ? 'rtl:-scale-x-100' : ''} {name === 'play' ? 'translate-x-[0.06em]' : ''} {className}"
+  aria-hidden="true"
+/>

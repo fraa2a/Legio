@@ -1,7 +1,8 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import { settings, updateSettings } from "../../stores/settings";
+  import { defaultSettings, settings, updateSettings } from "../../stores/settings";
   import { toMessage } from "../../utils/errors";
+  import ResetSetting from "../../components/ui/ResetSetting.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
@@ -35,9 +36,16 @@
       <SettingsRow label={t(destination.purpose, $language)} description={t(destination.hosts, $language)}>
         {#if destination.switch}
           {@const name = destination.switch}
-          <Toggle label={t(destination.name, $language)} checked={isNetworkSwitchOn($settings.data, name)}
-            disabled={saving || $settings.status !== "ready"}
-            onChange={(enabled) => void change(destination, enabled)} />
+          {@const enabled = isNetworkSwitchOn($settings.data, name)}
+          {@const fallback = isNetworkSwitchOn(defaultSettings, name)}
+          <div class="flex items-center gap-2">
+            <Toggle label={t(destination.name, $language)} checked={enabled}
+              disabled={saving || $settings.status !== "ready"}
+              onChange={(next) => void change(destination, next)} />
+            <ResetSetting label={t("Ripristina {0}", $language, [t(destination.name, $language)])}
+              disabled={saving || $settings.status !== "ready" || enabled === fallback}
+              onClick={() => void change(destination, fallback)} />
+          </div>
         {:else if destination.kind !== "switch"}
           <span class="text-xs text-legio-fg-muted">{t(kindLabel[destination.kind], $language)}</span>
         {/if}

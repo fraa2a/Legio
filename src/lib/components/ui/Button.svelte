@@ -47,7 +47,7 @@
     if (variant === "running" || variant === "danger") return "bg-legio-danger text-white hover:bg-legio-danger-hover disabled:hover:bg-legio-danger";
     if (variant === "danger-soft") return "bg-legio-error/15 text-legio-error hover:bg-legio-error/25 disabled:hover:bg-legio-error/15";
     if (variant === "overlay") {
-      return "legio-glass border border-legio-line-subtle text-legio-fg hover:bg-legio-fill-hover";
+      return "border border-white/15 bg-black/75 text-white backdrop-blur-md hover:bg-black/85 disabled:hover:bg-black/75";
     }
     if (variant === "ghost") return "text-legio-fg hover:bg-legio-fill-hover disabled:hover:bg-transparent";
     if (variant === "link") return "text-legio-fg underline-offset-2 hover:underline disabled:hover:no-underline";

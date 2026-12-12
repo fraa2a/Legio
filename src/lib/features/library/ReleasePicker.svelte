@@ -175,7 +175,7 @@
       disabled={disabled || !hasChoices}
       onkeydown={handleKeydown}
       onclick={() => (open ? close() : void expand())}
-      class="flex h-control-hero w-full shrink-0 items-center gap-3 px-3 text-left transition-colors enabled:hover:bg-legio-fill-hover disabled:cursor-default"
+      class="flex h-control-hero w-full shrink-0 items-center gap-3 px-3 text-start transition-colors enabled:hover:bg-legio-fill-hover disabled:cursor-default"
     >
       {@render icon(selected.profileOf ?? selected.name, "size-10")}
       <span class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -208,7 +208,7 @@
                   tabindex={option.id === selectedId ? 0 : -1}
                   disabled={option.disabled}
                   onclick={() => choose(option.id)}
-                  class="flex min-h-control-lg items-center gap-3 rounded-control px-2 py-2 text-left outline-none enabled:hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover disabled:cursor-not-allowed disabled:opacity-50 aria-selected:bg-legio-fill-hover "
+                  class="flex min-h-control-lg items-center gap-3 rounded-control px-2 py-2 text-start outline-none enabled:hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover disabled:cursor-not-allowed disabled:opacity-50 aria-selected:bg-legio-fill-hover "
                 >
                   {#if option.profileOf !== undefined}{@render connector(option.lastProfile === true)}{/if}
                   {@render icon(option.profileOf ?? option.name, "size-9")}
@@ -224,7 +224,7 @@
               {/each}
             </div>
             {#if onAdd}
-              <button type="button" class="mt-1 flex h-control-md w-full items-center gap-3 rounded-control px-2 text-left text-sm text-legio-fg outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover" onclick={() => { open = false; onAdd(); }}>
+              <button type="button" class="mt-1 flex h-control-md w-full items-center gap-3 rounded-control px-2 text-start text-sm text-legio-fg outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover" onclick={() => { open = false; onAdd(); }}>
                 <span class="flex size-9 shrink-0 items-center justify-center"><Icon name="plus" size="lg" /></span>{t("Aggiungi un'altra versione", $language)}
               </button>
             {/if}

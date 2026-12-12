@@ -24,6 +24,8 @@
   const surface = new ExpandingSurface({ root: () => root, trigger: () => trigger, collapsed: { height: "0px" } });
   let panelTop = $state(0);
   let panelRight = $state(0);
+  let panelLeft = $state(0);
+  let anchorLeft = $state(false);
   // Entries newer than this were unread when the panel opened.
   let seenUpTo = $state(0);
   let now = $state(Date.now());
@@ -51,6 +53,8 @@
       place: () => {
         const anchor = root.getBoundingClientRect();
         panelTop = anchor.bottom;
+        anchorLeft = anchor.right < 384 && window.innerWidth - anchor.left > anchor.right;
+        panelLeft = anchor.left;
         panelRight = window.innerWidth - anchor.right;
       },
     });
@@ -81,7 +85,7 @@
     {#if unread > 0}
       <span
         aria-hidden="true"
-        class="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-xs leading-none font-semibold {$unreadNotifications.attention > 0 ? 'bg-legio-error text-white' : 'bg-legio-accent text-legio-accent-text'}"
+        class="absolute -top-1 -end-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-xs leading-none font-semibold tabular-nums {$unreadNotifications.attention > 0 ? 'bg-legio-danger text-white' : 'bg-legio-accent text-legio-accent-text'}"
       >
         {unread > 99 ? "99+" : unread}
       </span>
@@ -96,9 +100,9 @@
       tabindex="-1"
       aria-labelledby="{panelId}-title"
       style:top="{panelTop}px"
-      style:right="{panelRight}px"
-      style:left="auto"
-      class="fixed m-0 flex max-h-[70vh] w-96 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-b-card rounded-tl-card p-0 text-legio-fg focus:outline-none {openSurface}"
+      style:right={anchorLeft ? "auto" : `${panelRight}px`}
+      style:left={anchorLeft ? `${panelLeft}px` : "auto"}
+      class="fixed m-0 flex max-h-[70vh] w-96 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-b-card {anchorLeft ? 'rounded-tr-card' : 'rounded-tl-card'} p-0 text-legio-fg focus:outline-none {openSurface}"
     >
       <div class="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-2">
         <h2 id="{panelId}-title" class="text-sm font-semibold">{t("Notifiche", $language)}</h2>

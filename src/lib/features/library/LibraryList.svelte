@@ -51,7 +51,7 @@
       <tr>
         <th scope="col" class="w-10 px-2 py-2"><span class="sr-only">{t("Preferito", $language)}</span></th>
         {#each columns as column (column.key)}
-          <th scope="col" aria-sort={ariaSort(column.key)} class="px-2 py-1 font-medium {column.numeric ? 'text-right' : ''}">
+          <th scope="col" aria-sort={ariaSort(column.key)} class="px-2 py-1 font-medium {column.numeric ? 'text-end' : ''}">
             <button
               type="button"
               class="inline-flex items-center gap-1.5 rounded-control px-2 py-1 hover:bg-legio-fill-hover hover:text-legio-fg {column.key === sort ? 'text-legio-fg' : ''}"
@@ -67,7 +67,7 @@
             <th scope="col" class="px-4 py-2 font-medium">{t("Stato", $language)}</th>
           {/if}
         {/each}
-        <th scope="col" class="px-4 py-2 text-right font-medium">{t("Spazio su disco", $language)}</th>
+        <th scope="col" class="px-4 py-2 text-end font-medium">{t("Spazio su disco", $language)}</th>
         <th scope="col" class="w-10 px-2 py-2"><span class="sr-only">{t("Azioni", $language)}</span></th>
       </tr>
     </thead>
@@ -90,12 +90,12 @@
             </button>
           </th>
           <td class="px-4 py-1 text-legio-fg-muted">{entry.playStatus === "none" ? "" : playStatusLabel(entry.playStatus, $language)}</td>
-          <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">{formatPlaytimeShort(entry.totalMilliseconds)}</td>
-          <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">
+          <td class="px-4 py-1 text-end tabular-nums text-legio-fg-muted">{formatPlaytimeShort(entry.totalMilliseconds)}</td>
+          <td class="px-4 py-1 text-end tabular-nums text-legio-fg-muted">
             {entry.lastPlayedAt === null ? t("Mai giocato", $language) : formatDate(entry.lastPlayedAt, $language)}
           </td>
           <td class="px-4 py-1 text-legio-fg-muted">{originLabel(entry.origin, $language)}</td>
-          <td class="px-4 py-1 text-right tabular-nums text-legio-fg-muted">
+          <td class="px-4 py-1 text-end tabular-nums text-legio-fg-muted">
             {#if size !== undefined}{formatBytes(size.bytes, $language)}{size.partial ? ` (${t("parziale", $language)})` : ""}{/if}
           </td>
           <td class="px-2 py-1">

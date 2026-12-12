@@ -143,7 +143,7 @@
             aria-checked={option.id === selectedId}
             tabindex={option.id === selectedId ? 0 : -1}
             onclick={() => choose(option.id)}
-            class="flex min-h-control-md w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-left text-sm outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover aria-checked:bg-legio-fill-hover"
+            class="flex min-h-control-md w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-start text-sm outline-none hover:bg-legio-fill-hover focus-visible:bg-legio-fill-hover aria-checked:bg-legio-fill-hover"
           >
             <span class="min-w-0 break-words">{option.name}</span>
             {#if option.id === selectedId}<Icon name="check" class="shrink-0 text-legio-success" />{/if}

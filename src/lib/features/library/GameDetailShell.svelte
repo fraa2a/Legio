@@ -105,9 +105,9 @@
       </div>
       <h2 class="pointer-events-none flex min-h-12 min-w-0 max-w-full flex-1 basis-48 [overflow-wrap:anywhere] {artworkKey === null ? '' : 'h-30'} items-end justify-end text-2xl font-semibold leading-tight text-white">
         {#if customIconUrl !== null}
-          <img src={customIconUrl} alt={t("Icona personalizzata di {0}", $language, [name])} class="size-full object-contain object-right" />
+          <img src={customIconUrl} alt={t("Icona personalizzata di {0}", $language, [name])} class="size-full object-contain object-right rtl:object-left" />
         {:else if steamAppId !== null}
-          <SteamArtwork {steamAppId} asset="logo" caption={false} alt={t("Logo di {0}", $language, [name])} class="size-full object-contain object-right">
+          <SteamArtwork {steamAppId} asset="logo" caption={false} alt={t("Logo di {0}", $language, [name])} class="size-full object-contain object-right rtl:object-left">
             {#snippet placeholder()}{@render nameText()}{/snippet}
           </SteamArtwork>
         {:else}

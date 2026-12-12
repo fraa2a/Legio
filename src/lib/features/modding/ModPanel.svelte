@@ -109,7 +109,7 @@
                 aria-controls="mod-tabpanel-{tab.key}"
                 tabindex={selected ? 0 : -1}
                 {title}
-                class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1.5 pl-2 text-left text-sm"
+                class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1.5 ps-2 text-start text-sm"
                 onclick={() => onChange(focusModTab(tabs, tab.key))}
                 onmousedown={(event) => { if (event.button === 1) event.preventDefault(); }}
                 onauxclick={(event) => { if (event.button === 1) onChange(closeModTab(tabs, tab.key)); }}

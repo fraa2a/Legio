@@ -66,6 +66,7 @@
     ></div>
     <button
       type="button"
+      data-store-game-id={steamAppId}
       class="relative flex min-h-28 w-full items-stretch text-start transition-colors hover:bg-legio-fill focus-visible:-outline-offset-2 sm:min-h-32"
       aria-label={t("Dettagli di {0} nello Store", $language, [name])}
       aria-describedby={availabilityId}

@@ -36,5 +36,5 @@
   onConfirm={() => void confirmImport()}
   onClose={cancelImport}
 >
-  <p class="text-xs text-zinc-400 light:text-zinc-600">{t("Le cartelle di installazione di un altro PC potrebbero non esistere qui: i giochi interessati andranno reinstallati o ricollegati.", $language)}</p>
+  <p class="text-xs text-legio-fg-muted">{t("Le cartelle di installazione di un altro PC potrebbero non esistere qui: i giochi interessati andranno reinstallati o ricollegati.", $language)}</p>
 </ConfirmDialog>

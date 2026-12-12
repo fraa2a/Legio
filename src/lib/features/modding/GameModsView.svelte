@@ -251,7 +251,7 @@
             onChange={controller.selectTab}
           />
         {/if}
-        <div class="ml-auto flex min-w-0 items-center gap-3 pl-2 text-sm text-legio-fg-muted">
+        <div class="ms-auto flex min-w-0 items-center gap-3 ps-2 text-sm text-legio-fg-muted">
           {#if profile !== null && controller.profileSize !== null}
             <span class="inline-flex shrink-0 items-center gap-1.5 tabular-nums" title={t("Spazio occupato dal profilo", $language)}>
               <Icon name="folder" />

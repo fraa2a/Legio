@@ -93,7 +93,13 @@
       aria-label={t("Download in corso: {0}", $language, [lead.name])}
       class="group/download relative overflow-hidden flex shrink-0 flex-col gap-2 rounded-control border border-legio-line-subtle bg-legio-fill p-2"
     >
-      {#if percent !== null}<WaveFill value={percent} active={moving} />{/if}
+      {#if percent !== null}
+        <WaveFill value={percent} active={moving} />
+      {:else}
+        <span class="absolute inset-x-0 bottom-0 h-0.5 bg-legio-fill-hover" aria-hidden="true">
+          <span class="legio-progress-unknown block h-full w-full text-legio-download"></span>
+        </span>
+      {/if}
       <div class="relative flex min-h-7 items-center gap-2">
         <DownloadCover steamAppId={lead.steamAppId} name={lead.name} class="h-12 w-8" radius="control" />
         <p class="min-w-0 flex-1 truncate text-xs font-medium text-legio-fg">
@@ -110,8 +116,8 @@
         {/if}
         <span
           role="progressbar" aria-label={t("Avanzamento di {0}", $language, [lead.name])} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent === null ? undefined : Math.round(percent)}
-          class="shrink-0 text-xs font-semibold text-legio-fg {quickActions.length > 0
-            ? 'pointer-events-none absolute right-0 group-hover/download:opacity-0 group-focus-within/download:opacity-0'
+          class="shrink-0 text-xs font-semibold tabular-nums text-legio-fg {quickActions.length > 0
+            ? 'pointer-events-none absolute end-0 group-hover/download:opacity-0 group-focus-within/download:opacity-0'
             : ''}"
         >
           {percent === null ? "..." : percentLabel}
@@ -120,7 +126,7 @@
 
 
       <div
-        class="relative flex items-center justify-between gap-2 text-xs text-legio-fg"
+        class="relative flex items-center justify-between gap-2 text-xs tabular-nums text-legio-fg"
       >
         <span class="truncate">{detailLabel}</span>
         {#if lead.speedBps > 0}
@@ -140,7 +146,13 @@
       onclick={() => selectSection("downloads")}
       class="relative flex size-control-lg shrink-0 items-center justify-center overflow-hidden rounded-control bg-legio-fill text-legio-fg-muted transition-colors hover:bg-legio-fill-hover hover:text-legio-fg"
     >
-      {#if percent !== null}<WaveFill compact value={percent} active={moving} />{/if}
+      {#if percent !== null}
+        <WaveFill compact value={percent} active={moving} />
+      {:else}
+        <span class="absolute inset-x-0 bottom-0 h-0.5 bg-legio-fill-hover" aria-hidden="true">
+          <span class="legio-progress-unknown block h-full w-full text-legio-download"></span>
+        </span>
+      {/if}
       <span class="relative">
         <Icon name={lead.pauseReason === "game_running" ? "pause" : "downloads"} size="lg" />
       </span>

@@ -110,7 +110,7 @@
         class={favorite ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100"}
         onClick={onToggleFavorite}
       >
-        <Icon name="star" class={favorite ? "fill-current text-legio-warning" : ""} />
+        <Icon name="star" class={favorite ? "fill-current text-legio-warning light:text-white" : ""} />
       </Button>
     {/if}
   {/snippet}

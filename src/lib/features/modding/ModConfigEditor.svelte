@@ -259,7 +259,7 @@
               type="button"
               aria-current={item.file.relativePath === selectedPath ? "true" : undefined}
               onclick={() => selectFile(item.file.relativePath)}
-              class="flex w-full flex-col gap-0.5 rounded-control px-3 py-2 text-left text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover aria-[current=true]:bg-legio-fill-active aria-[current=true]:text-legio-fg"
+              class="flex w-full flex-col gap-0.5 rounded-control px-3 py-2 text-start text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover aria-[current=true]:bg-legio-fill-active aria-[current=true]:text-legio-fg"
             >
               <span class="truncate font-medium">{item.name}</span>
               {#if item.directory}<span class="truncate text-xs text-legio-fg-subtle">{item.directory}</span>{/if}
@@ -350,7 +350,7 @@
                     type="button"
                     aria-expanded={expanded}
                     onclick={() => toggleSection(section.id)}
-                    class="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm font-semibold text-legio-fg transition-colors hover:bg-legio-fill-hover"
+                    class="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-start text-sm font-semibold text-legio-fg transition-colors hover:bg-legio-fill-hover"
                   >
                     <span class="shrink-0 text-legio-fg-muted transition-transform motion-reduce:transition-none {expanded ? '' : '-rotate-90'}"><Icon name="chevron-down" /></span>
                     <span class="min-w-0 truncate">{section.name}</span>

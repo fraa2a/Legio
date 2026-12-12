@@ -64,8 +64,8 @@
       <GameStatusBadges {status} {hasUpdate} />
     </div>
     <h2 class="sr-only">{game.name}</h2>
-    <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left @min-[30rem]:h-24" />
-    <p class="flex flex-wrap gap-x-2 text-sm text-white/90">
+    <GameLogo {game} class="h-16 w-auto max-w-full object-contain object-left rtl:object-right @min-[30rem]:h-24" />
+    <p class="flex flex-wrap gap-x-2 text-sm tabular-nums text-white/90">
       {#each stats as part, index (index)}
         {#if index > 0}<span aria-hidden="true">&middot;</span>{/if}
         <span>{part}</span>

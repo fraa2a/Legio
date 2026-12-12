@@ -177,7 +177,7 @@
           pressed={organization.favorite}
           onClick={() => setFavorite(organization.gameIds, !organization.favorite).catch((error: unknown) => showToast(toMessage(error), "error"))}
         >
-          <Icon name="star" size="xl" class={organization.favorite ? "fill-current text-legio-warning" : ""} />
+          <Icon name="star" size="xl" class={organization.favorite ? "fill-current text-legio-warning light:text-white" : ""} />
         </Button>
         <Button label={t("Organizza {0}", $language, [name])} iconOnly variant="overlay" size="hero" onClick={() => (organizeOpen = true)}>
           <Icon name="collection" size="xl" />

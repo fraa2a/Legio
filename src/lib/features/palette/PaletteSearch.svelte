@@ -160,7 +160,7 @@
           aria-selected={index === Math.min(active, results.length - 1)}
           onpointermove={() => { active = index; }}
           onclick={() => choose(entry)}
-          class="flex h-control-md w-full shrink-0 items-center gap-3 rounded-control px-3 text-left text-sm text-legio-fg aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
+          class="flex h-control-md w-full shrink-0 items-center gap-3 rounded-control px-3 text-start text-sm text-legio-fg aria-selected:bg-legio-fill-hover aria-selected:text-legio-fg"
         >
           <span class="shrink-0 text-legio-fg-muted"><Icon name={entry.icon} /></span>
           <span class="min-w-0 flex-1 truncate">{entry.label}</span>

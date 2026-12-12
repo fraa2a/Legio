@@ -65,7 +65,7 @@
       {#each choices as library (library.id)}
         {@const checked = selected?.id === library.id}
         <button type="button" role="radio" aria-checked={checked} disabled={library.freeBytes === null} onclick={() => (selectedId = library.id)}
-          class="flex items-center gap-3 rounded-control border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 {checked ? 'border-legio-line-strong bg-legio-fill-hover' : 'border-legio-line-subtle enabled:hover:bg-legio-fill'}">
+          class="flex items-center gap-3 rounded-control border p-3 text-start transition-colors disabled:cursor-not-allowed disabled:opacity-50 {checked ? 'border-legio-line-strong bg-legio-fill-hover' : 'border-legio-line-subtle enabled:hover:bg-legio-fill'}">
           <span class="shrink-0 text-legio-fg-muted"><Icon name="folder" /></span>
           <span class="flex min-w-0 flex-1 flex-col gap-0.5">
             <span class="flex min-w-0 items-center gap-2">

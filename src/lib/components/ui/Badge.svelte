@@ -18,6 +18,7 @@
       if (tone === "info") return "bg-black/85 text-legio-info light:text-white";
       if (tone === "success") return "bg-black/85 text-legio-success light:text-white";
       if (tone === "warning") return "bg-black/85 text-legio-warning light:text-white";
+      if (tone === "danger") return "bg-black/85 text-legio-error light:text-white";
       return "bg-black/85 text-white";
     }
     if (tone === "tier-platinum") return "bg-legio-tier-platinum/15 text-legio-tier-platinum";

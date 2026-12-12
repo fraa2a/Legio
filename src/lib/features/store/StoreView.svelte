@@ -38,11 +38,13 @@
   let listElement: HTMLDivElement | undefined = $state();
   let scrollPage: HTMLElement | null = null;
   let listScrollTop = 0;
+  let lastOpenedAppId: number | null = null;
   let restoreScroll = false;
 
   function openEntry(entry: StoreEntry): void {
     scrollPage = listElement?.closest<HTMLElement>("[data-page]") ?? null;
     listScrollTop = scrollPage?.scrollTop ?? 0;
+    lastOpenedAppId = entry.steamAppId;
     restoreScroll = true;
     openStoreGame(entry);
     void tick().then(() => {
@@ -52,9 +54,14 @@
 
   $effect(() => {
     if ($selectedStoreGame !== null || !restoreScroll) return;
+    const appId = lastOpenedAppId;
     restoreScroll = false;
     void tick().then(() => {
-      if ($selectedStoreGame === null && scrollPage?.isConnected) scrollPage.scrollTop = listScrollTop;
+      if ($selectedStoreGame !== null) return;
+      if (scrollPage?.isConnected) scrollPage.scrollTop = listScrollTop;
+      if (appId !== null) {
+        listElement?.querySelector<HTMLElement>(`[data-store-game-id="${appId}"]`)?.focus({ preventScroll: true });
+      }
     });
   });
 
@@ -128,7 +135,7 @@
         retryLabel={t("Riprova", $language)} />
     {/if}
 
-    {#if trimmed.length > 0 && $catalog.results.length > 0}
+    {#if $catalog.results.length > 0 && ($catalog.refreshing || $source.data.stale)}
       <div class="flex flex-wrap items-center gap-3 text-xs text-legio-fg-subtle">
         {#if $catalog.refreshing}
           <span role="status">{t("Aggiornamento in corso...", $language)}</span>

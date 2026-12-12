@@ -160,7 +160,7 @@
             <li>
               <button
                 type="button"
-                class="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover"
+                class="flex w-full items-center gap-2 rounded-control px-2 py-1 text-start text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover"
                 aria-label={t("Apri {0}", $language, [title])}
                 onclick={() => onOpen(dependency)}
               >
@@ -269,7 +269,7 @@
               <li>
                 <button
                   type="button"
-                  class="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover"
+                  class="flex w-full items-center gap-2 rounded-control px-2 py-1 text-start text-sm text-legio-fg transition-colors hover:bg-legio-fill-hover"
                   aria-label={t("Apri {0}", $language, [displayPackageId(dependency)])}
                   onclick={() => onOpen(dependencyName)}
                 >

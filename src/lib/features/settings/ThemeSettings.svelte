@@ -341,7 +341,7 @@
         type="button"
         disabled={busy || saving}
         aria-label={t("Scegli uno sfondo", $language)}
-        class="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-control text-left disabled:cursor-not-allowed disabled:opacity-50"
+        class="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-control text-start disabled:cursor-not-allowed disabled:opacity-50"
         onclick={() => void selectBackground()}
       >
         <span class="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-control bg-legio-fill text-legio-fg-subtle" aria-hidden="true">

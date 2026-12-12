@@ -39,7 +39,7 @@
         aria-checked={selected}
         {disabled}
         onclick={() => select(option.value)}
-        class="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover"
+        class="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-start text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover"
       >
         <span class="min-w-0 break-words">{option.label}</span>
         {#if selected}<Icon name="check" class="shrink-0 text-legio-success" />{/if}

@@ -9,7 +9,7 @@
   } = $props();
 </script>
 
-<div class="shrink-0 {disabled ? 'opacity-60' : ''}">
+<div class="shrink-0">
   <IconButton {label} title={label} {disabled} {onClick}>
     <span class="inline-flex transition-transform motion-safe:group-hover:rotate-[-35deg] group-disabled:rotate-0"><Icon name="reload" /></span>
   </IconButton>

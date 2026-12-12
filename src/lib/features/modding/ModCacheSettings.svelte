@@ -66,7 +66,10 @@
         <Button label={t("Elimina", $language)} variant="danger-soft" size="sm" disabled={row.bytes === 0} onClick={() => ask(row)} />
       </SettingsRow>
     {:else}
-      {#each [0, 1, 2] as placeholder (placeholder)}<Skeleton class="h-10" />{/each}
+      <div class="flex flex-col gap-rhythm-row" role="status" aria-busy="true">
+        <span class="sr-only">{t("Caricamento...", $language)}</span>
+        {#each [0, 1, 2] as placeholder (placeholder)}<Skeleton class="h-10" />{/each}
+      </div>
     {/each}
   {/if}
 </SettingsGroup>
