@@ -716,9 +716,19 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn watchdog_resumes_update() {
-        use std::process::Stdio;
+    #[test]
+    fn watchdog_resumes_update() {
+        use std::process::{Child, Stdio};
+
+        struct ChildGuard(Child);
+
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Err(error) = self.0.kill().and_then(|()| self.0.wait()) {
+                    eprintln!("Could not clean up watchdog test process: {error}");
+                }
+            }
+        }
 
         let root = test_directory();
         let database = Database::open(&root).unwrap();
@@ -735,39 +745,47 @@ mod tests {
         let canonical_root = std::fs::canonicalize(&game_root).unwrap();
         assert!(snapshot.pids_in_canonical_root(&canonical_root).is_empty());
 
+        // Both children block on stdin without a console or a fixed lifetime.
         #[cfg(windows)]
         let mut command = {
             let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-            let executable = game_root.join("cmd.exe");
-            std::fs::copy(system.join("System32").join("cmd.exe"), &executable).unwrap();
+            let executable = canonical_root.join("findstr.exe");
+            std::fs::copy(system.join("System32").join("findstr.exe"), &executable).unwrap();
             let mut command = crate::background_process::command(executable);
-            command.args(["/d", "/q", "/k"]);
+            command.arg("legio-watchdog");
             command
         };
         #[cfg(target_os = "linux")]
-        let mut command = {
-            let mut command = std::process::Command::new("sleep");
-            command.arg("30");
+        let mut command = std::process::Command::new("cat");
+        let mut child = ChildGuard(
             command
-        };
-        let mut child = command
-            .current_dir(&game_root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let live = busy(&database, &manager, &game_id);
-        let deferred = processable(&database, &manager, "update");
-        let changed = sync(&database, &manager, &queue);
-        let killed = child.kill();
-        child.wait().unwrap();
-        killed.unwrap();
-
-        assert!(live.unwrap());
-        assert!(!deferred.unwrap());
+                .current_dir(&canonical_root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        // A successful spawn does not guarantee visibility to the OS process scan.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                panic!("Watchdog test process exited before detection: {status}");
+            }
+            if busy(&database, &manager, &game_id).unwrap() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Watchdog test process was not detected"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!processable(&database, &manager, "update").unwrap());
         assert!(snapshot.pids_in_canonical_root(&canonical_root).is_empty());
-        assert!(changed.unwrap());
+        assert!(sync(&database, &manager, &queue).unwrap());
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
         let jobs = store::policy_jobs(&database).unwrap();
         assert!(jobs.iter().any(|job| {
             job.id == "update" && job.pause_reason == Some(PauseReason::GameRunning)
@@ -777,13 +795,20 @@ mod tests {
         // The unmanaged process exit publishes neither a game nor a queue event.
         let mut games = manager.subscribe_changes();
         let mut jobs = queue.policy_changes.subscribe();
-        let now = Instant::now();
         let polling = store::has_jobs_in_progress(&database).unwrap();
         assert!(polling);
-        wait_for_wakeup(&mut games, &mut jobs, polling)
-            .await
-            .unwrap();
-        assert_eq!(Instant::now() - now, WATCHDOG_INTERVAL);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let now = Instant::now();
+                wait_for_wakeup(&mut games, &mut jobs, polling)
+                    .await
+                    .unwrap();
+                assert_eq!(Instant::now() - now, WATCHDOG_INTERVAL);
+            });
         assert!(sync(&database, &manager, &queue).unwrap());
         assert_eq!(row(&database, "update"), ("queued".to_owned(), None));
         assert!(processable(&database, &manager, "update").unwrap());

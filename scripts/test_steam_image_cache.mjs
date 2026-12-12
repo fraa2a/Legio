@@ -10,7 +10,7 @@ const images = await import(await load("src/lib/services/steam-details.ts"));
 const logging = await import(await load("src/lib/services/application-log.ts"));
 logging.setApplicationLoggingEnabled(false);
 const request = (steamAppId, asset, fallbackAsset = null) => ({ steamAppId, asset, fallbackAsset, index: null, version: null, full: false });
-const packet = () => artworkPacket({ bytes: [1, 2], contentType: "image/png", stale: false, cacheWarning: null, refreshAfter: Date.now() + 60_000 });
+const packet = (refreshAfter = Date.now() + 60_000) => artworkPacket({ bytes: [1, 2], contentType: "image/png", stale: false, cacheWarning: null, refreshAfter });
 
 test("identical assets share an in-flight download and object URL across fallback policies", async () => {
   const completions = [];
@@ -313,13 +313,14 @@ test("cancelled page refresh never starts a fallback after a late failure", asyn
 test("per-asset subscriptions notify only affected keys and active fallback aliases", async () => {
   let heroMissing = true;
   const heroRefreshAfter = Date.now() + 60_000;
+  let headerRefreshAfter = heroRefreshAfter;
   globalThis.cacheInvoke = (command, args) => {
     if (command === "cancel_artwork_request") return Promise.resolve();
     if (args.steamAppId === 9103 && args.asset === "hero") {
       if (heroMissing) return Promise.reject(new Error("missing hero"));
       return Promise.resolve(artworkPacket({ bytes: [3, 4], contentType: "image/png", stale: false, cacheWarning: null, refreshAfter: heroRefreshAfter }));
     }
-    return Promise.resolve(packet());
+    return Promise.resolve(packet(headerRefreshAfter));
   };
   const reqA = request(9101, "hero");
   const reqB = request(9102, "hero");
@@ -357,7 +358,11 @@ test("per-asset subscriptions notify only affected keys and active fallback alia
     assert.equal(counts.fallback, fallbackBeforeRecovery + 1, "primary recovery must notify the fallback caller once");
     assert.equal(counts.header, headerBeforeRecovery, "primary recovery must not notify the old fallback target");
     assert.equal(images.peekSteamImage(reqFallback).url, recoveredHero.url);
-    await images.refreshSteamImagesOnOpen(9103, { requestId: "open-9103", origin: "visible", release() {} });
+    const open = () => images.refreshSteamImagesOnOpen(9103, { requestId: "open-9103", origin: "visible", release() {} });
+    await open();
+    assert.equal(counts.header, headerBeforeRecovery, "an unchanged header must not publish");
+    headerRefreshAfter += 60_000;
+    await open();
     assert.equal(counts.header, headerBeforeRecovery + 1);
     assert.equal(counts.fallback, fallbackBeforeRecovery + 1, "header refresh after primary recovery must not notify the invalidated alias");
     assert.equal(counts.primaryOnly, 1);
