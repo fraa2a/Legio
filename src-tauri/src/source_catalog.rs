@@ -3,8 +3,15 @@ use crate::{
     legio_source::{self, Download, Manifest, Release, SourceEntry},
     source_matching::{MatchResult, normalized_title},
 };
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IgnoredAny, MapAccess, Visitor},
+};
+use serde_json::value::RawValue;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -14,7 +21,7 @@ pub(crate) enum SourceFormat {
     Hydra,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SourceCatalog {
     pub format: SourceFormat,
@@ -61,25 +68,81 @@ impl SourceCatalog {
     }
 }
 
+pub(crate) fn is_native_schema(bytes: &[u8]) -> Result<bool, String> {
+    #[derive(Deserialize)]
+    #[serde(field_identifier)]
+    enum Field {
+        #[serde(rename = "schemaVersion")]
+        SchemaVersion,
+        #[serde(other)]
+        Other,
+    }
+
+    struct SchemaVisitor;
+
+    impl<'de> Visitor<'de> for SchemaVisitor {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a source object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut native = false;
+            while let Some(field) = map.next_key::<Field>()? {
+                native |= matches!(field, Field::SchemaVersion);
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(native)
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer
+        .deserialize_map(SchemaVisitor)
+        .and_then(|native| deserializer.end().map(|()| native))
+        .map_err(|_| "Invalid source JSON".into())
+}
+
+fn parse_native(bytes: &[u8]) -> Result<SourceCatalog, String> {
+    legio_source::parse_manifest(bytes)
+        .map(SourceCatalog::native)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
 pub(crate) fn parse_source(bytes: &[u8], games: &[(u32, String)]) -> Result<SourceCatalog, String> {
+    parse_source_with_games(bytes, || Ok(games))
+}
+
+pub(crate) fn parse_source_with_games<G: AsRef<[(u32, String)]>>(
+    bytes: &[u8],
+    load_games: impl FnOnce() -> Result<G, String>,
+) -> Result<SourceCatalog, String> {
     if bytes.len() > hydra_source::MAX_BYTES {
         return Err("Source exceeds the size limit".into());
     }
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "Invalid source JSON")?;
-    if value.get("schemaVersion").is_some() {
-        return legio_source::parse_manifest(bytes)
-            .map(SourceCatalog::native)
-            .map_err(|error| error.to_string());
+    if is_native_schema(bytes)? {
+        return parse_native(bytes);
     }
     let raw = hydra_source::parse(bytes)?;
-    Ok(from_hydra(raw, games, HashMap::new()))
+    let games = load_games()?;
+    Ok(from_hydra(raw, games.as_ref(), HashMap::new()))
 }
 
 pub(crate) fn from_hydra(
+    raw: HydraSource,
+    games: &[(u32, String)],
+    matches: HashMap<String, u32>,
+) -> SourceCatalog {
+    from_hydra_with_search(raw, games, matches, crate::source_search::find_matches)
+}
+
+fn from_hydra_with_search(
     mut raw: HydraSource,
     games: &[(u32, String)],
     mut matches: HashMap<String, u32>,
+    find_matches: impl FnOnce(&[String], &[(u32, String)]) -> Result<Vec<MatchResult>, String>,
 ) -> SourceCatalog {
     for entry in &mut raw.downloads {
         entry
@@ -99,36 +162,46 @@ pub(crate) fn from_hydra(
     diagnostics.unresolved = 0;
     let mut candidates = BTreeMap::new();
     let mut index: HashMap<String, Vec<u32>> = HashMap::new();
-    for (id, name) in games {
-        index.entry(normalized_title(name)).or_default().push(*id);
-    }
-    let titles: Vec<_> = raw
-        .downloads
-        .iter()
-        .map(|entry| entry.title.clone())
-        .collect();
-    let text_matches = match crate::source_search::find_matches(&titles, games) {
-        Ok(matches) => matches,
-        Err(error) => {
-            diagnostics.reasons.push(error);
-            vec![MatchResult::Unresolved; titles.len()]
+    if !raw.downloads.is_empty() {
+        for (id, name) in games {
+            index.entry(normalized_title(name)).or_default().push(*id);
         }
-    };
+    }
+    let mut unresolved_positions = Vec::new();
+    let mut unresolved_titles = Vec::new();
+    let mut resolved = Vec::with_capacity(raw.downloads.len());
     for (position, entry) in raw.downloads.iter().enumerate() {
-        let matched = matches
-            .get(&entry.title)
-            .copied()
-            .map(MatchResult::Matched)
-            .unwrap_or_else(|| {
-                match index
-                    .get(&normalized_title(&entry.title))
-                    .map(Vec::as_slice)
-                {
-                    Some([id]) => MatchResult::Matched(*id),
-                    Some(_) => MatchResult::Ambiguous,
-                    None => text_matches[position],
+        let matched = if let Some(&id) = matches.get(&entry.title) {
+            MatchResult::Matched(id)
+        } else {
+            match index
+                .get(&normalized_title(&entry.title))
+                .map(Vec::as_slice)
+            {
+                Some([id]) => MatchResult::Matched(*id),
+                Some(_) => MatchResult::Ambiguous,
+                None => {
+                    if !games.is_empty() {
+                        unresolved_positions.push(position);
+                        unresolved_titles.push(entry.title.clone());
+                    }
+                    MatchResult::Unresolved
                 }
-            });
+            }
+        };
+        resolved.push(matched);
+    }
+    if !unresolved_titles.is_empty() {
+        match find_matches(&unresolved_titles, games) {
+            Ok(fuzzy) => {
+                for (position, matched) in unresolved_positions.into_iter().zip(fuzzy) {
+                    resolved[position] = matched;
+                }
+            }
+            Err(error) => diagnostics.reasons.push(error),
+        }
+    }
+    for (entry, matched) in raw.downloads.iter().zip(resolved) {
         let MatchResult::Matched(app_id) = matched else {
             diagnostics.unresolved += 1;
             continue;
@@ -191,24 +264,35 @@ pub(crate) fn encode_cache(source: &SourceCatalog) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn decode_cache(bytes: &[u8]) -> Result<SourceCatalog, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "Invalid source cache JSON")?;
-    if value.get("schemaVersion").is_some() {
-        return legio_source::parse_manifest(bytes)
-            .map(SourceCatalog::native)
-            .map_err(|error| error.to_string());
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CachedCatalog<'a> {
+        format: SourceFormat,
+        #[serde(rename = "name")]
+        _name: Option<String>,
+        #[serde(borrow)]
+        manifest: &'a RawValue,
+        #[serde(rename = "candidates")]
+        _candidates: BTreeMap<String, Vec<String>>,
+        diagnostics: ImportDiagnostics,
+        raw_hydra: Option<HydraSource>,
+        matches: HashMap<String, u32>,
     }
-    let source: SourceCatalog = serde_json::from_value(value).map_err(|error| error.to_string())?;
-    if source.format == SourceFormat::Hydra {
-        let raw = source.raw_hydra.ok_or("Missing original Hydra records")?;
-        let mut restored = from_hydra(raw, &[], source.matches);
-        restored.diagnostics.reasons = source.diagnostics.reasons;
-        return Ok(restored);
+
+    if is_native_schema(bytes).map_err(|_| "Invalid source cache JSON")? {
+        return parse_native(bytes);
     }
-    let manifest_bytes = serde_json::to_vec(&source.manifest).map_err(|error| error.to_string())?;
-    Ok(SourceCatalog::native(
-        legio_source::parse_manifest(&manifest_bytes).map_err(|error| error.to_string())?,
-    ))
+    let source: CachedCatalog<'_> =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if source.format == SourceFormat::Legio {
+        return parse_native(source.manifest.get().as_bytes());
+    }
+    // Hydra manifests are rebuilt from the original records, but their cached shape still matters.
+    serde_json::from_str::<Manifest>(source.manifest.get()).map_err(|error| error.to_string())?;
+    let raw = source.raw_hydra.ok_or("Missing original Hydra records")?;
+    let mut restored = from_hydra(raw, &[], source.matches);
+    restored.diagnostics.reasons = source.diagnostics.reasons;
+    Ok(restored)
 }
 
 #[cfg(test)]
@@ -227,10 +311,20 @@ mod tests {
                 "https://example.test/mirror.zip"
             ]
         );
-        let restored = decode_cache(&encode_cache(&catalog).unwrap()).unwrap();
         assert_eq!(catalog.name.as_deref(), Some("Legio Community"));
-        assert_eq!(restored.name, catalog.name);
-        assert_eq!(restored.candidates, catalog.candidates);
+        for restored in [
+            decode_cache(bytes).unwrap(),
+            decode_cache(&encode_cache(&catalog).unwrap()).unwrap(),
+        ] {
+            assert_eq!(restored.name, catalog.name);
+            assert_eq!(restored.candidates, catalog.candidates);
+        }
+        let mut invalid = catalog;
+        invalid.manifest.unverified[0].steam_app_id = 0;
+        let error = decode_cache(&encode_cache(&invalid).unwrap())
+            .err()
+            .unwrap();
+        assert_eq!(error, "unverified[0].steamAppId: must be positive");
     }
 
     #[test]
@@ -295,9 +389,101 @@ mod tests {
     }
 
     #[test]
-    fn malformed_native_documents_never_fall_back_to_hydra() {
-        assert!(
-            parse_source(br#"{"schemaVersion":99,"name":"Fake","downloads":[]}"#, &[]).is_err()
+    fn empty_inputs_skip_fuzzy_search() {
+        let games = [(400, "Portal".into())];
+        let empty = hydra_source::parse(br#"{"name":"Publisher","downloads":[]}"#).unwrap();
+        let one = hydra_source::parse(br#"{"name":"Publisher","downloads":[{"title":"Portal","uris":["https://example.test/a.zip"]}]}"#).unwrap();
+        for (raw, games, unresolved) in [(empty, games.as_slice(), 0), (one, &[][..], 1)] {
+            let catalog = from_hydra_with_search(raw, games, HashMap::new(), |_, _| {
+                panic!("Empty search input must not reach FlexSearch")
+            });
+            assert!(catalog.manifest.unverified.is_empty());
+            assert_eq!(catalog.diagnostics.unresolved, unresolved);
+            assert!(catalog.diagnostics.reasons.is_empty());
+        }
+    }
+
+    #[test]
+    fn fuzzy_search_only_receives_unresolved_titles() {
+        let raw = hydra_source::parse(
+            br#"{"name":"Publisher","downloads":[
+            {"title":"Cached Game Repack","uris":["https://example.test/a.zip"]},
+            {"title":"Fuzzy Game Repack","uris":["https://example.test/b.zip"]},
+            {"title":"PORTAL","uris":["https://example.test/c.zip"]},
+            {"title":"Fuzzy Game Repack","uris":["https://example.test/d.zip"]},
+            {"title":"Tie","uris":["https://example.test/e.zip"]},
+            {"title":"Zero","uris":["https://example.test/f.zip"]},
+            {"title":"Zero Exact","uris":["https://example.test/g.zip"]}
+        ]}"#,
+        )
+        .unwrap();
+        let games = [
+            (1, "Cached Game".into()),
+            (2, "Fuzzy Game".into()),
+            (400, "Portal".into()),
+            // FlexSearch would deduplicate this ID, but the exact index treats it as a tie.
+            (5, "Tie".into()),
+            (5, "TIE".into()),
+            (6, "Zero".into()),
+            (0, "Zero Exact".into()),
+        ];
+        let cached = HashMap::from([("Cached Game Repack".into(), 9), ("Zero".into(), 0)]);
+        let catalog = from_hydra_with_search(raw, &games, cached, |titles, games| {
+            assert_eq!(titles, ["Fuzzy Game Repack", "Fuzzy Game Repack"]);
+            crate::source_search::find_matches(titles, games)
+        });
+        let entries = &catalog.manifest.unverified;
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.steam_app_id)
+                .collect::<Vec<_>>(),
+            [9, 2, 400, 2]
         );
+        assert_ne!(entries[1].id, entries[3].id);
+        assert_eq!(entries[1].download.url, "https://example.test/b.zip");
+        assert_eq!(entries[3].download.url, "https://example.test/d.zip");
+        assert_eq!(catalog.diagnostics.unresolved, 3);
+    }
+
+    #[test]
+    fn cache_preserves_diagnostics_and_search_warning() {
+        let raw = hydra_source::parse(br#"{"name":"Publisher","downloads":[null,{"title":"Paid","uris":["https://real-debrid.com/d/test"]},{"title":"Portal","uris":["https://example.test/a.zip"]}]}"#).unwrap();
+        let catalog =
+            from_hydra_with_search(raw, &[(1, "Other".into())], HashMap::new(), |_, _| {
+                Err("Search unavailable".into())
+            });
+        let restored = decode_cache(&encode_cache(&catalog).unwrap()).unwrap();
+        assert_eq!(restored.diagnostics.rejected, 1);
+        assert_eq!(restored.diagnostics.unsupported, 1);
+        assert_eq!(restored.diagnostics.unresolved, 1);
+        assert_eq!(
+            restored.diagnostics.reasons,
+            ["Record 0: invalid title or URI list", "Search unavailable"]
+        );
+    }
+
+    #[test]
+    fn malformed_native_documents_never_fall_back_to_hydra() {
+        for bytes in [
+            br#"{"schemaVersion":99,"name":"Fake","downloads":[]}"#.as_slice(),
+            br#"{"name":"Fake","downloads":[],"schema\u0056ersion":null}"#,
+        ] {
+            assert!(is_native_schema(bytes).unwrap());
+            assert!(parse_source(bytes, &[]).is_err());
+            assert!(decode_cache(bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_detection_checks_the_whole_object() {
+        let nested = br#"{"name":"Publisher","downloads":[],"nested":{"schemaVersion":2}}"#;
+        assert!(!is_native_schema(nested).unwrap());
+        assert_eq!(
+            parse_source(nested, &[]).unwrap().format,
+            SourceFormat::Hydra
+        );
+        assert!(is_native_schema(br#"{"schemaVersion":2} false"#).is_err());
+        assert!(is_native_schema(br#"{"downloads":[}"#).is_err());
     }
 }

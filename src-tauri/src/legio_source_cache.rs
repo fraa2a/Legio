@@ -332,6 +332,23 @@ pub async fn cached_source<R: Runtime>(app: tauri::AppHandle<R>) -> Result<Sourc
     .map_err(|error| format!("Source cache task failed: {error}"))?
 }
 
+fn parse_fetched_catalog(bytes: &[u8], database: &Database) -> Result<SourceCatalog, String> {
+    source_catalog::parse_source_with_games(bytes, || {
+        database.with_connection(|connection| {
+            let mut statement = connection
+                .prepare("SELECT steam_app_id, name FROM catalog_games")
+                .map_err(db_error)?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_error)
+        })
+    })
+}
+
 async fn fetch_catalog(
     app: &tauri::AppHandle,
     network: &NetworkState,
@@ -350,24 +367,8 @@ async fn fetch_catalog(
             .await
             .map_err(|error| format!("Could not fetch source: {error}"))?
     };
-    let games = tauri::async_runtime::spawn_blocking(move || {
-        database.with_connection(|connection| {
-            let mut statement = connection
-                .prepare("SELECT steam_app_id, name FROM catalog_games")
-                .map_err(db_error)?;
-            statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(db_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(db_error)
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
     let mut catalog =
-        tauri::async_runtime::spawn_blocking(move || source_catalog::parse_source(&bytes, &games))
+        tauri::async_runtime::spawn_blocking(move || parse_fetched_catalog(&bytes, &database))
             .await
             .map_err(|error| error.to_string())??;
     let Some(raw) = catalog.raw_hydra.take() else {
@@ -478,6 +479,7 @@ async fn fetch_catalog(
         }
     }
     let mut result = source_catalog::from_hydra(raw, &[], matches);
+    result.diagnostics.reasons = catalog.diagnostics.reasons;
     result.diagnostics.reasons.extend(lookup_failures);
     Ok(result)
 }
@@ -611,6 +613,27 @@ mod tests {
             std::env::temp_dir().join(format!("legio-sources-{}", uuid::Uuid::new_v4()));
         let database = Database::open(&directory).unwrap();
         (directory, database)
+    }
+
+    #[test]
+    fn native_fetch_skips_catalog_games() {
+        let (directory, database) = database();
+        database
+            .with_connection(|connection| {
+                connection
+                    .execute_batch("DROP TABLE catalog_games")
+                    .map_err(db_error)
+            })
+            .unwrap();
+        let catalog = parse_fetched_catalog(&encode(&valid(400)).unwrap(), &database).unwrap();
+        assert_eq!(catalog.format, SourceFormat::Legio);
+        assert_eq!(catalog.manifest.verified[0].steam_app_id, 400);
+        let error = parse_fetched_catalog(br#"{"name":"Publisher","downloads":[]}"#, &database)
+            .err()
+            .unwrap();
+        assert!(error.contains("no such table: catalog_games"));
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
