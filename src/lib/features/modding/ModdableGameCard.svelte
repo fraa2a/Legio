@@ -42,7 +42,7 @@
   });
 </script>
 
-<GameTile steamAppId={game.steamAppId} asset="header"
+<GameTile steamAppId={game.steamAppId} asset="header" desaturated={modState !== "ready"}
   {onOpen}
   disabled={!interactive}
   description={[location, summary].filter(Boolean).join(". ")}
@@ -51,8 +51,6 @@
   <div class="relative flex w-full items-center justify-end gap-1.5 px-2 pt-2">
     {#if modState === "unsupported"}
       <Badge overlay tone="warning" title={t("Loader non supportato", $language)} />
-    {:else if modState === "unmatched"}
-      <Badge overlay title={t("Non disponibile per le mod", $language)} />
     {:else if profileCount > 0}
       <span
         class="legio-artwork-meta"

@@ -12,6 +12,7 @@
   import { t } from "../../i18n";
   import { toMessage } from "../../utils/errors";
   import type { Component } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
 
   const gamePrefix = "library:";
   const modsPrefix = "mods:";
@@ -65,10 +66,12 @@
   });
 
   async function transitionTo(next: string, request: number): Promise<void> {
-    const duration = reducedMotion ? 0 : pageTransitionDuration / 2;
+    const duration = reducedMotion ? 0 : pageTransitionDuration;
     const previous = page;
     const outgoing = previous ? animateForeground(previous, "out", duration / 2) : undefined;
     transition = outgoing;
+    // Loading during the fade-out lets the incoming page render fully; a slow chunk shows the loading state instead.
+    void preloadRoute(next);
     await outgoing?.finished;
     if (!mounted || target !== next || navigationRequest !== request) return;
     logApplicationEvent("info", "navigation", `DOM update starting: ${pageName(next)}`);
@@ -104,7 +107,21 @@
     | { component: Component<Record<string, never>>; props: Record<string, never> }
     | { component: Component<{ gameId: string }>; props: { gameId: string } };
 
+  const loadedRoutes = new SvelteMap<string, LoadedRoute>();
+
   async function loadLazyRoute(routeTarget: string): Promise<LoadedRoute> {
+    const route = await importRoute(routeTarget);
+    loadedRoutes.set(routeTarget, route);
+    return route;
+  }
+
+  async function preloadRoute(routeTarget: string): Promise<void> {
+    if (routeTarget === "home" || routeTarget === "library" || loadedRoutes.has(routeTarget)) return;
+    // A failed preload is reported by the retry UI once the page renders.
+    await loadLazyRoute(routeTarget).catch(() => undefined);
+  }
+
+  async function importRoute(routeTarget: string): Promise<LoadedRoute> {
     if (routeTarget === recapTarget) {
       const { default: component } = await import("../../features/recap/PlaytimeRecapView.svelte");
       return { component, props: {} };
@@ -149,6 +166,10 @@
           <HomeView />
         {:else if displayedTarget === "library"}
           <LibraryView />
+        {:else if loadedRoutes.has(displayedTarget)}
+          {@const loaded = loadedRoutes.get(displayedTarget)!}
+          {@const RouteComponent = loaded.component as Component<Record<string, unknown>>}
+          <RouteComponent {...loaded.props} />
         {:else}
           {#key routeAttempt}
             {#await loadLazyRoute(displayedTarget)}

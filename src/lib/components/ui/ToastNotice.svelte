@@ -51,8 +51,8 @@
     const current = $toast;
     placeNotice();
     if (current.length > 0) {
-      if (notice.matches(":popover-open")) notice.hidePopover();
-      notice.showPopover();
+      // Re-showing an open popover would hide it first and cut the entrance of the new notice.
+      if (!notice.matches(":popover-open")) notice.showPopover();
     } else if (notice.matches(":popover-open")) {
       hideTimer = setTimeout(() => notice?.hidePopover(), popoverDuration);
     }

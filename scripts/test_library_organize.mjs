@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   collectionMembership,
+  filterEntries,
   libraryEntries,
   sortEntries,
 } from "../src/lib/features/library/library-organize.ts";
@@ -63,3 +64,10 @@ test("sorts by each key with unknown dates last in both directions", () => {
   assert.deepEqual(names(entries), ["Portal", "doom", "Braid"], "sorting returns a copy");
 });
 
+test("filters to one collection and combines with the other filters", () => {
+  const open = { favoritesOnly: false, playStatus: null };
+  assert.deepEqual(names(filterEntries(entries, open, "coop")), ["Portal", "doom"]);
+  assert.deepEqual(filterEntries(entries, open, "empty"), []);
+  assert.equal(filterEntries(entries, open, null).length, 3);
+  assert.deepEqual(names(filterEntries(entries, { ...open, favoritesOnly: true }, "coop")), ["Portal"]);
+});

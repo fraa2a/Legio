@@ -49,7 +49,7 @@
   });
 </script>
 
-<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end-safe overflow-y-auto overscroll-contain rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
+<section class="@container relative isolate flex min-h-0 flex-1 flex-col justify-end overflow-clip rounded-panel bg-zinc-800 p-4 @min-[30rem]:p-6" aria-label={game.name}>
   <div class="absolute inset-0 -z-20 bg-gradient-to-br from-zinc-700 to-zinc-950">
     {#if bannerUrl !== null}
       <img src={bannerUrl} alt="" class="size-full scale-110 object-cover blur-md" onload={(event) => markStartupCover(event.currentTarget as HTMLImageElement)} />

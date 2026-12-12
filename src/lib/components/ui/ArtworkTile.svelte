@@ -10,6 +10,7 @@
     fallbackTitle,
     portrait = false,
     asset: assetOverride = null,
+    desaturated = false,
     class: className = "",
     children,
   }: {
@@ -17,6 +18,7 @@
     fallbackTitle?: string;
     portrait?: boolean;
     asset?: SteamAssetKind | null;
+    desaturated?: boolean;
     class?: string;
     children: Snippet<[boolean]>;
   } = $props();
@@ -38,7 +40,7 @@
   >
     <div
       bind:this={tile}
-      class="legio-artwork-zoom absolute inset-0"
+      class="legio-artwork-zoom absolute inset-0 {desaturated ? 'grayscale' : ''}"
     >
       {#if visible && steamAppId !== null}
         <SteamArtwork

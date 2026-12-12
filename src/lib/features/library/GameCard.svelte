@@ -62,7 +62,7 @@
 >
   {#snippet children(visible)}
     {#if lastPlayedLabel || hasUpdate || statusLabel || playtimeMilliseconds > 0}
-      <div class="relative flex w-full flex-wrap items-center gap-1.5 px-2 pt-2">
+      <div class="absolute inset-x-2 top-2 flex flex-wrap items-center gap-1.5">
         {#if lastPlayedLabel !== null}
           <span
             class="legio-artwork-meta"
@@ -87,7 +87,7 @@
       {/if}
 
     {#if showTitle}
-      <div class="relative max-w-full px-3 {onOrganize || onToggleFavorite ? 'pt-2 pb-10' : 'py-2'} {portrait ? 'mt-auto' : 'm-auto'}">
+      <div class="relative max-w-full px-3 {portrait ? 'mt-auto ' + (onOrganize || onToggleFavorite ? 'pt-2 pb-10' : 'py-2') : 'm-auto py-2'}">
         <div class="flex w-full min-w-0 max-w-full flex-col items-center">
           <GameLogo {game} {visible} />
         </div>

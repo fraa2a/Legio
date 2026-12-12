@@ -42,6 +42,12 @@ export function animateForeground(root: HTMLElement, direction: "in" | "out", du
     if (direction === "in") void animation.finished.then(() => animation.cancel(), () => undefined);
     return animation;
   });
+  if (direction === "in") {
+    // Glass surfaces cannot fade without losing their blur, so the whole page also slides in; a transform keeps the blur.
+    const slide = root.animate([{ transform: "translateY(8px)" }, { transform: "none" }], { duration, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" });
+    void slide.finished.then(() => slide.cancel(), () => undefined);
+    animations.push(slide);
+  }
   return {
     // A cancelled animation rejects its finished promise; cancellation still ends the transition.
     finished: Promise.all(animations.map(animation => animation.finished.catch(() => undefined))).then(() => undefined),
