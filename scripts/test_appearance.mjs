@@ -128,30 +128,6 @@ test("onboarding keeps appearance edits across steps and saves them only on comp
   assert.ok(commands.includes("cleanup_theme_backgrounds"));
 });
 
-test("every palette keeps readable text, muted text and accent buttons", () => {
-  const luminance = (hex) => {
-    const [r, g, b] = [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16) / 255)
-      .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const contrast = (first, second) => {
-    const [high, low] = [luminance(first), luminance(second)].sort((a, b) => b - a);
-    return (high + 0.05) / (low + 0.05);
-  };
-  for (const preset of presetData) {
-    const { palette } = preset;
-    for (const ground of ["background", "surface"]) {
-      assert.ok(contrast(palette.text, palette[ground]) >= (preset.id === "contrast" ? 7 : 4.5), preset.id + " text on " + ground);
-      assert.ok(contrast(palette.muted, palette[ground]) >= 4.5, preset.id + " muted on " + ground);
-    }
-    assert.ok(contrast(palette.text, palette.surface) >= 7, preset.id + " text on surface");
-    assert.ok(contrast(palette.accent, appearance.accentText(palette.accent)) >= 4.5, preset.id + " accent button label");
-    assert.equal(preset.scheme === "light", luminance(palette.background) > 0.4, preset.id + " scheme matches its background");
-  }
-  const contrastPreset = presetData.find((preset) => preset.id === "contrast");
-  assert.ok(contrast(contrastPreset.palette.muted, contrastPreset.palette.surface) >= 7, "high contrast muted text");
-});
-
 test("every palette meets the contrast targets for tokens, status colors, actions and control borders", async () => {
   const css = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
   const channels = (hex) => [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
@@ -195,7 +171,11 @@ test("every palette meets the contrast targets for tokens, status colors, action
     const atLeast = (first, second, minimum, label) => {
       if (contrast(first, second) < minimum) failures.push(preset.id + " " + label + " " + contrast(first, second).toFixed(2) + " < " + minimum);
     };
+    assert.equal(light, luminance(palette.background) > 0.4, preset.id + " scheme matches its background");
     for (const [groundName, ground] of Object.entries(grounds)) {
+      const highContrast = preset.id === "contrast";
+      atLeast(palette.text, ground, highContrast || groundName === "surface" ? 7 : 4.5, "text on " + groundName);
+      atLeast(palette.muted, ground, highContrast && groundName === "surface" ? 7 : 4.5, "muted on " + groundName);
       atLeast(token("fg-subtle", ground), ground, 4.5, "fg-subtle on " + groundName);
       for (const tone of ["info", "success", "warning", "error"]) {
         const color = token(tone, ground);

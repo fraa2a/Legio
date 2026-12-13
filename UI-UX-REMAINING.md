@@ -1,6 +1,6 @@
 ﻿# Interventi UI/UX rimanenti
 
-Questo documento raccoglie le parti del piano di audit che restano da completare nel branch `feat/launcher-ui-ux`. Le verifiche e le correzioni di codice per contrasto, tipografia, icone, superfici, RTL, impostazioni, download, notifiche, Store e Mods sono state applicate e verificate con la suite frontend (`check`, `lint`, `test:ui-spec`, `test:a11y`, `test:appearance`, `test:window`, `test:launcher`, `test:catalog`, `test:modding*`, `test:feedback`, `test:visual`, `test:onboarding`, `test:sources`, `test:instances`, `test:i18n`).
+Questo documento raccoglie le parti del piano di audit che restano da completare nel branch `feat/launcher-ui-ux`. Le verifiche e le correzioni di codice per contrasto, tipografia, icone, superfici, RTL, impostazioni, download, notifiche, Store e Mods sono state applicate e verificate con la suite frontend (`check`, `lint`, `test:a11y`, `test:appearance`, `test:window`, `test:launcher`, `test:catalog`, `test:modding*`, `test:feedback`, `test:visual`, `test:onboarding`, `test:sources`, `test:instances`, `test:i18n`).
 
 ## Priorità 3: validazione visiva e ambienti (da eseguire in ambiente nativo)
 

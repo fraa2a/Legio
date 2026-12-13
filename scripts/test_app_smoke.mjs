@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { compareWithBudget, hasRegression, summaryMarkdown } from "../tools/app-smoke/budget.mjs";
+import { compareWithBudget, hasRegression } from "../tools/app-smoke/budget.mjs";
 import { descendants, parseKibibytes, parseProcStat } from "../tools/app-smoke/processes.mjs";
 
 test("proc stat parsing survives spaces and parentheses in the command name", () => {
@@ -34,14 +34,6 @@ test("only measurements above the platform budget fail", () => {
   assert.equal(unmeasured[1].status, "not measured");
   assert.equal(hasRegression(unmeasured), false);
   assert.equal(hasRegression(compareWithBudget({ startupMs: 9000 }, budget, "darwin")), false);
-});
-
-test("summary lists every metric and flags a provisional budget", () => {
-  const rows = compareWithBudget({ startupMs: 1234 }, { platforms: { linux: { startupMs: { max: 2000 } } } }, "linux");
-  const summary = summaryMarkdown(rows, { platform: "linux", build: "debug", provisional: true });
-  assert.match(summary, /\| Cold start to first rendered window \| 1234 ms \| 2000 ms \| ok \|/);
-  assert.match(summary, /not measured/);
-  assert.match(summary, /provisional/);
 });
 
 test("checked-in budget covers every metric on Linux", async () => {

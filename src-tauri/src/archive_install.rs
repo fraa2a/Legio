@@ -794,42 +794,33 @@ mod tests {
     }
 
     #[test]
-    fn verified_zip_is_staged() {
-        let (root, _, result) = run_fixture(
-            include_bytes!("../test-fixtures/archive/safe.zip"),
-            "safe.zip",
-        );
-        let stage = result.unwrap();
-        assert_eq!(fs::read(stage.join("Game/data.bin")).unwrap(), b"hello");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn verified_7z_is_staged() {
-        let (root, _, result) = run_fixture(
-            include_bytes!("../test-fixtures/archive/safe.7z"),
-            "safe.7z",
-        );
-        let stage = result.unwrap();
-        assert_eq!(
-            fs::read(stage.join("src-tauri/test-fixtures/archive/safe.zip")).unwrap(),
-            include_bytes!("../test-fixtures/archive/safe.zip")
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn verified_rar5_is_staged() {
-        let (root, _, result) = run_fixture(
-            include_bytes!("../test-fixtures/archive/safe.rar"),
-            "safe.rar",
-        );
-        let stage = result.unwrap();
-        assert_eq!(
-            fs::read(stage.join("helloworld.txt")).unwrap(),
-            b"hello libarchive test suite!\n"
-        );
-        fs::remove_dir_all(root).unwrap();
+    fn verified_archives_keep_their_contents_on_staging() {
+        let fixtures: [(&str, &[u8], &str, &[u8]); 3] = [
+            (
+                "safe.zip",
+                include_bytes!("../test-fixtures/archive/safe.zip"),
+                "Game/data.bin",
+                b"hello",
+            ),
+            (
+                "safe.7z",
+                include_bytes!("../test-fixtures/archive/safe.7z"),
+                "src-tauri/test-fixtures/archive/safe.zip",
+                include_bytes!("../test-fixtures/archive/safe.zip"),
+            ),
+            (
+                "safe.rar",
+                include_bytes!("../test-fixtures/archive/safe.rar"),
+                "helloworld.txt",
+                b"hello libarchive test suite!\n",
+            ),
+        ];
+        for (name, bytes, path, expected) in fixtures {
+            let (root, _, result) = run_fixture(bytes, name);
+            let stage = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(fs::read(stage.join(path)).unwrap(), expected, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[cfg(unix)]

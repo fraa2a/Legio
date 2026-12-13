@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readdir, readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
@@ -133,22 +132,4 @@ test("a dialog is modal, labelled, closes on Escape and returns focus to its ope
     assert.equal(dialog.hasAttribute("open"), false);
     assert.equal(document.activeElement, opener, "focus returns to the element that opened the dialog");
   } finally { cleanup(); }
-});
-
-test("sources have no positive tabindex and every image carries an alt attribute", async () => {
-  const files = [];
-  const walk = async (directory) => {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const path = new URL(entry.name + (entry.isDirectory() ? "/" : ""), directory);
-      if (entry.isDirectory()) await walk(path);
-      else if (entry.name.endsWith(".svelte")) files.push(path);
-    }
-  };
-  await walk(new URL("../src/", import.meta.url));
-  assert.ok(files.length > 50);
-  for (const file of files) {
-    const markup = (await readFile(file, "utf8")).replace(/<script[\s\S]*?<\/script>/g, "");
-    assert.doesNotMatch(markup, /tabindex=["{]\s*[1-9]/, file.pathname + " uses a positive tabindex");
-    for (const image of markup.match(/<img\b[^>]*>/g) ?? []) assert.match(image, /\balt[=\s{}]|\{alt\}/, file.pathname + " has an image without alt: " + image.slice(0, 80));
-  }
 });

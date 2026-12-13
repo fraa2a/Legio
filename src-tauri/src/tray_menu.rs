@@ -279,38 +279,26 @@ mod tests {
     }
 
     #[test]
-    fn recents_are_newest_first_and_capped() {
-        let games: Vec<Game> = (0..7)
-            .map(|n| game(&format!("g{n}"), "Game", None))
+    fn recents_are_newest_first_skip_unplayed_deduplicate_steam_and_cap() {
+        let mut games: Vec<Game> = (0..7)
+            .map(|n| game(&format!("g{n}"), "Game", (n == 6).then_some(10)))
             .collect();
-        let last_played = (0..7).map(|n| (format!("g{n}"), n)).collect();
+        games.extend([
+            game("unplayed", "Unplayed", None),
+            game("older", "Same Steam", Some(10)),
+        ]);
+        let mut last_played: HashMap<_, _> = (0..7).map(|n| (format!("g{n}"), 2 * n)).collect();
+        last_played.insert("older".to_owned(), 11);
         let ids: Vec<_> = recent_entries(&games, &last_played)
             .into_iter()
             .map(|entry| entry.id)
             .collect();
         assert_eq!(ids, ["g6", "g5", "g4", "g3", "g2"]);
+        assert!(recent_entries(&[game("unplayed", "Unplayed", None)], &HashMap::new()).is_empty());
     }
 
     #[test]
-    fn recents_skip_unplayed_games() {
-        let games = [game("a", "A", None), game("b", "B", None)];
-        let last_played = HashMap::from([("b".to_owned(), 1)]);
-        let entries = recent_entries(&games, &last_played);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "b");
-    }
-
-    #[test]
-    fn recents_list_a_steam_game_once() {
-        let games = [game("a", "A", Some(10)), game("b", "A", Some(10))];
-        let last_played = HashMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
-        let entries = recent_entries(&games, &last_played);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "b");
-    }
-
-    #[test]
-    fn long_names_are_truncated() {
+    fn tray_labels_are_normalized_truncated_and_escaped() {
         let label = truncate_name(&"x".repeat(60));
         assert_eq!(label.chars().count(), LABEL_LIMIT);
         assert!(label.ends_with("..."));
@@ -320,20 +308,11 @@ mod tests {
             truncate_name(&"x".repeat(LABEL_LIMIT)).chars().count(),
             LABEL_LIMIT
         );
-    }
-
-    #[test]
-    fn ampersands_are_escaped_and_never_split() {
-        assert_eq!(truncate_name("Tom & Jerry"), "Tom && Jerry");
+        assert_eq!(truncate_name("  Tom &\n Jerry\t"), "Tom && Jerry");
         // The escaped pair starts at the last kept character.
         let name = format!("{}&tail-of-the-name", "x".repeat(LABEL_LIMIT - 4));
         let ampersands = truncate_name(&name).chars().filter(|c| *c == '&').count();
         assert_eq!(ampersands % 2, 0);
-    }
-
-    #[test]
-    fn whitespace_in_names_is_normalized() {
-        assert_eq!(truncate_name("  A\n  B\t"), "A B");
     }
 
     #[test]

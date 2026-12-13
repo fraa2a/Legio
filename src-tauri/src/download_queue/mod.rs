@@ -882,11 +882,13 @@ mod wakeup_tests {
                 Ok(true)
             },
             || restarted.store(true, Ordering::Release),
-            |error| async {
+            |error| {
                 assert_eq!(error, "temporary database failure");
-                assert!(running.load(Ordering::Acquire));
-                assert!(!restarted.load(Ordering::Acquire));
-                cooled.store(true, Ordering::Release);
+                async {
+                    assert!(running.load(Ordering::Acquire));
+                    assert!(!restarted.load(Ordering::Acquire));
+                    cooled.store(true, Ordering::Release);
+                }
             },
         ));
         assert!(restarted.load(Ordering::Acquire));

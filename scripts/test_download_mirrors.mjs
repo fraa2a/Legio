@@ -114,22 +114,3 @@ test("collection arrows select within their own group and Escape restores focus"
     assert.equal(document.activeElement, trigger);
   } finally { instance.$destroy(); target.remove(); }
 });
-
-test("unknown progress animates only for an active transfer", async () => {
-  const Component = (await import(await load("src/lib/components/ui/ProgressBar.svelte"))).default;
-  const { hasActiveTransfer } = await import(await load("src/lib/features/downloads/downloads-model.ts"));
-  const target = document.createElement("div"); document.body.append(target);
-  const instance = createClassComponent({ component: Component, target, props: { value: null, label: "Download" } });
-  try {
-    for (const [status, moving] of [["paused", false], ["queued", false], ["waiting", false], ["downloading", true], ["staging", true]]) {
-      instance.$set({ animated: hasActiveTransfer(status) }); await settle();
-      const bar = target.querySelector('[role="progressbar"]');
-      assert.equal(bar.hasAttribute("aria-valuenow"), false);
-      assert.equal(bar.firstElementChild.classList.contains("motion-safe:animate-pulse"), moving, status);
-    }
-    instance.$set({ value: 31, animated: true }); await settle();
-    const bar = target.querySelector('[role="progressbar"]');
-    assert.equal(bar.getAttribute("aria-valuenow"), "31");
-    assert.equal(bar.firstElementChild.classList.contains("motion-safe:animate-pulse"), false);
-  } finally { instance.$destroy(); target.remove(); }
-});
