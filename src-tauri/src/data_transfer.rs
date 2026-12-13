@@ -6,7 +6,7 @@
 use crate::database::{
     DATABASE_FILE_NAME, Database, DatabaseState, SCHEMA_VERSION, backup, now_milliseconds,
 };
-use crate::database_recovery::{self, move_back, set_aside};
+use crate::database_recovery;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,7 +35,7 @@ const CACHE_TABLES: [&str; 5] = [
 const IMPORT_DIRECTORY: &str = "data-import";
 const STAGING_DIRECTORY: &str = "staging";
 const READY_DIRECTORY: &str = "ready";
-const PREVIOUS_READY_DIRECTORY: &str = "previous-ready";
+const CONFIRMED_IMPORT: &str = "confirmed";
 static IMPORT_STAGE_LOCK: Mutex<()> = Mutex::new(());
 const APPLYING_DIRECTORY: &str = "applying";
 const MIB: u64 = 1024 * 1024;
@@ -381,56 +381,32 @@ fn extract_archive(source: &Path, staging: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-/// Restores a previously validated selection if the process stopped between the promotion renames.
-fn restore_previous_ready(root: &Path) -> Result<(), String> {
+/// Disarm first: a previous confirmation must never survive replacement or cancellation.
+fn disarm_import(root: &Path) -> Result<(), String> {
     let ready = root.join(READY_DIRECTORY);
-    let previous = root.join(PREVIOUS_READY_DIRECTORY);
-    if !exists(&ready) && exists(&previous) {
-        fs::rename(previous, ready)
-            .map_err(|error| format!("Could not restore the previously staged import: {error}"))?;
-        crate::finalize_install::sync_directory(root)?;
-    }
-    Ok(())
-}
-
-fn promote_staged_import(root: &Path) -> Result<(), String> {
-    let staging = root.join(STAGING_DIRECTORY);
-    let ready = root.join(READY_DIRECTORY);
-    let previous = root.join(PREVIOUS_READY_DIRECTORY);
-    remove_directory_if_present(&previous)
-        .map_err(|error| format!("Could not clear the old import backup: {error}"))?;
-    if exists(&ready) {
-        fs::rename(&ready, &previous)
-            .map_err(|error| format!("Could not preserve the previously staged import: {error}"))?;
-        if let Err(error) = crate::finalize_install::sync_directory(root) {
-            return Err(match restore_previous_ready(root) {
-                Ok(()) => error,
-                Err(restore) => format!("{error}; {restore}"),
-            });
+    let discarded = root.join("discarded");
+    if !path_exists(&ready)? {
+        if path_exists(&discarded)? {
+            crate::finalize_install::sync_directory(root)?;
         }
+        return Ok(());
     }
-    if let Err(error) = fs::rename(staging, ready) {
-        let error = format!("Could not stage the import: {error}");
-        return Err(match restore_previous_ready(root) {
-            Ok(()) => error,
-            Err(restore) => format!("{error}; {restore}"),
-        });
-    }
-    crate::finalize_install::sync_directory(root)?;
-    if let Err(error) = remove_directory_if_present(&previous) {
+    remove_directory_if_present(&discarded)
+        .map_err(|error| format!("Could not clear the discarded import: {error}"))?;
+    rename(&ready, &discarded)?;
+    if let Err(error) = remove_directory_if_present(&discarded) {
         crate::application_log::failure("data_import_cleanup", error);
     }
     Ok(())
 }
 
-/// Validates an export without changing an already prepared import until promotion.
 pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String> {
     let _stage = IMPORT_STAGE_LOCK
         .lock()
         .map_err(|_| "The previous import staging task did not finish cleanly")?;
     let root = data_dir.join(IMPORT_DIRECTORY);
-    restore_previous_ready(&root)?;
-    if exists(&root.join(APPLYING_DIRECTORY)) {
+    disarm_import(&root)?;
+    if path_exists(&root.join(APPLYING_DIRECTORY))? {
         return Err("An interrupted import must be recovered before staging another backup".into());
     }
     let staging = root.join(STAGING_DIRECTORY);
@@ -440,7 +416,18 @@ pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String>
         fs::create_dir_all(&staging)
             .map_err(|error| format!("Could not create the import folder: {error}"))?;
         let manifest = extract_archive(source, &staging)?;
-        promote_staged_import(&root)?;
+        for directory in FILE_DIRECTORIES.map(|name| staging.join(name)) {
+            if path_exists(&directory)? {
+                crate::finalize_install::sync_directory(&directory)?;
+            }
+        }
+        let confirmed = staging.join(CONFIRMED_IMPORT);
+        fs::write(&confirmed, [])
+            .and_then(|()| backup::sync_file(&confirmed))
+            .map_err(|error| format!("Could not record import confirmation: {error}"))?;
+        crate::finalize_install::sync_directory(&staging)?;
+        crate::finalize_install::sync_directory(data_dir)?;
+        rename(&staging, &root.join(READY_DIRECTORY))?;
         Ok(manifest)
     })();
     match result {
@@ -455,114 +442,254 @@ pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String>
             Ok(())
         }
         Err(error) => {
+            // A rename can succeed even when its directory sync fails.
+            let disarmed = disarm_import(&root);
             let removed = remove_directory_if_present(&staging);
-            // Remove an empty root created for a first failed import, never another candidate.
             let _ = fs::remove_dir(&root);
-            Err(match removed {
-                Ok(()) => error,
-                Err(cleanup) => format!("{error}; import cleanup failed: {cleanup}"),
-            })
+            match (disarmed, removed) {
+                (Err(cleanup), _) => {
+                    Err(format!("{error}; could not disarm the import: {cleanup}"))
+                }
+                (_, Err(cleanup)) => Err(format!("{error}; import cleanup failed: {cleanup}")),
+                _ => Err(error),
+            }
         }
     }
 }
 
-fn exists(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
+fn path_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("Could not inspect {}: {error}", path.display())),
+    }
 }
 
-fn move_into_place(
-    data_dir: &Path,
-    staged: &Path,
-    files_aside: &Path,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
-) -> Result<(), String> {
-    let mut rename = |source: PathBuf, target: PathBuf| {
-        fs::rename(&source, &target).map_err(|error| {
-            format!(
-                "could not move {} to {}: {error}",
-                source.display(),
-                target.display()
-            )
-        })?;
-        moved.push((source, target));
-        Ok::<(), String>(())
-    };
-    for directory in FILE_DIRECTORIES {
-        let current = data_dir.join(directory);
-        if exists(&current) {
-            fs::create_dir_all(files_aside).map_err(|error| {
-                format!("could not create the folder for replaced files: {error}")
-            })?;
-            rename(current, files_aside.join(directory))?;
-        }
+// Commit a rename before any dependent move. The source and target parents can differ.
+fn rename(source: &Path, target: &Path) -> Result<(), String> {
+    fs::rename(source, target).map_err(|error| {
+        format!(
+            "Could not move {} to {}: {error}",
+            source.display(),
+            target.display()
+        )
+    })?;
+    let from = source.parent().expect("import path has a parent");
+    let to = target.parent().expect("import path has a parent");
+    crate::finalize_install::sync_directory(to)?;
+    if from != to {
+        crate::finalize_install::sync_directory(from)?;
     }
-    rename(
-        staged.join(DATABASE_FILE_NAME),
-        data_dir.join(DATABASE_FILE_NAME),
-    )?;
-    for directory in FILE_DIRECTORIES {
-        let source = staged.join(directory);
-        if exists(&source) {
-            rename(source, data_dir.join(directory))?;
-        }
-    }
-    crate::finalize_install::sync_directory(data_dir)
+    Ok(())
 }
 
-/// Swaps in the staged import and returns the name the previous database was kept as.
-fn replace_with_import(data_dir: &Path, staged: &Path) -> Result<String, String> {
-    backup::verify_database_copy(&staged.join(DATABASE_FILE_NAME))?;
-    let aside = set_aside(data_dir, "replaced")?;
-    let (kept_as, mut moved) = aside.map_or_else(
-        || ("none".to_owned(), Vec::new()),
-        |aside| (aside.file_name, aside.moved),
-    );
-    let files_aside = data_dir.join(format!("legio-replaced-files-{}", now_milliseconds()?));
-    if let Err(error) = move_into_place(data_dir, staged, &files_aside, &mut moved) {
-        let error = match move_back(&moved) {
-            Ok(()) => error,
-            Err(rollback) => format!("{error}; {rollback}"),
+const JOURNAL: &str = "swap.json";
+const RETIRED_IMPORT: &str = "retired";
+const DATABASE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+
+#[derive(Deserialize, Serialize)]
+struct ImportSwap {
+    id: [u8; 16],
+    artwork: [bool; FILE_DIRECTORIES.len()],
+}
+
+impl ImportSwap {
+    fn prepare(staged: &Path) -> Result<Self, String> {
+        backup::verify_database_copy(&staged.join(DATABASE_FILE_NAME))?;
+        let mut artwork = [false; FILE_DIRECTORIES.len()];
+        for (index, directory) in FILE_DIRECTORIES.into_iter().enumerate() {
+            artwork[index] = path_exists(&staged.join(directory))?;
+        }
+        let swap = Self {
+            id: *uuid::Uuid::new_v4().as_bytes(),
+            artwork,
         };
-        // Fails and keeps the folder when the rollback could not empty it.
-        if let Err(cleanup) = fs::remove_dir(&files_aside)
-            && cleanup.kind() != io::ErrorKind::NotFound
-        {
-            crate::application_log::failure("data_import_cleanup", cleanup);
-        }
-        return Err(error);
+        let path = staged.join(JOURNAL);
+        let bytes = serde_json::to_vec(&swap).map_err(|error| error.to_string())?;
+        fs::write(&path, bytes)
+            .and_then(|()| backup::sync_file(&path))
+            .map_err(|error| format!("Could not persist the import journal: {error}"))?;
+        crate::finalize_install::sync_directory(staged)?;
+        Ok(swap)
     }
-    Ok(kept_as)
+
+    fn previous_database_name(&self) -> String {
+        format!("legio-replaced-{}.sqlite3", uuid::Uuid::from_bytes(self.id))
+    }
+
+    fn previous_artwork_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join(format!(
+            "legio-replaced-files-{}",
+            uuid::Uuid::from_bytes(self.id)
+        ))
+    }
+
+    fn replace(&self, data_dir: &Path, staged: &Path) -> Result<(), String> {
+        let artwork = self.previous_artwork_dir(data_dir);
+        let previous_database = self.previous_database_name();
+        for suffix in DATABASE_SUFFIXES {
+            move_if_present(
+                &data_dir.join(format!("{DATABASE_FILE_NAME}{suffix}")),
+                &data_dir.join(format!("{previous_database}{suffix}")),
+            )?;
+        }
+        for directory in FILE_DIRECTORIES {
+            let current = data_dir.join(directory);
+            if path_exists(&current)? {
+                fs::create_dir_all(&artwork).map_err(|error| {
+                    format!("Could not create the previous artwork folder: {error}")
+                })?;
+                crate::finalize_install::sync_directory(data_dir)?;
+                move_if_present(&current, &artwork.join(directory))?;
+            }
+        }
+        rename(
+            &staged.join(DATABASE_FILE_NAME),
+            &data_dir.join(DATABASE_FILE_NAME),
+        )?;
+        for (directory, included) in FILE_DIRECTORIES.into_iter().zip(self.artwork) {
+            if included {
+                rename(&staged.join(directory), &data_dir.join(directory))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn roll_back(&self, data_dir: &Path, staged: &Path) -> Result<(), String> {
+        // An imported item absent from staging has already moved. Restore it to
+        // staging before putting the prior data back. Each step is restartable.
+        for (directory, included) in FILE_DIRECTORIES.into_iter().zip(self.artwork) {
+            if included {
+                recover_incoming(data_dir, staged, directory)?;
+            }
+        }
+        recover_incoming(data_dir, staged, DATABASE_FILE_NAME)?;
+
+        let artwork = self.previous_artwork_dir(data_dir);
+        for directory in FILE_DIRECTORIES {
+            move_if_present(&artwork.join(directory), &data_dir.join(directory))?;
+        }
+        let previous_database = self.previous_database_name();
+        for suffix in DATABASE_SUFFIXES {
+            move_if_present(
+                &data_dir.join(format!("{previous_database}{suffix}")),
+                &data_dir.join(format!("{DATABASE_FILE_NAME}{suffix}")),
+            )?;
+        }
+        let _ = fs::remove_dir(artwork);
+        Ok(())
+    }
 }
 
-/// Applies an import staged by the previous run. Runs before the database opens.
-pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<bool, String> {
-    let root = data_dir.join(IMPORT_DIRECTORY);
-    restore_previous_ready(&root)?;
-    let ready = root.join(READY_DIRECTORY);
-    if !exists(&ready) {
-        return Ok(false);
+fn move_if_present(source: &Path, target: &Path) -> Result<(), String> {
+    if path_exists(source)? {
+        if path_exists(target)? {
+            return Err(format!(
+                "Cannot overwrite {} during import",
+                target.display()
+            ));
+        }
+        rename(source, target)?;
     }
-    // Renamed first so an interrupted apply is never repeated at the next start.
-    let applying = root.join(APPLYING_DIRECTORY);
-    let result = fs::rename(&ready, &applying)
-        .map_err(|error| format!("could not open the staged import: {error}"))
-        .and_then(|()| replace_with_import(data_dir, &applying));
-    if let Err(error) = remove_directory_if_present(&root) {
+    Ok(())
+}
+
+fn recover_incoming(data_dir: &Path, staged: &Path, name: &str) -> Result<(), String> {
+    let incoming = staged.join(name);
+    if !path_exists(&incoming)? {
+        rename(&data_dir.join(name), &incoming)?;
+    }
+    Ok(())
+}
+
+fn retire_import(root: &Path, applying: &Path) -> Result<(), String> {
+    let retired = root.join(RETIRED_IMPORT);
+    remove_directory_if_present(&retired)
+        .map_err(|error| format!("Could not clear the retired import: {error}"))?;
+    // Only the atomic rename commits the transaction; recursive cleanup cannot
+    // erase the journal while leaving an apparently interrupted transaction.
+    rename(applying, &retired)?;
+    if let Err(error) = remove_directory_if_present(&retired) {
         crate::application_log::failure("data_import_cleanup", error);
     }
-    match result {
-        Ok(kept_as) => {
-            crate::application_log::state_change(
-                "data_import",
-                &format!("Applied the staged import (previous database: {kept_as})"),
-            );
-            Ok(true)
-        }
-        Err(error) => {
-            crate::application_log::failure("data_import", &error);
-            Err(format!("The data import was not applied: {error}"))
-        }
+    let _ = fs::remove_dir(root);
+    Ok(())
+}
+
+fn recover_interrupted_swap(data_dir: &Path, root: &Path, applying: &Path) -> Result<(), String> {
+    let bytes = fs::read(applying.join(JOURNAL))
+        .map_err(|error| format!("Could not read the interrupted import journal: {error}"))?;
+    let swap: ImportSwap = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not decode the interrupted import journal: {error}"))?;
+    swap.roll_back(data_dir, applying)?;
+    retire_import(root, applying)
+}
+
+// Opening SQLite after an unresolved swap can create an empty database or
+// mutate a partial import. Non-fatal failures kept the previous data intact.
+#[derive(Debug)]
+pub(crate) enum ImportStartupError {
+    NotApplied(String),
+    Unresolved(String),
+}
+
+/// Applies an explicitly staged import before the database opens.
+pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<bool, ImportStartupError> {
+    use ImportStartupError::{NotApplied, Unresolved};
+
+    let root = data_dir.join(IMPORT_DIRECTORY);
+    let applying = root.join(APPLYING_DIRECTORY);
+    if path_exists(&applying).map_err(Unresolved)? {
+        // Never apply a different ready backup after repairing a partial swap.
+        disarm_import(&root).map_err(Unresolved)?;
+        recover_interrupted_swap(data_dir, &root, &applying).map_err(Unresolved)?;
+        return Err(NotApplied(
+            "An interrupted data import was rolled back; the previous data were kept".into(),
+        ));
     }
+    let ready = root.join(READY_DIRECTORY);
+    if !path_exists(&ready).map_err(Unresolved)? {
+        return Ok(false);
+    }
+    if !path_exists(&ready.join(CONFIRMED_IMPORT)).map_err(Unresolved)? {
+        // Old versions have no reliable evidence that a surviving staged
+        // import still matches the user's last confirmation.
+        disarm_import(&root).map_err(Unresolved)?;
+        return Err(NotApplied(
+            "An older pending import was not applied; select and confirm the backup again".into(),
+        ));
+    }
+    let swap = match ImportSwap::prepare(&ready) {
+        Ok(swap) => swap,
+        Err(error) => {
+            disarm_import(&root).map_err(Unresolved)?;
+            let _ = fs::remove_dir(&root);
+            return Err(NotApplied(error));
+        }
+    };
+    if let Err(error) = rename(&ready, &applying) {
+        if path_exists(&applying).map_err(Unresolved)? {
+            recover_interrupted_swap(data_dir, &root, &applying).map_err(Unresolved)?;
+        } else {
+            disarm_import(&root).map_err(Unresolved)?;
+        }
+        return Err(NotApplied(error));
+    }
+    if let Err(error) = swap.replace(data_dir, &applying) {
+        return Err(match recover_interrupted_swap(data_dir, &root, &applying) {
+            Ok(()) => NotApplied(format!("The data import was not applied: {error}")),
+            Err(rollback) => Unresolved(format!("{error}; import rollback failed: {rollback}")),
+        });
+    }
+    retire_import(&root, &applying).map_err(Unresolved)?;
+    crate::application_log::state_change(
+        "data_import",
+        &format!(
+            "Applied the staged import (previous database: {})",
+            swap.previous_database_name()
+        ),
+    );
+    Ok(true)
 }
 
 fn require_absolute(path: &str) -> Result<PathBuf, String> {
@@ -599,6 +726,21 @@ pub async fn stage_user_data_import(app: AppHandle, source_path: String) -> Resu
         // The app restarts to apply the import, which would stop running games.
         crate::commands::require_idle_games(&app)?;
         stage_import(&data_dir, &source)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn discard_user_data_import(app: AppHandle) -> Result<(), String> {
+    let data_dir = database_recovery::data_directory(&app)?;
+    run_blocking(move || {
+        let _stage = IMPORT_STAGE_LOCK
+            .lock()
+            .map_err(|_| "The previous import staging task did not finish cleanly")?;
+        let root = data_dir.join(IMPORT_DIRECTORY);
+        disarm_import(&root)?;
+        let _ = fs::remove_dir(root);
+        Ok(())
     })
     .await
 }
@@ -857,11 +999,12 @@ mod tests {
     }
 
     #[test]
-    fn failed_replacement_does_not_discard_previously_staged_backup() {
+    fn discarded_or_invalid_replacement_never_applies_an_older_confirmation() {
         let directory = TempDir::new();
         let source_dir = directory.join("source");
         let target_dir = directory.join("target");
         let source = database_with_game(&source_dir, "Prepared backup");
+        drop(database_with_game(&target_dir, "Current"));
         let valid = directory.join("valid.zip");
         export_data(&source, &source_dir, &valid, "1.2.3").unwrap();
         let invalid = directory.join("invalid.zip");
@@ -869,42 +1012,135 @@ mod tests {
             &invalid,
             &[(MANIFEST_ENTRY, serde_json::to_vec(&manifest(1)).unwrap())],
         );
+        let root = target_dir.join(IMPORT_DIRECTORY);
+
+        stage_import(&target_dir, &valid).unwrap();
+        disarm_import(&root).unwrap();
+        assert!(!apply_staged_import(&target_dir).unwrap());
 
         stage_import(&target_dir, &valid).unwrap();
         assert!(stage_import(&target_dir, &invalid).is_err());
-        let root = target_dir.join(IMPORT_DIRECTORY);
-        assert!(root.join(READY_DIRECTORY).is_dir());
+        assert!(!root.join(READY_DIRECTORY).exists());
         assert!(!root.join(STAGING_DIRECTORY).exists());
-        assert!(apply_staged_import(&target_dir).unwrap());
+        assert!(!apply_staged_import(&target_dir).unwrap());
         assert_eq!(
             game_names(&target_dir.join(DATABASE_FILE_NAME)),
-            ["Prepared backup"]
+            ["Current"]
         );
     }
 
     #[test]
-    fn startup_recovers_previous_ready_after_interrupted_candidate_promotion() {
+    fn legacy_pending_import_does_not_apply_without_confirmation() {
         let directory = TempDir::new();
         let source_dir = directory.join("source");
         let target_dir = directory.join("target");
+        drop(database_with_game(&target_dir, "Current"));
         let source = database_with_game(&source_dir, "Prepared backup");
         let archive = directory.join("export.zip");
         export_data(&source, &source_dir, &archive, "1.2.3").unwrap();
         stage_import(&target_dir, &archive).unwrap();
 
         let root = target_dir.join(IMPORT_DIRECTORY);
-        fs::rename(
-            root.join(READY_DIRECTORY),
-            root.join(PREVIOUS_READY_DIRECTORY),
-        )
-        .unwrap();
-        // State on disk after old ready was moved but before the new candidate was promoted.
-        fs::create_dir(root.join(STAGING_DIRECTORY)).unwrap();
-        assert!(apply_staged_import(&target_dir).unwrap());
+        let ready = root.join(READY_DIRECTORY);
+        fs::remove_file(ready.join(CONFIRMED_IMPORT)).unwrap();
+        assert!(matches!(
+            apply_staged_import(&target_dir),
+            Err(ImportStartupError::NotApplied(_))
+        ));
+        assert!(!ready.exists());
         assert_eq!(
             game_names(&target_dir.join(DATABASE_FILE_NAME)),
-            ["Prepared backup"]
+            ["Current"]
         );
+    }
+
+    #[test]
+    fn startup_rolls_back_every_interrupted_db_and_artwork_move_boundary() {
+        let directory = TempDir::new();
+        let source_dir = directory.join("source");
+        let source = database_with_game(&source_dir, "Imported");
+        let icon = format!("{GAME_ID}.png");
+        fs::create_dir_all(source_dir.join("game-icons")).unwrap();
+        fs::write(source_dir.join("game-icons").join(&icon), b"imported").unwrap();
+        let archive = directory.join("export.zip");
+        export_data(&source, &source_dir, &archive, "1.2.3").unwrap();
+
+        // Simulate process interruption before and after each live move;
+        // boundary 6 also interrupts the rollback itself.
+        for boundary in 0..=6 {
+            let target = directory.join(format!("target-{boundary}"));
+            drop(database_with_game(&target, "Current"));
+            fs::create_dir_all(target.join("game-icons")).unwrap();
+            fs::write(target.join("game-icons").join(&icon), b"current").unwrap();
+            stage_import(&target, &archive).unwrap();
+            let root = target.join(IMPORT_DIRECTORY);
+            let ready = root.join(READY_DIRECTORY);
+            let applying = root.join(APPLYING_DIRECTORY);
+            let swap = ImportSwap::prepare(&ready).unwrap();
+            rename(&ready, &applying).unwrap();
+
+            let old_db = target.join(swap.previous_database_name());
+            let old_sidecar = target.join(format!("{}-journal", swap.previous_database_name()));
+            let old_artwork = swap.previous_artwork_dir(&target);
+            let live_db = target.join(DATABASE_FILE_NAME);
+            let live_sidecar = target.join(format!("{DATABASE_FILE_NAME}-journal"));
+            let live_icons = target.join("game-icons");
+            let incoming_db = applying.join(DATABASE_FILE_NAME);
+            let incoming_icons = applying.join("game-icons");
+            fs::write(&live_sidecar, b"sentinel for original sidecar").unwrap();
+            if boundary >= 1 {
+                rename(&live_db, &old_db).unwrap();
+            }
+            if boundary >= 2 {
+                rename(&live_sidecar, &old_sidecar).unwrap();
+            }
+            if boundary >= 3 {
+                fs::create_dir(&old_artwork).unwrap();
+                rename(&live_icons, &old_artwork.join("game-icons")).unwrap();
+            }
+            if boundary >= 4 {
+                rename(&incoming_db, &live_db).unwrap();
+            }
+            if boundary >= 5 {
+                rename(&incoming_icons, &live_icons).unwrap();
+            }
+            if boundary == 6 {
+                recover_incoming(&target, &applying, "game-icons").unwrap();
+                recover_incoming(&target, &applying, DATABASE_FILE_NAME).unwrap();
+                rename(&old_artwork.join("game-icons"), &live_icons).unwrap();
+            }
+            assert!(matches!(
+                apply_staged_import(&target),
+                Err(ImportStartupError::NotApplied(_))
+            ));
+            assert_eq!(
+                fs::read(&live_sidecar).unwrap(),
+                b"sentinel for original sidecar",
+                "boundary {boundary}"
+            );
+            fs::remove_file(live_sidecar).unwrap(); // fixture is not a real SQLite journal
+            assert_eq!(game_names(&live_db), ["Current"], "boundary {boundary}");
+            assert_eq!(
+                fs::read(live_icons.join(&icon)).unwrap(),
+                b"current",
+                "boundary {boundary}"
+            );
+            assert!(!apply_staged_import(&target).unwrap());
+        }
+    }
+
+    #[test]
+    fn interrupted_import_without_a_valid_journal_blocks_database_open() {
+        let directory = TempDir::new();
+        let applying = directory.join(IMPORT_DIRECTORY).join(APPLYING_DIRECTORY);
+        fs::create_dir_all(&applying).unwrap();
+        fs::write(applying.join(JOURNAL), b"invalid").unwrap();
+        assert!(matches!(
+            apply_staged_import(&directory),
+            Err(ImportStartupError::Unresolved(_))
+        ));
+        assert!(applying.is_dir());
+        assert!(!directory.join(DATABASE_FILE_NAME).exists());
     }
 
     #[test]
@@ -914,6 +1150,7 @@ mod tests {
         let ready = directory.join(IMPORT_DIRECTORY).join(READY_DIRECTORY);
         fs::create_dir_all(&ready).unwrap();
         fs::write(ready.join(DATABASE_FILE_NAME), b"garbage").unwrap();
+        fs::write(ready.join(CONFIRMED_IMPORT), []).unwrap();
 
         assert!(apply_staged_import(&directory).is_err());
 

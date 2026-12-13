@@ -13,6 +13,7 @@
     cancelLabel,
     tone = "primary",
     pending = false,
+    dismissible = true,
     confirmDisabled = false,
     error = null,
     onConfirm,
@@ -26,6 +27,7 @@
     cancelLabel?: string;
     tone?: "primary" | "danger";
     pending?: boolean;
+    dismissible?: boolean;
     confirmDisabled?: boolean;
     error?: string | null;
     onConfirm: () => void;
@@ -34,13 +36,13 @@
   } = $props();
 </script>
 
-<Dialog {open} {title} dismissible={!pending} {onClose}>
+<Dialog {open} {title} dismissible={dismissible && !pending} {onClose}>
   {#snippet children(dismiss)}
     {#if message}<p class="text-sm text-legio-fg">{message}</p>{/if}
     {@render details?.()}
     {#if error !== null}<ErrorBanner message={error} />{/if}
     <div class="flex justify-end gap-2">
-      <Button label={cancelLabel ?? t("Annulla", $language)} variant="secondary" disabled={pending} onClick={dismiss} />
+      <Button label={cancelLabel ?? t("Annulla", $language)} variant="secondary" disabled={pending || !dismissible} onClick={dismiss} />
       <Button label={confirmLabel} variant={tone} disabled={pending || confirmDisabled} onClick={onConfirm} />
     </div>
   {/snippet}

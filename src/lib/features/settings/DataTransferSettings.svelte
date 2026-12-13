@@ -33,8 +33,14 @@
   tone="danger"
   pending={$dataTransfer.pending === "import"}
   error={$dataTransfer.error}
+  confirmDisabled={$dataTransfer.discardRequired}
+  dismissible={!$dataTransfer.discardRequired}
   onConfirm={() => void confirmImport()}
-  onClose={cancelImport}
+  onClose={() => void cancelImport()}
 >
+  {#if $dataTransfer.discardRequired}
+    <p class="text-sm text-legio-fg">{t("L’importazione è ancora in sospeso. Non riavviare prima di averla annullata.", $language)}</p>
+    <Button label={t("Riprova ad annullare l’importazione", $language)} variant="secondary" disabled={busy} onClick={() => void cancelImport()} />
+  {/if}
   <p class="text-xs text-legio-fg-muted">{t("Le cartelle di installazione di un altro PC potrebbero non esistere qui: i giochi interessati andranno reinstallati o ricollegati.", $language)}</p>
 </ConfirmDialog>

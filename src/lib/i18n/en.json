@@ -1267,6 +1267,8 @@
   "Esporta": "Export",
   "Importa i dati": "Import data",
   "Importa e riavvia": "Import and restart",
+  "L’importazione è ancora in sospeso. Non riavviare prima di averla annullata.": "The import is still pending. Do not restart before cancelling it.",
+  "Riprova ad annullare l’importazione": "Retry cancelling the import",
   "Seleziona un file da importare": "Select a file to import",
   "Salva libreria, tempi di gioco, impostazioni e immagini personalizzate in un unico file, come backup o per spostarli su un altro PC.": "Saves your library, playtime, settings and custom images to a single file, as a backup or to move them to another PC.",
   "Sostituisce i dati attuali con quelli di un file esportato da Legio.": "Replaces the current data with a file exported from Legio.",

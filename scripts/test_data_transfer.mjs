@@ -9,9 +9,10 @@ const { load } = createModuleLoader({
     const backend = globalThis.dataTransferBackend;
     export const exportUserData = async path => backend.exportTo(path);
     export const stageUserDataImport = async path => backend.stage(path);
+    export const discardUserDataImport = async () => backend.discard();
   `),
   "src/lib/services/database-recovery": dataModule(`
-    export const restartApp = async () => { globalThis.dataTransferBackend.restarts++; };
+    export const restartApp = async () => { const backend = globalThis.dataTransferBackend; backend.restarts++; await backend.restart(); };
   `),
   "src/lib/services/dialog": dataModule(`
     const backend = globalThis.dataTransferBackend;
@@ -27,12 +28,15 @@ function resetBackend() {
     restarts: 0,
     exported: [],
     staged: [],
+    pendingOnDisk: null,
+    restart: async () => {},
+    discard: async () => { backend.pendingOnDisk = null; },
     savePath: async name => `/exports/${name}`,
     openPath: async () => "/exports/legio-dati.zip",
     exportTo: async path => { backend.exported.push(path); },
-    stage: async path => { backend.staged.push(path); },
+    stage: async path => { backend.staged.push(path); backend.pendingOnDisk = path; },
   });
-  transfer.dataTransfer.set({ pending: null, importPath: null, error: null });
+  transfer.dataTransfer.set({ pending: null, importPath: null, error: null, discardRequired: false });
 }
 
 test("a rejected import shows the error without restarting", async () => {
@@ -43,6 +47,35 @@ test("a rejected import shows the error without restarting", async () => {
   assert.equal(backend.restarts, 0);
   assert.equal(get(transfer.dataTransfer).pending, null);
   assert.equal(get(transfer.dataTransfer).error, "This export uses a newer database version; update Legio first");
-  transfer.cancelImport();
-  assert.deepEqual(get(transfer.dataTransfer), { pending: null, importPath: null, error: null });
+  await transfer.cancelImport();
+  assert.deepEqual(get(transfer.dataTransfer), { pending: null, importPath: null, error: null, discardRequired: false });
+});
+
+test("restart failure disarms the selected backup even when the dialog is dismissed", async () => {
+  resetBackend();
+  backend.restart = async () => { throw "restart failed"; };
+  await transfer.chooseImportFile();
+  await transfer.confirmImport();
+  assert.equal(backend.pendingOnDisk, null);
+  assert.equal(get(transfer.dataTransfer).error, "restart failed");
+  await transfer.cancelImport();
+  assert.equal(get(transfer.dataTransfer).importPath, null);
+});
+
+test("cleanup failure is explicit; retry cancellation before accepting another backup", async () => {
+  resetBackend();
+  backend.restart = async () => { throw "restart failed"; };
+  backend.discard = async () => { throw "disk denied"; };
+  await transfer.chooseImportFile();
+  await transfer.confirmImport();
+  assert.equal(get(transfer.dataTransfer).discardRequired, true);
+  assert.match(get(transfer.dataTransfer).error, /disk denied/);
+  await transfer.cancelImport();
+  assert.equal(get(transfer.dataTransfer).importPath, "/exports/legio-dati.zip");
+  await transfer.confirmImport();
+  assert.equal(backend.restarts, 1);
+  backend.discard = async () => { backend.pendingOnDisk = null; };
+  await transfer.cancelImport();
+  assert.equal(backend.pendingOnDisk, null);
+  assert.equal(get(transfer.dataTransfer).importPath, null);
 });
