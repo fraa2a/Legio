@@ -51,3 +51,17 @@ test("cover size previews without saving and a failed save restores the saved vi
   assert.equal(get(libraryView).coverScale, 100);
 });
 
+
+test("an older save completing mid-drag does not discard the newer cover preview", async () => {
+  const { saves, libraryView, previewLibraryView, updateLibraryView } = await loadLibraryUi({ libraryView: defaultView });
+  const first = updateLibraryView({ descending: true });
+  previewLibraryView({ coverScale: 140 });
+  saves[0].resolve();
+  await first;
+  assert.equal(get(libraryView).coverScale, 140);
+  const commit = updateLibraryView({ coverScale: 140 });
+  assert.equal(saves[1].changes.libraryView.coverScale, 140);
+  saves[1].resolve();
+  await commit;
+  assert.equal(get(libraryView).coverScale, 140);
+});

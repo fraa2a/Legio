@@ -220,13 +220,19 @@ fn run_application(
             let app_data_dir = app.path().app_data_dir()?;
             gofile::initialize(app_data_dir.clone());
             let mut recovery_timings = startup_recovery::RecoveryTimings::default();
-            let import_failure = startup_recovery::RecoveryTimings::measure(
+            let import_failure = match startup_recovery::RecoveryTimings::measure(
                 Some(&mut recovery_timings),
                 "staged_import",
                 || data_transfer::apply_staged_import(&app_data_dir),
                 |result| usize::from(matches!(result, Ok(true))),
-            )
-            .err();
+            ) {
+                Ok(_) => None,
+                Err(data_transfer::ImportStartupError::NotApplied(error)) => Some(error),
+                Err(data_transfer::ImportStartupError::Unresolved(error)) => {
+                    application_log::failure("data_import_recovery", &error);
+                    return Err(std::io::Error::other(error).into());
+                }
+            };
             app.manage(data_transfer::ImportFailure(import_failure));
             let database = database::DatabaseState::new(Ok(app_data_dir.clone()));
             // A database that cannot open or migrate starts the recovery screen instead of failing.
@@ -454,6 +460,7 @@ fn run_application(
             disk_usage::get_library_usage,
             data_transfer::export_user_data,
             data_transfer::stage_user_data_import,
+            data_transfer::discard_user_data_import,
             installed_folder::get_installed_folder_info,
             commands::refresh_legio_source,
             commands::check_steam_connectivity,

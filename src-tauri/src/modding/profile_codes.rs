@@ -247,20 +247,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stops_retrying_on_expired_code() {
-        let server = TestServer::start();
-        server.set(&get_path(), Reply::status(404));
-        let error = fetch(&server).await.unwrap_err();
-        assert!(error.contains("expired or is invalid"));
-        assert_eq!(server.requests().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn retries_other_failures_five_times() {
-        let server = TestServer::start();
-        server.set(&get_path(), Reply::status(500));
-        let error = fetch(&server).await.unwrap_err();
-        assert!(error.contains("500"));
-        assert_eq!(server.requests().len(), 5);
+    async fn profile_code_retries_only_recoverable_failures() {
+        for (status, message, attempts) in [(404, "expired or is invalid", 1), (500, "500", 5)] {
+            let server = TestServer::start();
+            server.set(&get_path(), Reply::status(status));
+            let error = fetch(&server).await.unwrap_err();
+            assert!(error.contains(message), "status {status}: {error}");
+            assert_eq!(server.requests().len(), attempts, "status {status}");
+        }
     }
 }

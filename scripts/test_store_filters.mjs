@@ -119,3 +119,44 @@ test("store controls combine filters and reset pagination when either choice cha
   } finally { await unmount(barInstance); await unmount(instance); bar.remove(); target.remove(); }
   assert.equal(get(titleBarContent), null, "the filter menu leaves the title bar with the page");
 });
+
+test("Steam picker retries an invalidated response without claiming the query is empty", async () => {
+  const calls = [];
+  let freshCalls = 0;
+  globalThis.steamPickerFixture = {
+    cached: () => null,
+    search: (query) => { calls.push(["search", query]); return Promise.resolve(null); },
+    refresh: (query) => {
+      calls.push(["refresh", query]);
+      return Promise.resolve(++freshCalls < 3 ? null : { games: [{ steamAppId: 400, name: "Portal" }] });
+    },
+  };
+  const stores = import.meta.resolve("svelte/store");
+  const { load } = createModuleLoader({
+    "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(stores)}; export const language = writable("it"); export const t = value => value;`),
+    "src/lib/services/catalog.ts": dataModule(`
+      export const cachedCatalogSearch = query => globalThis.steamPickerFixture.cached(query);
+      export const searchCatalog = query => globalThis.steamPickerFixture.search(query);
+      export const refreshCatalogCached = query => globalThis.steamPickerFixture.refresh(query);
+    `),
+  });
+  const Search = (await import(await load("src/lib/features/library/SteamGameSearch.svelte"))).default;
+  const target = document.createElement("div");
+  document.body.append(target);
+  const component = mount(Search, { target, props: { id: "picker", value: "portal", onSelect: () => true } });
+  try {
+    await searchDelay();
+    assert.deepEqual(calls, [["search", "portal"], ["refresh", "portal"], ["search", "portal"], ["refresh", "portal"]]);
+    assert.doesNotMatch(target.textContent, /Nessun risultato/);
+    const retry = Array.from(target.querySelectorAll("button")).find((button) => button.textContent.trim() === "Riprova");
+    assert.ok(retry, "a twice-invalidated request offers a retry");
+    retry.click();
+    await searchDelay();
+    assert.match(target.textContent, /Portal/);
+    assert.doesNotMatch(target.textContent, /Nessun risultato/);
+  } finally {
+    await unmount(component);
+    target.remove();
+    delete globalThis.steamPickerFixture;
+  }
+});

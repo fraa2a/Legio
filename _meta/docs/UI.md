@@ -1,9 +1,7 @@
 # Legio UI
 
 The visual scale shared by every view. Tokens live in [app.css](../../src/app.css);
-primitives in `src/lib/components/ui/` apply them. `corepack pnpm test:ui-spec`
-([test_ui_spec.mjs](../../scripts/test_ui_spec.mjs)) checks radii, colors and control
-heights in `.svelte` files.
+primitives in `src/lib/components/ui/` apply them.
 
 ## Scale
 

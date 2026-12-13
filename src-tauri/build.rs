@@ -131,6 +131,7 @@ fn main() {
             "get_library_usage",
             "export_user_data",
             "stage_user_data_import",
+            "discard_user_data_import",
             "get_installed_folder_info",
             "refresh_legio_source",
             "check_steam_connectivity",

@@ -230,16 +230,12 @@ mod tests {
     const LAUNCHER: &str = "legio-launcher.desktop";
 
     #[test]
-    fn removes_only_the_matching_default_line() {
+    fn removes_only_its_own_handler_from_default_applications() {
         let contents = "[Added Associations]\nx-scheme-handler/ror2mm=legio-launcher.desktop;\n\n[Default Applications]\nx-scheme-handler/legio=legio-launcher.desktop\nx-scheme-handler/ror2mm=legio-launcher.desktop\ntext/plain=a.desktop\n";
         assert_eq!(
             without_default(contents, MIME, LAUNCHER).unwrap(),
             "[Added Associations]\nx-scheme-handler/ror2mm=legio-launcher.desktop;\n\n[Default Applications]\nx-scheme-handler/legio=legio-launcher.desktop\ntext/plain=a.desktop\n"
         );
-    }
-
-    #[test]
-    fn keeps_other_default_handlers() {
         let other = "[Default Applications]\nx-scheme-handler/ror2mm=r2modman.desktop\n";
         assert_eq!(without_default(other, MIME, LAUNCHER), None);
         let wrong_section =

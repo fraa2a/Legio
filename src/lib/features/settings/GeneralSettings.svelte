@@ -16,6 +16,13 @@
   import { toMessage } from "../../utils/errors";
   import { checkForAppUpdate, installAppUpdate, updateState } from "../../services/app-updater";
 
+  let candidateChanged = $state(false);
+
+  async function install(version: string | null): Promise<void> {
+    if (version === null) return;
+    candidateChanged = await installAppUpdate(version) === "changed";
+  }
+
   const behaviors: { key: keyof Settings; label: string }[] = $derived([
     { key: "closeToTray", label: t("Riduci nell'area di notifica alla chiusura", $language) },
     { key: "hideOnGameStart", label: t("Nascondi Legio nell'area di notifica quando avvii un gioco", $language) },
@@ -79,14 +86,14 @@
 
   <SettingsGroup icon="update" title={t("Aggiornamenti", $language)}>
     <div class="flex flex-wrap items-center gap-3">
-      <Button label={$updateState.checking ? t("Controllo...", $language) : t("Controlla aggiornamenti", $language)} variant="secondary" disabled={$updateState.checking || $updateState.installing} onClick={() => void checkForAppUpdate()} />
+      <Button label={$updateState.checking ? t("Controllo...", $language) : t("Controlla aggiornamenti", $language)} variant="secondary" disabled={$updateState.checking || $updateState.installing} onClick={() => { candidateChanged = false; void checkForAppUpdate(); }} />
       {#if $updateState.version}
         <span class="text-sm text-legio-fg">{t("Versione {0} disponibile.", $language, [$updateState.version])}{#if $updateState.aur} {t("Aggiorna tramite AUR.", $language)}{/if}</span>
         {#if $updateState.notes !== null}
           <Button label={t("Cosa c'è di nuovo", $language)} variant="secondary" onClick={() => openReleaseNotes({ version: $updateState.version ?? "", notes: $updateState.notes ?? "" })} />
         {/if}
         {#if !$updateState.aur}
-          <Button label={$updateState.installing ? t("Installazione...", $language) : t("Installa e riavvia", $language)} disabled={$updateState.installing} onClick={() => void installAppUpdate()} />
+          <Button label={$updateState.installing ? t("Installazione...", $language) : t("Installa e riavvia", $language)} disabled={$updateState.installing} onClick={() => void install($updateState.version)} />
         {/if}
       {:else if $updateState.unavailable}
         <span class="text-sm text-legio-fg-muted">{t("Nessun aggiornamento automatico disponibile per questa piattaforma.", $language)}</span>
@@ -98,6 +105,7 @@
       <ToggleSetting label={t("Ricevi versioni di anteprima", $language)} checked={$settings.data.previewUpdates} defaultValue={defaultSettings.previewUpdates}
         disabled={$settings.status !== "ready"} onChange={(checked) => void update({ previewUpdates: checked })} />
     {/if}
+    {#if candidateChanged}<p role="status" class="text-sm text-legio-fg-muted">{$updateState.version ? t("La versione disponibile è cambiata. Controllala prima di installare.", $language) : t("L'aggiornamento non è più disponibile.", $language)}</p>{/if}
     {#if $updateState.error}<ErrorBanner message={$updateState.error} />{/if}
   </SettingsGroup>
 </section>

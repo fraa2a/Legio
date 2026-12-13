@@ -20,6 +20,24 @@
     { value: null, label: t("Tutte le raccolte", $language) },
     ...collections.map((collection) => ({ value: collection.id, label: collection.name })),
   ]);
+
+  function moveRadio(event: KeyboardEvent): void {
+    const target = event.currentTarget as HTMLButtonElement;
+    const buttons = Array.from(target.closest('[role="radiogroup"]')
+      ?.querySelectorAll<HTMLButtonElement>('button[role="radio"]') ?? []);
+    const index = buttons.indexOf(target);
+    if (index < 0) return;
+
+    const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? buttons.length - 1
+      : direction ? (index + direction + buttons.length) % buttons.length : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    buttons[next].click();
+    buttons[next].focus();
+  }
 </script>
 
 {#snippet radioOption(label: string, selected: boolean, onSelect: () => void)}
@@ -27,6 +45,8 @@
     type="button"
     role="radio"
     aria-checked={selected}
+    tabindex={selected ? 0 : -1}
+    onkeydown={moveRadio}
     onclick={onSelect}
     class="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-start text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2 focus-visible:bg-legio-fill-hover"
   >

@@ -49,30 +49,22 @@ mod tests {
     use super::zoom_for_size;
 
     #[test]
-    fn compact_windows_preserve_the_full_layout() {
-        for (width, height, expected) in [
-            (960, 540, 0.75),
-            (1120, 630, 0.875),
-            (1280, 720, 1.0),
-            (1920, 1080, 1.0),
+    fn scale_preserves_the_layout_and_applies_display_dpi_once() {
+        for (width, height, dpi, expected) in [
+            (960, 540, 1.0, 0.75),
+            (1120, 630, 1.0, 0.875),
+            (1280, 720, 1.0, 1.0),
+            (1920, 1080, 1.0, 1.0),
+            (1280, 540, 1.0, 0.75),
+            (960, 900, 1.0, 0.75),
+            (1200, 675, 1.25, 0.75),
+            (1920, 1080, 1.5, 1.0),
         ] {
-            let zoom = zoom_for_size(width, height, 1.0).unwrap();
-            assert_eq!(zoom, expected);
-            assert!(f64::from(width) / zoom >= 1280.0);
-            assert!(f64::from(height) / zoom >= 720.0);
+            let zoom = zoom_for_size(width, height, dpi).unwrap();
+            assert_eq!(zoom, expected, "{width}×{height} at {dpi}");
+            assert!(f64::from(width) / dpi / zoom >= 1280.0);
+            assert!(f64::from(height) / dpi / zoom >= 720.0);
         }
-    }
-
-    #[test]
-    fn either_dimension_can_limit_the_scale() {
-        assert_eq!(zoom_for_size(1280, 540, 1.0), Some(0.75));
-        assert_eq!(zoom_for_size(960, 900, 1.0), Some(0.75));
-    }
-
-    #[test]
-    fn display_scaling_is_applied_once() {
-        assert_eq!(zoom_for_size(1200, 675, 1.25), Some(0.75));
-        assert_eq!(zoom_for_size(1920, 1080, 1.5), Some(1.0));
     }
 
     #[test]

@@ -10,7 +10,8 @@ for (const key of ["window", "document", "HTMLElement", "HTMLMediaElement", "Ele
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 let focused = true;
-document.hasFocus = () => focused;
+let documentFocused = false;
+document.hasFocus = () => documentFocused;
 let visible = true;
 let minimized = false;
 let focusChanged;
@@ -65,6 +66,27 @@ test("native focus, minimization and tray visibility suspend and restore activit
   assert.equal(values.at(-1), false, "a late query cannot undo a newer blur");
   stop();
   assert.equal(removed, 3);
+});
+
+test("document focus covers lagging native focus without making a minimized window active", async () => {
+  focused = false;
+  documentFocused = true;
+  visible = true;
+  minimized = false;
+  const values = [];
+  const stop = activity.onWindowActivity((value) => values.push(value));
+  try {
+    await settle();
+    assert.equal(values.at(-1), true);
+    minimized = true;
+    resized();
+    await settle();
+    assert.equal(values.at(-1), false);
+  } finally {
+    stop();
+    documentFocused = false;
+    minimized = false;
+  }
 });
 
 test("visible rendering stays active across focus loss and suspends only when hidden or minimized", async () => {

@@ -8,14 +8,17 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBe
 for (const key of ["window", "document", "navigator", "Node", "Text", "Comment", "Element", "customElements", "HTMLElement", "HTMLMediaElement", "Event", "KeyboardEvent", "MouseEvent", "CustomEvent", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
-HTMLElement.prototype.showPopover = function () {};
+HTMLElement.prototype.showPopover = function () {
+  // Model an open top-layer element so jsdom will let its descendants receive focus.
+  this.removeAttribute("popover");
+};
 // jsdom has no Web Animations API; Svelte applies zero-duration outros through animate().
 HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 const { mount, unmount, flushSync } = await import("svelte");
 const { createClassComponent } = await import("svelte/legacy");
 const english = JSON.parse(await readFile(new URL("../src/lib/i18n/en.json", import.meta.url), "utf8"));
 const { load } = createModuleLoader({
-  "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const popoverEasing = 'linear';"),
+  "src/lib/utils/motion": dataModule("export const reducedMotion = true; export const popoverDuration = 0; export const fadeDuration = 0; export const popoverEasing = 'linear';"),
   "src/lib/features/library/SteamArtwork.svelte": dataModule("export default function () {}"),
   "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const language = writable("en"); const english = ${JSON.stringify(english)}; export const t = (value, _, values = []) => (english[value] ?? value).replace(/\\{(\\d+)\\}/g, (_, index) => String(values[Number(index)] ?? ""));`),
   "src/lib/i18n/en.json": dataModule(`export default ${JSON.stringify(english)}`),
@@ -75,4 +78,39 @@ test("only enough space skips the download confirmation", async () => {
   assert.equal(spaceWarning({ verdict: "tight", sizeBytes: 1, volumes: [volume] }, "en").tone, "primary");
   assert.equal(spaceWarning({ verdict: "insufficient", sizeBytes: 1, volumes: [volume] }, "en").tone, "danger");
   assert.ok(spaceWarning({ verdict: "unknown", sizeBytes: null, volumes: [{ ...volume, freeBytes: null }] }, "en"));
+});
+
+test("collection arrows select within their own group and Escape restores focus", async () => {
+  const Component = (await import(await load("src/lib/features/library/LibraryFilterMenu.svelte"))).default;
+  const target = document.createElement("div"); document.body.append(target);
+  const chosen = [];
+  const instance = createClassComponent({
+    component: Component,
+    target,
+    props: {
+      filters: { favoritesOnly: false, playStatus: null },
+      onChange() {},
+      collections: [{ id: "a", name: "One" }, { id: "b", name: "Two" }],
+      collectionId: null,
+      onCollectionChange(id) { chosen.push(id); instance.$set({ collectionId: id }); },
+    },
+  });
+  try {
+    await settle();
+    const trigger = target.querySelector('[aria-haspopup="dialog"]');
+    trigger.click(); await settle();
+    const [collections, statuses] = target.querySelectorAll('[role="radiogroup"]');
+    const inputs = [...collections.querySelectorAll('button')];
+    assert.equal(document.activeElement, inputs[0]);
+    assert.deepEqual(inputs.map(button => button.tabIndex), [0, -1, -1]);
+    inputs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await settle();
+    assert.deepEqual(chosen, ["b"]);
+    assert.equal(document.activeElement, inputs[2]);
+    assert.deepEqual(inputs.map(button => button.tabIndex), [-1, -1, 0]);
+    assert.equal(statuses.querySelectorAll('button[tabindex="0"]').length, 1);
+    inputs[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    assert.equal(document.activeElement, trigger);
+  } finally { instance.$destroy(); target.remove(); }
 });

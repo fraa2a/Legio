@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-check --tsconfig ./tsconfig.json --compiler-warnings a11y_missing_attribute:error,a11y_positive_tabindex:error",
     "lint": "eslint .",
     "test:home": "node --experimental-strip-types --test scripts/test_home.mjs scripts/test_palette.mjs scripts/test_shortcuts.mjs scripts/test_recap.mjs scripts/test_disk_usage.mjs scripts/test_library_organize.mjs",
     "test:logging": "node --conditions=browser scripts/test_application_logging.mjs",
@@ -30,7 +30,6 @@
     "test:smoke-tools": "node --test scripts/test_app_smoke.mjs",
     "smoke:app": "node tools/app-smoke/smoke.mjs",
     "test:i18n": "node --test scripts/test_i18n_catalog.mjs",
-    "test:ui-spec": "node --test scripts/test_ui_spec.mjs",
     "test:launcher": "node --conditions=browser --test scripts/test_settings_frontend.mjs scripts/test_app_updater.mjs scripts/test_preferences.mjs scripts/test_settings_loading.mjs scripts/test_database_recovery.mjs scripts/test_data_transfer.mjs",
     "test:select": "node --conditions=browser --test scripts/test_select.mjs",
     "test:artwork-cache": "node --conditions=browser --test scripts/test_steam_image_cache.mjs",

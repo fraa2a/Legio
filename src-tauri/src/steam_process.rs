@@ -129,17 +129,14 @@ pub(crate) fn is_running() -> Result<bool, String> {
     Ok(running_processes()?.is_running())
 }
 
-fn client_is_running() -> Result<bool, String> {
-    Ok(running_processes()?.client)
-}
-
 pub(crate) fn ensure_running(
     steam_root: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     check_cancelled(cancel)?;
-    let processes = running_processes()?;
+    let kind = install_kind(steam_root);
+    let processes = running_processes_for(kind)?;
     if processes.is_ready() {
         check_cancelled(cancel)?;
         return Ok(());
@@ -157,7 +154,7 @@ pub(crate) fn ensure_running(
                 .map_err(|error| format!("Could not start Steam: {error}"))?,
         )
     };
-    wait_for_client_interface(timeout, cancel, running_processes, request)
+    wait_for_client_interface(timeout, cancel, || running_processes_for(kind), request)
 }
 
 /// What a launch is waiting for while Steam gets ready.
@@ -193,7 +190,8 @@ pub(crate) fn ensure_signed_in(
     report: &mut dyn FnMut(SteamWait),
 ) -> Result<(), String> {
     let start = Instant::now();
-    if !running_processes()?.is_ready() {
+    let kind = install_kind(steam_root);
+    if !running_processes_for(kind)?.is_ready() {
         report(SteamWait::Starting);
     }
     ensure_running(steam_root, timeout, cancel)?;
@@ -212,7 +210,10 @@ pub(crate) fn ensure_signed_in(
                 );
             }
             let account = active_account(steam_root)?;
-            Ok((client_is_running()?, effective_login_state(account, login)))
+            Ok((
+                running_processes_for(kind)?.client,
+                effective_login_state(account, login),
+            ))
         },
     )
 }

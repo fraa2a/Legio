@@ -258,24 +258,38 @@ pub(crate) async fn queue_game_update(
     Ok(result)
 }
 
-pub(crate) fn queue_automatic(database: &Database) -> Result<(), String> {
+fn attempt_automatic_updates<T>(
+    updates: impl IntoIterator<Item = T>,
+    mut enqueue: impl FnMut(T) -> Result<(), String>,
+    mut report_failure: impl FnMut(String),
+) -> bool {
+    let mut has_work = false;
+    for update in updates {
+        match enqueue(update) {
+            Ok(()) => has_work = true,
+            Err(error) => report_failure(error),
+        }
+    }
+    has_work
+}
+
+pub(crate) fn queue_automatic(database: &Database) -> Result<bool, String> {
     if !database.settings()?.automatic_game_updates {
-        return Ok(());
+        return Ok(false);
     }
     let origins = sources(database)?;
     backfill_in(database, &origins)?;
-    for update in list_in(database, &origins)? {
-        if update.fresh && (update.verified || update.accepted_unverified) {
-            enqueue_update(
-                database,
-                &update,
-                &origins,
-                update.accepted_unverified,
-                true,
-            )?;
-        }
-    }
-    Ok(())
+    let updates = list_in(database, &origins)?;
+    let candidates = updates
+        .iter()
+        .filter(|update| update.fresh && (update.verified || update.accepted_unverified));
+    Ok(attempt_automatic_updates(
+        candidates,
+        |update| {
+            enqueue_update(database, update, &origins, update.accepted_unverified, true).map(|_| ())
+        },
+        |error| crate::application_log::failure("queue_automatic_game_update", error),
+    ))
 }
 
 struct LegacyInstall {
@@ -354,7 +368,8 @@ pub(crate) fn schedule(app: AppHandle) {
         })
         .await;
         match result {
-            Ok(Ok(())) => crate::download_queue::kick(app),
+            Ok(Ok(true)) => crate::download_queue::kick(app),
+            Ok(Ok(false)) => {}
             other => crate::application_log::failure("schedule_game_updates", format!("{other:?}")),
         }
     });
@@ -397,7 +412,8 @@ pub(crate) fn start(app: AppHandle) {
             })
             .await;
             match result {
-                Ok(Ok(())) => crate::download_queue::kick(app.clone()),
+                Ok(Ok(true)) => crate::download_queue::kick(app.clone()),
+                Ok(Ok(false)) => {}
                 other => {
                     crate::application_log::failure("schedule_game_updates", format!("{other:?}"))
                 }
@@ -409,6 +425,27 @@ pub(crate) fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failed_automatic_candidate_does_not_prevent_later_updates_or_wakeup() {
+        let mut queued = Vec::new();
+        let mut failures = Vec::new();
+        let has_work = attempt_automatic_updates(
+            [1, 2, 3],
+            |candidate| {
+                if candidate == 2 {
+                    Err("candidate unavailable".into())
+                } else {
+                    queued.push(candidate);
+                    Ok(())
+                }
+            },
+            |error| failures.push(error),
+        );
+        assert!(has_work);
+        assert_eq!(queued, [1, 3]);
+        assert_eq!(failures, ["candidate unavailable"]);
+    }
 
     #[test]
     fn variant_updates_keep_provenance_without_download_history() {

@@ -28,7 +28,7 @@
     // Media sliders sit on video, so their track stays white in every theme.
     tone?: "default" | "media";
     onInput: (value: number) => void;
-    onCommit?: () => void;
+    onCommit?: (value: number) => void;
     onPointerDown?: () => void;
     class?: string;
   } = $props();
@@ -51,7 +51,7 @@
   class="slider {className}"
   class:slider-media={tone === "media"}
   onpointerdown={onPointerDown}
-  onchange={onCommit}
+  onchange={(event) => onCommit?.(Number(event.currentTarget.value))}
   oninput={(event) => onInput(Number(event.currentTarget.value))}
 />
 

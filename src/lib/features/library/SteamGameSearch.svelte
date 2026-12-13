@@ -15,10 +15,11 @@
   } = $props();
 
   let searchResults = $state<CatalogGame[]>([]);
-  let searchStatus = $state<"idle" | "loading" | "ready" | "empty">("idle");
+  let searchStatus = $state<"idle" | "loading" | "ready" | "empty" | "stale">("idle");
   let searchError = $state<string | null>(null);
   let selecting = $state(false);
   let searchRequest = 0;
+  let retry = $state(0);
   onDestroy(() => { searchRequest++; });
 
   async function choose(game: CatalogGame): Promise<void> {
@@ -32,6 +33,7 @@
   }
 
   $effect(() => {
+    void retry;
     const query = value.trim();
     const request = ++searchRequest;
     searchResults = [];
@@ -50,20 +52,27 @@
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const cached = await searchCatalog(query);
-          if (request !== searchRequest) return;
-          if (cached !== null) {
-            searchResults = cached.games;
-            searchStatus = cached.games.length > 0 ? "ready" : "empty";
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const cached = await searchCatalog(query);
+            if (request !== searchRequest) return;
+            if (cached !== null) {
+              searchResults = cached.games;
+              searchStatus = cached.games.length > 0 ? "ready" : "empty";
+            }
+            const fresh = await refreshCatalogCached(query);
+            if (request !== searchRequest) return;
+            if (fresh !== null) {
+              searchResults = fresh.games;
+              searchStatus = fresh.games.length > 0 ? "ready" : "empty";
+              return;
+            }
+            if (cached !== null) {
+              // The refresh was invalidated; the previous result is not authoritative.
+              searchResults = [];
+              searchStatus = "loading";
+            }
           }
-          const fresh = await refreshCatalogCached(query);
-          if (request !== searchRequest) return;
-          if (fresh === null) {
-            if (searchStatus === "loading") searchStatus = "empty";
-            return;
-          }
-          searchResults = fresh.games;
-          searchStatus = fresh.games.length > 0 ? "ready" : "empty";
+          searchStatus = "stale";
         } catch (error) {
           if (request !== searchRequest) return;
           searchError = toMessage(error);
@@ -80,6 +89,10 @@
     oninput={(next) => { value = next; onQueryChange?.(); }} />
   {#if searchStatus === "loading"}
     <p class="text-xs text-legio-fg-muted" role="status">{t("Ricerca in corso...", $language)}</p>
+  {:else if searchStatus === "stale"}
+    <button type="button" class="self-start rounded-control px-2 py-1 text-sm text-legio-fg-muted hover:text-legio-fg focus-visible:outline" onclick={() => { retry++; }}>
+      {t("Riprova", $language)}
+    </button>
   {:else if searchStatus === "empty" && searchError === null}
     <p class="text-xs text-legio-fg-subtle">{t("Nessun risultato per questa ricerca.", $language)}</p>
   {/if}
