@@ -32,7 +32,8 @@ export const updateState = writable<UpdateState>({
 let availableUpdate: Update | null = null;
 let notifiedVersion: string | null = null;
 let checkingTask: Promise<void> | null = null;
-let installingTask: Promise<void> | null = null;
+type InstallResult = "changed" | "finished";
+let installingTask: Promise<InstallResult> | null = null;
 
 export function checkForAppUpdate(): Promise<void> {
   if (installingTask !== null) return Promise.resolve();
@@ -80,15 +81,15 @@ function releaseNotes(update: Update | null): string | null {
   return body ? [...body].slice(0, MAX_NOTES_CHARS).join("") : null;
 }
 
-export function installAppUpdate(): Promise<void> {
-  installingTask ??= performInstall().finally(() => { installingTask = null; });
+export function installAppUpdate(expectedVersion: string): Promise<InstallResult> {
+  installingTask ??= performInstall(expectedVersion).finally(() => { installingTask = null; });
   return installingTask;
 }
 
-async function performInstall(): Promise<void> {
+async function performInstall(expectedVersion: string): Promise<InstallResult> {
   await checkingTask;
   const update = availableUpdate;
-  if (update === null) return;
+  if (update === null || update.version !== expectedVersion) return "changed";
   updateState.update((state) => ({ ...state, installing: true, error: null }));
   try {
     await rememberPendingNotes(update.version, releaseNotes(update));
@@ -105,4 +106,5 @@ async function performInstall(): Promise<void> {
   } finally {
     updateState.update((state) => ({ ...state, installing: false }));
   }
+  return "finished";
 }

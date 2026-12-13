@@ -12,12 +12,13 @@ export const addGameDialogOpen = writable(false);
 
 // Unsaved view changes show at once; the saved settings take over once no save is pending.
 const viewDraft = writable<LibraryViewPreferences | null>(null);
-let viewSaves = 0;
+let viewRevision = 0;
 
 export const libraryView = derived([settings, viewDraft], ([$settings, $draft]) => $draft ?? $settings.data.libraryView);
 
 /** Shows a change without saving it, such as the cover size while its slider is dragged. */
 export function previewLibraryView(changes: Partial<LibraryViewPreferences>): void {
+  viewRevision++;
   viewDraft.set({ ...get(libraryView), ...changes });
 }
 
@@ -25,10 +26,10 @@ export function previewLibraryView(changes: Partial<LibraryViewPreferences>): vo
 export async function updateLibraryView(changes: Partial<LibraryViewPreferences> = {}): Promise<void> {
   const next = { ...get(libraryView), ...changes };
   viewDraft.set(next);
-  const save = ++viewSaves;
+  const save = ++viewRevision;
   try {
     await updateSettings({ libraryView: next });
   } finally {
-    if (save === viewSaves) viewDraft.set(null);
+    if (save === viewRevision) viewDraft.set(null);
   }
 }

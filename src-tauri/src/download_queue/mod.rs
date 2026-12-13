@@ -369,19 +369,22 @@ pub(crate) fn notify<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-async fn run_worker_cycle<P, PFut, R, RFut, C, CFut>(
+async fn run_worker_cycle<P, PFut, R, RFut, C, CFut, F, FFut>(
     running: &AtomicBool,
     probe: P,
     run: R,
     recheck: C,
     on_restart: impl FnOnce(),
+    on_failure: F,
 ) where
     P: FnOnce() -> PFut,
     PFut: std::future::Future<Output = bool>,
     R: FnOnce() -> RFut,
-    RFut: std::future::Future<Output = ()>,
+    RFut: std::future::Future<Output = Result<(), String>>,
     C: FnOnce() -> CFut,
     CFut: std::future::Future<Output = Result<bool, String>>,
+    F: FnOnce(String) -> FFut,
+    FFut: std::future::Future<Output = ()>,
 {
     struct RunningGuard<'a>(&'a AtomicBool);
     impl Drop for RunningGuard<'_> {
@@ -390,8 +393,11 @@ async fn run_worker_cycle<P, PFut, R, RFut, C, CFut>(
         }
     }
     let guard = RunningGuard(running);
-    if probe().await {
-        run().await;
+    if probe().await
+        && let Err(error) = run().await
+    {
+        // Keep ownership during cooldown so external kicks cannot create a hot retry loop.
+        on_failure(error).await;
     }
     drop(guard);
     // A command may enqueue after the last claim or empty probe and before the flag is cleared.
@@ -439,9 +445,7 @@ pub(crate) fn kick<R: Runtime>(app: AppHandle<R>) {
             },
             || async {
                 notify(&app);
-                if let Err(error) = run_queue(&app).await {
-                    crate::application_log::failure("download_queue_stopped", error);
-                }
+                run_queue(&app).await
             },
             || async {
                 match app.state::<DatabaseState>().shared_database() {
@@ -455,12 +459,19 @@ pub(crate) fn kick<R: Runtime>(app: AppHandle<R>) {
                 }
             },
             || kick(app.clone()),
+            |error| async move {
+                crate::application_log::failure("download_queue_stopped", error);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            },
         )
         .await;
     });
 }
 
 async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    const INITIAL_RETRY: Duration = Duration::from_secs(5);
+    const MAX_RETRY: Duration = Duration::from_secs(120);
+    let mut retry_delay = INITIAL_RETRY;
     loop {
         let database = app.state::<DatabaseState>().shared_database()?;
         let reader = database.clone();
@@ -486,7 +497,18 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                 break;
             }
             let queue = app.state::<DownloadQueueState>();
-            queue.wake.notified().await;
+            tokio::select! {
+                () = queue.wake.notified() => {}
+                () = tokio::time::sleep(retry_delay) => {
+                    retry_delay = retry_delay.saturating_mul(2).min(MAX_RETRY);
+                    let network = app.try_state::<crate::network::NetworkState>();
+                    if is_online(network.as_deref()).await {
+                        tauri::async_runtime::spawn_blocking(move || store::wake_waiting(&database))
+                            .await
+                            .map_err(|error| format!("Waiting download resume task failed: {error}"))??;
+                    }
+                }
+            }
             continue;
         };
         let network = app.try_state::<crate::network::NetworkState>();
@@ -838,9 +860,36 @@ mod wakeup_tests {
             || {
                 restarted_flag.store(true, Ordering::Release);
             },
+            |_| async { panic!("normal drain should not wait for an error cooldown") },
         ));
 
         assert!(!running.load(Ordering::Acquire));
         assert!(restarted.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn run_failure_cools_down_before_allowing_restart() {
+        let running = AtomicBool::new(true);
+        let cooled = AtomicBool::new(false);
+        let restarted = AtomicBool::new(false);
+        tauri::async_runtime::block_on(run_worker_cycle(
+            &running,
+            || async { true },
+            || async { Err("temporary database failure".into()) },
+            || async {
+                assert!(cooled.load(Ordering::Acquire));
+                assert!(!running.load(Ordering::Acquire));
+                Ok(true)
+            },
+            || restarted.store(true, Ordering::Release),
+            |error| async {
+                assert_eq!(error, "temporary database failure");
+                assert!(running.load(Ordering::Acquire));
+                assert!(!restarted.load(Ordering::Acquire));
+                cooled.store(true, Ordering::Release);
+            },
+        ));
+        assert!(restarted.load(Ordering::Acquire));
+        assert!(!running.load(Ordering::Acquire));
     }
 }

@@ -38,23 +38,16 @@ pub(crate) fn set_enabled(enabled: bool, development: bool) -> Result<(), String
         if enabled {
             fs::create_dir_all(&directory)
                 .map_err(|error| format!("Could not create startup directory: {error}"))?;
-            let launcher = match env::var_os("APPIMAGE") {
-                Some(path) => PathBuf::from(path),
-                None => env::current_exe()
-                    .map_err(|error| format!("Could not find Legio executable: {error}"))?,
-            };
-            let launcher = fs::canonicalize(launcher)
-                .map_err(|error| format!("Could not inspect Legio executable: {error}"))?;
-            if !launcher.is_file() {
+            // The desktop shortcut resolver preserves the wrapper for AUR and
+            // points at the portable AppImage instead of its mounted executable.
+            let launcher = crate::desktop_shortcuts::launcher_executable()?;
+            if !std::path::Path::new(&launcher).is_file() {
                 return Err("Legio executable is not a file".to_owned());
             }
-            let launcher = launcher
-                .to_str()
-                .ok_or_else(|| "Legio executable path is not UTF-8".to_owned())?;
             if launcher.chars().any(char::is_control) {
                 return Err("Legio executable path contains control characters".to_owned());
             }
-            let launcher = crate::desktop_shortcuts::quote_exec_argument(launcher)?;
+            let launcher = crate::desktop_shortcuts::quote_exec_argument(&launcher)?;
             let entry = format!(
                 "[Desktop Entry]\nType=Application\nName=Legio\nExec={launcher} --minimized\nX-Legio-Autostart=true\n"
             );

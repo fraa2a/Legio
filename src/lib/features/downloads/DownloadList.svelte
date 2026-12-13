@@ -9,7 +9,7 @@
   import Callout from "../../components/ui/Callout.svelte";
   import { formatBytes } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
-  import { isReorderable, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
+  import { hasActiveTransfer, isReorderable, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
   let {
     jobs,
@@ -124,6 +124,7 @@
         {#if job.downloadedBytes > 0}
           <ProgressBar
             value={progressOf(job)}
+            animated={hasActiveTransfer(job.status)}
             tone={progressTone(job.status)}
             label={t("Avanzamento di {0}", $language, [job.name])}
             class="mt-2 h-1.5"

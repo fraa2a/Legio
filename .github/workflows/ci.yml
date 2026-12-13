@@ -310,7 +310,13 @@ jobs:
         env:
           LEGIO_WINDOWS_TESTS: "1"
           CARGO_PROFILE_RELEASE_DEBUG: "1"
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib commands::tests::'
+        run: |
+          set -euo pipefail
+          test_name=commands::artwork::tests::artwork_command_futures_fit_the_windows_ui_stack_budget
+          log="$RUNNER_TEMP/legio-artwork-stack-test.log"
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib "$test_name" -- --exact --color never | tee "$log"
+          grep -Fx "test $test_name ... ok" "$log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
 
       - name: Build Tauri application
         if: needs.plan.outputs.release != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.test_packages)

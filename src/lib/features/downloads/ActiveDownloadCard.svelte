@@ -7,7 +7,7 @@
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
-  import { formatEta, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
+  import { formatEta, hasActiveTransfer, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
   let {
     job,
@@ -30,9 +30,7 @@
   const progress = $derived(progressOf(job));
   const downloading = $derived(job.status === "downloading");
   const phase = $derived(phaseLabel(job, $language));
-  const busyPhase = $derived(
-    ["downloading", "downloaded", "staging", "finalizing"].includes(job.status),
-  );
+  const busyPhase = $derived(hasActiveTransfer(job.status));
 
 </script>
 
@@ -58,7 +56,7 @@
           </div>
           <p class="mt-1 flex items-center gap-2 text-sm text-legio-fg-muted">
             {#if busyPhase}
-              <span class="size-1.5 shrink-0 rounded-full bg-legio-download animate-pulse" aria-hidden="true"></span>
+              <span class="size-1.5 shrink-0 rounded-full bg-legio-download motion-safe:animate-pulse" aria-hidden="true"></span>
             {/if}
             <span class="truncate">{phase !== null ? `${phase} · ` : ""}{t("Versione {0}", $language, [job.releaseVersion])}</span>
           </p>
@@ -71,6 +69,7 @@
       <div class="mt-4">
         <ProgressBar
           value={progress}
+          animated={busyPhase}
           tone={progressTone(job.status)}
           label={t("Avanzamento di {0}", $language, [job.name])}
           class="h-2.5"

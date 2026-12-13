@@ -507,6 +507,8 @@
   "Salva log applicativi": "Save application logs",
   "Registra avvio, navigazione, errori e panic in app.txt. Per diagnosticare un crash, attiva i log e riavvia Legio prima di riprodurlo.": "Records startup, navigation, errors and panics in app.txt. To diagnose a crash, enable logs and restart Legio before reproducing it.",
   "Entrambi i log sono disattivati di default. I file vengono ruotati per limitare lo spazio occupato; disattivarli interrompe la registrazione di nuovi eventi.": "Both logs are off by default. Files are rotated to limit disk usage; disabling logging stops recording new events.",
+  "La versione disponibile è cambiata. Controllala prima di installare.": "The available version changed. Review it before installing.",
+  "L'aggiornamento non è più disponibile.": "The update is no longer available.",
   "Nessun aggiornamento automatico disponibile per questa piattaforma.": "No automatic update is available for this platform.",
   "Installazione automatica in attesa": "Waiting for automatic installation",
   "Aggiornamenti automatici": "Automatic updates",

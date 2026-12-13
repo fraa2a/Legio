@@ -14,6 +14,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use tauri::{AppHandle, Manager};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -34,6 +35,8 @@ const CACHE_TABLES: [&str; 5] = [
 const IMPORT_DIRECTORY: &str = "data-import";
 const STAGING_DIRECTORY: &str = "staging";
 const READY_DIRECTORY: &str = "ready";
+const PREVIOUS_READY_DIRECTORY: &str = "previous-ready";
+static IMPORT_STAGE_LOCK: Mutex<()> = Mutex::new(());
 const APPLYING_DIRECTORY: &str = "applying";
 const MIB: u64 = 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 4096 * MIB;
@@ -378,20 +381,66 @@ fn extract_archive(source: &Path, staging: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-/// Validates an export and stages it to replace the user data at the next start.
-pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String> {
-    let root = data_dir.join(IMPORT_DIRECTORY);
-    // A newer import replaces one that was staged but not applied yet.
-    remove_directory_if_present(&root)
-        .map_err(|error| format!("Could not clear the previous import: {error}"))?;
+/// Restores a previously validated selection if the process stopped between the promotion renames.
+fn restore_previous_ready(root: &Path) -> Result<(), String> {
+    let ready = root.join(READY_DIRECTORY);
+    let previous = root.join(PREVIOUS_READY_DIRECTORY);
+    if !exists(&ready) && exists(&previous) {
+        fs::rename(previous, ready)
+            .map_err(|error| format!("Could not restore the previously staged import: {error}"))?;
+        crate::finalize_install::sync_directory(root)?;
+    }
+    Ok(())
+}
+
+fn promote_staged_import(root: &Path) -> Result<(), String> {
     let staging = root.join(STAGING_DIRECTORY);
+    let ready = root.join(READY_DIRECTORY);
+    let previous = root.join(PREVIOUS_READY_DIRECTORY);
+    remove_directory_if_present(&previous)
+        .map_err(|error| format!("Could not clear the old import backup: {error}"))?;
+    if exists(&ready) {
+        fs::rename(&ready, &previous)
+            .map_err(|error| format!("Could not preserve the previously staged import: {error}"))?;
+        if let Err(error) = crate::finalize_install::sync_directory(root) {
+            return Err(match restore_previous_ready(root) {
+                Ok(()) => error,
+                Err(restore) => format!("{error}; {restore}"),
+            });
+        }
+    }
+    if let Err(error) = fs::rename(staging, ready) {
+        let error = format!("Could not stage the import: {error}");
+        return Err(match restore_previous_ready(root) {
+            Ok(()) => error,
+            Err(restore) => format!("{error}; {restore}"),
+        });
+    }
+    crate::finalize_install::sync_directory(root)?;
+    if let Err(error) = remove_directory_if_present(&previous) {
+        crate::application_log::failure("data_import_cleanup", error);
+    }
+    Ok(())
+}
+
+/// Validates an export without changing an already prepared import until promotion.
+pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String> {
+    let _stage = IMPORT_STAGE_LOCK
+        .lock()
+        .map_err(|_| "The previous import staging task did not finish cleanly")?;
+    let root = data_dir.join(IMPORT_DIRECTORY);
+    restore_previous_ready(&root)?;
+    if exists(&root.join(APPLYING_DIRECTORY)) {
+        return Err("An interrupted import must be recovered before staging another backup".into());
+    }
+    let staging = root.join(STAGING_DIRECTORY);
+    remove_directory_if_present(&staging)
+        .map_err(|error| format!("Could not clear an incomplete candidate: {error}"))?;
     let result = (|| {
         fs::create_dir_all(&staging)
             .map_err(|error| format!("Could not create the import folder: {error}"))?;
         let manifest = extract_archive(source, &staging)?;
-        fs::rename(&staging, root.join(READY_DIRECTORY))
-            .map_err(|error| format!("Could not stage the import: {error}"))?;
-        crate::finalize_install::sync_directory(&root)?;
+        promote_staged_import(&root)?;
         Ok(manifest)
     })();
     match result {
@@ -405,10 +454,15 @@ pub(crate) fn stage_import(data_dir: &Path, source: &Path) -> Result<(), String>
             );
             Ok(())
         }
-        Err(error) => Err(match remove_directory_if_present(&root) {
-            Ok(()) => error,
-            Err(cleanup) => format!("{error}; import cleanup failed: {cleanup}"),
-        }),
+        Err(error) => {
+            let removed = remove_directory_if_present(&staging);
+            // Remove an empty root created for a first failed import, never another candidate.
+            let _ = fs::remove_dir(&root);
+            Err(match removed {
+                Ok(()) => error,
+                Err(cleanup) => format!("{error}; import cleanup failed: {cleanup}"),
+            })
+        }
     }
 }
 
@@ -483,6 +537,7 @@ fn replace_with_import(data_dir: &Path, staged: &Path) -> Result<String, String>
 /// Applies an import staged by the previous run. Runs before the database opens.
 pub(crate) fn apply_staged_import(data_dir: &Path) -> Result<bool, String> {
     let root = data_dir.join(IMPORT_DIRECTORY);
+    restore_previous_ready(&root)?;
     let ready = root.join(READY_DIRECTORY);
     if !exists(&ready) {
         return Ok(false);
@@ -799,6 +854,57 @@ mod tests {
             ["Exported"]
         );
         Database::open(&target_dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_does_not_discard_previously_staged_backup() {
+        let directory = TempDir::new();
+        let source_dir = directory.join("source");
+        let target_dir = directory.join("target");
+        let source = database_with_game(&source_dir, "Prepared backup");
+        let valid = directory.join("valid.zip");
+        export_data(&source, &source_dir, &valid, "1.2.3").unwrap();
+        let invalid = directory.join("invalid.zip");
+        write_zip(
+            &invalid,
+            &[(MANIFEST_ENTRY, serde_json::to_vec(&manifest(1)).unwrap())],
+        );
+
+        stage_import(&target_dir, &valid).unwrap();
+        assert!(stage_import(&target_dir, &invalid).is_err());
+        let root = target_dir.join(IMPORT_DIRECTORY);
+        assert!(root.join(READY_DIRECTORY).is_dir());
+        assert!(!root.join(STAGING_DIRECTORY).exists());
+        assert!(apply_staged_import(&target_dir).unwrap());
+        assert_eq!(
+            game_names(&target_dir.join(DATABASE_FILE_NAME)),
+            ["Prepared backup"]
+        );
+    }
+
+    #[test]
+    fn startup_recovers_previous_ready_after_interrupted_candidate_promotion() {
+        let directory = TempDir::new();
+        let source_dir = directory.join("source");
+        let target_dir = directory.join("target");
+        let source = database_with_game(&source_dir, "Prepared backup");
+        let archive = directory.join("export.zip");
+        export_data(&source, &source_dir, &archive, "1.2.3").unwrap();
+        stage_import(&target_dir, &archive).unwrap();
+
+        let root = target_dir.join(IMPORT_DIRECTORY);
+        fs::rename(
+            root.join(READY_DIRECTORY),
+            root.join(PREVIOUS_READY_DIRECTORY),
+        )
+        .unwrap();
+        // State on disk after old ready was moved but before the new candidate was promoted.
+        fs::create_dir(root.join(STAGING_DIRECTORY)).unwrap();
+        assert!(apply_staged_import(&target_dir).unwrap());
+        assert_eq!(
+            game_names(&target_dir.join(DATABASE_FILE_NAME)),
+            ["Prepared backup"]
+        );
     }
 
     #[test]

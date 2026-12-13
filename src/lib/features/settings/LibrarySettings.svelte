@@ -145,7 +145,7 @@
       value={$libraryView.coverScale}
       valueText={`${$libraryView.coverScale}%`}
       onInput={(coverScale) => previewLibraryView({ coverScale })}
-      onCommit={() => changeView({})}
+      onCommit={(coverScale) => changeView({ coverScale })}
     />
   </SettingsRow>
   {#if viewError}<ErrorBanner message={viewError} />{/if}

@@ -103,47 +103,55 @@
 
   let routeAttempt = $state(0);
 
-  type LoadedRoute =
-    | { component: Component<Record<string, never>>; props: Record<string, never> }
-    | { component: Component<{ gameId: string }>; props: { gameId: string } };
+  type RouteKind = "recap" | "game" | "store" | "mods" | "modManager" | "downloads";
+  type RouteComponent = Component<Record<string, unknown>>;
 
-  const loadedRoutes = new SvelteMap<string, LoadedRoute>();
+  const loadedRoutes = new SvelteMap<RouteKind, RouteComponent>();
+  const pendingRoutes: Partial<Record<RouteKind, Promise<RouteComponent>>> = {};
+  const displayedKind = $derived(routeKind(displayedTarget));
+  const displayedProps = $derived(routeProps(displayedTarget, displayedKind));
 
-  async function loadLazyRoute(routeTarget: string): Promise<LoadedRoute> {
-    const route = await importRoute(routeTarget);
-    loadedRoutes.set(routeTarget, route);
-    return route;
+  function routeKind(routeTarget: string): RouteKind {
+    if (routeTarget === recapTarget) return "recap";
+    if (routeTarget.startsWith(gamePrefix)) return "game";
+    if (routeTarget.startsWith(modsPrefix)) return "modManager";
+    if (routeTarget === "store" || routeTarget === "mods") return routeTarget;
+    return "downloads";
+  }
+
+  function routeProps(routeTarget: string, kind: RouteKind): Record<string, unknown> {
+    if (kind === "game") return { gameId: routeTarget.slice(gamePrefix.length) };
+    if (kind === "modManager") return { gameId: routeTarget.slice(modsPrefix.length) };
+    return {};
+  }
+
+  const routeImports = {
+    recap: () => import("../../features/recap/PlaytimeRecapView.svelte"),
+    game: () => import("../../features/library/LibraryGameDetail.svelte"),
+    store: () => import("../../features/store/StoreView.svelte"),
+    mods: () => import("../../features/modding/ModdingPage.svelte"),
+    modManager: () => import("../../features/modding/GameModsView.svelte"),
+    downloads: () => import("../../features/downloads/DownloadsView.svelte"),
+  } satisfies Record<RouteKind, () => Promise<{ default: unknown }>>;
+
+  function loadLazyRoute(kind: RouteKind): Promise<RouteComponent> {
+    const loaded = loadedRoutes.get(kind);
+    if (loaded !== undefined) return Promise.resolve(loaded);
+    const pending = pendingRoutes[kind];
+    if (pending !== undefined) return pending;
+    const request = routeImports[kind]().then(({ default: component }) => {
+      const loaded = component as RouteComponent;
+      loadedRoutes.set(kind, loaded);
+      return loaded;
+    }).finally(() => { delete pendingRoutes[kind]; });
+    pendingRoutes[kind] = request;
+    return request;
   }
 
   async function preloadRoute(routeTarget: string): Promise<void> {
-    if (routeTarget === "home" || routeTarget === "library" || loadedRoutes.has(routeTarget)) return;
+    if (routeTarget === "home" || routeTarget === "library") return;
     // A failed preload is reported by the retry UI once the page renders.
-    await loadLazyRoute(routeTarget).catch(() => undefined);
-  }
-
-  async function importRoute(routeTarget: string): Promise<LoadedRoute> {
-    if (routeTarget === recapTarget) {
-      const { default: component } = await import("../../features/recap/PlaytimeRecapView.svelte");
-      return { component, props: {} };
-    }
-    if (routeTarget.startsWith(gamePrefix)) {
-      const { default: component } = await import("../../features/library/LibraryGameDetail.svelte");
-      return { component, props: { gameId: routeTarget.slice(gamePrefix.length) } };
-    }
-    if (routeTarget === "store") {
-      const { default: component } = await import("../../features/store/StoreView.svelte");
-      return { component, props: {} };
-    }
-    if (routeTarget === "mods") {
-      const { default: component } = await import("../../features/modding/ModdingPage.svelte");
-      return { component, props: {} };
-    }
-    if (routeTarget.startsWith(modsPrefix)) {
-      const { default: component } = await import("../../features/modding/GameModsView.svelte");
-      return { component, props: { gameId: routeTarget.slice(modsPrefix.length) } };
-    }
-    const { default: component } = await import("../../features/downloads/DownloadsView.svelte");
-    return { component, props: {} };
+    await loadLazyRoute(routeKind(routeTarget)).catch(() => undefined);
   }
 
   function retryLazyRoute(): void {
@@ -166,13 +174,12 @@
           <HomeView />
         {:else if displayedTarget === "library"}
           <LibraryView />
-        {:else if loadedRoutes.has(displayedTarget)}
-          {@const loaded = loadedRoutes.get(displayedTarget)!}
-          {@const RouteComponent = loaded.component as Component<Record<string, unknown>>}
-          <RouteComponent {...loaded.props} />
+        {:else if loadedRoutes.has(displayedKind)}
+          {@const LoadedComponent = loadedRoutes.get(displayedKind)!}
+          <LoadedComponent {...displayedProps} />
         {:else}
           {#key routeAttempt}
-            {#await loadLazyRoute(displayedTarget)}
+            {#await loadLazyRoute(displayedKind)}
               <div
                 class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-text-secondary"
                 role="status"
@@ -180,9 +187,8 @@
               >
                 {t("Caricamento...")}
               </div>
-            {:then loaded}
-              {@const RouteComponent = loaded.component as Component<Record<string, unknown>>}
-              <RouteComponent {...loaded.props} />
+            {:then LoadedComponent}
+              <LoadedComponent {...displayedProps} />
             {:catch error}
               <div
                 class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"

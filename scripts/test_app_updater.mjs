@@ -29,8 +29,8 @@ test("update checks share demand, close superseded resources and serialize insta
   globalThis.updaterReview.check = async () => ({ update: { version: "2", close: async () => { closes++; }, downloadAndInstall: async () => { installs++; await installation.promise; } }, unavailable: false });
   await updater.checkForAppUpdate();
   assert.equal(closes, 1);
-  const a = updater.installAppUpdate();
-  const b = updater.installAppUpdate();
+  const a = updater.installAppUpdate("2");
+  const b = updater.installAppUpdate("2");
   await new Promise(done => setImmediate(done));
   assert.equal(installs, 1);
   await updater.checkForAppUpdate();
@@ -44,7 +44,7 @@ test("release notes are trimmed, capped and remembered before installing", async
   globalThis.updaterReview = { check: async () => ({ update: { version: "3", body: "  0123456789abcdef  ", close: async () => {}, downloadAndInstall: async () => {} }, unavailable: false }) };
   await updater.checkForAppUpdate();
   assert.equal(get(updater.updateState).notes, "0123456789");
-  await updater.installAppUpdate();
+  await updater.installAppUpdate("3");
   assert.deepEqual(globalThis.updaterReview.remembered, ["3", "0123456789"]);
   // An emoji across the cap is kept whole instead of leaving a lone surrogate.
   globalThis.updaterReview.check = async () => ({ update: { version: "5", body: "012345678\u{1F600}x", close: async () => {} }, unavailable: false });
@@ -53,6 +53,34 @@ test("release notes are trimmed, capped and remembered before installing", async
   globalThis.updaterReview.check = async () => ({ update: { version: "4", close: async () => {} }, unavailable: false });
   await updater.checkForAppUpdate();
   assert.equal(get(updater.updateState).notes, null);
+});
+
+test("installation never uses a different or unavailable candidate after recheck", async () => {
+  let installs = 0;
+  let installedVersion;
+  const make = version => ({
+    version, close: async () => {},
+    downloadAndInstall: async () => { installs++; installedVersion = version; },
+  });
+  const result = update => ({ update, unavailable: false });
+  globalThis.updaterReview = { check: async () => result(make("A")) };
+  await updater.checkForAppUpdate();
+  const response = deferred();
+  globalThis.updaterReview.check = () => response.promise;
+  const recheck = updater.checkForAppUpdate();
+  const installOld = updater.installAppUpdate("A");
+  response.resolve(result(make("B")));
+  await recheck;
+  assert.equal(await installOld, "changed");
+  assert.equal(installs, 0);
+  assert.equal(get(updater.updateState).version, "B");
+  assert.equal(await updater.installAppUpdate("B"), "finished");
+  assert.equal(installs, 1);
+  assert.equal(installedVersion, "B");
+  globalThis.updaterReview.check = async () => result(null);
+  await updater.checkForAppUpdate();
+  assert.equal(await updater.installAppUpdate("B"), "changed");
+  assert.equal(installs, 1);
 });
 
 test("periodic checks skip busy ticks and overlapping checks, and stop on teardown", async () => {

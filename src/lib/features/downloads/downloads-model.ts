@@ -76,6 +76,10 @@ export function progressOf(job: DownloadJob): number | null {
   return Number.isFinite(job.sizeBytes) && job.sizeBytes > 0 ? downloadProgressPercent(job) : null;
 }
 
+export function hasActiveTransfer(status: DownloadJob["status"]): boolean {
+  return status === "downloading" || status === "downloaded" || status === "staging" || status === "finalizing";
+}
+
 export function formatEta(seconds: number | null): string {
   if (seconds === null) return "-";
   if (seconds < 60) return `${seconds}s`;

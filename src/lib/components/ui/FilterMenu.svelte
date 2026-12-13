@@ -25,7 +25,9 @@
         panelLeft = anchor.left;
       },
     });
-    panel?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
+    const selected = panel?.querySelector<HTMLElement>('[aria-checked="true"]');
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView?.({ block: "nearest" });
   }
 </script>
 
@@ -62,11 +64,16 @@
       tabindex="-1"
       aria-label={t("Filtri", $language)}
       style:top="{panelTop}px"
-      style:left="{panelLeft}px"
+      style:left="clamp(0.5rem, {panelLeft}px, calc(100vw - min(15rem, 100vw - 1rem) - 0.5rem))"
       style:right="auto"
-      class="fixed m-0 flex w-60 max-w-[calc(100vw-1rem)] flex-col gap-1 overflow-hidden rounded-b-card rounded-tr-card p-2 text-legio-fg focus:outline-none {openSurface}"
+      class="fixed m-0 w-60 max-w-[calc(100vw-1rem)] overflow-hidden rounded-b-card rounded-tr-card text-legio-fg focus:outline-none {openSurface}"
     >
-      {@render children()}
+      <div
+        class="flex flex-col gap-1 overflow-y-auto overscroll-contain p-2"
+        style:max-height="max(0px, calc(100dvh - {panelTop}px - 0.5rem))"
+      >
+        {@render children()}
+      </div>
     </div>
   {/if}
 </div>
