@@ -531,9 +531,15 @@ fn toggle_mod(
         let files = ctx
             .database
             .profile_mod_files(&profile.id, &record.full_name)?;
-        remove_files(profile_dir, &files).map_err(|failure| InstallError::Failed(failure.error))?;
-        ctx.database
-            .set_profile_mod_enabled(&profile.id, &record.full_name, false)?;
+        let set_aside = SetAside::move_files(ctx.paths, profile_dir, &files)?;
+        if let Err(error) =
+            ctx.database
+                .set_profile_mod_enabled(&profile.id, &record.full_name, false)
+        {
+            let cleanup = cleanup_message("restore_disabled_mod", set_aside.restore(profile_dir));
+            return Err(InstallError::Failed(append(error, cleanup)));
+        }
+        set_aside.discard(profile_dir);
         Ok(())
     }
 }
@@ -1164,6 +1170,64 @@ mod tests {
                 "BepInEx/plugins/Owner-Mod/manifest.json",
             ]
         );
+    }
+
+    #[test]
+    fn failed_disable_restores_files_and_flag() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add(
+            "Owner-Mod-1.0.0",
+            &[],
+            &[("a.dll", "first"), ("b.dll", "second")],
+        );
+        env.install(&repo, &["Owner-Mod"], ResolveMode::Latest)
+            .unwrap();
+        let first = env.profile_dir().join("Mods/a.dll");
+        let second = env.profile_dir().join("Mods/b.dll");
+        let before = env.mods();
+        let tracked = env.files_of("Owner-Mod");
+        let toggle = |enabled| set_mod_enabled(&env.ctx(), &env.profile.id, "Owner-Mod", enabled);
+        fs::remove_file(&second).unwrap();
+        fs::create_dir(&second).unwrap();
+        assert!(toggle(false).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert!(second.is_dir());
+        assert_eq!(env.mods(), before);
+        fs::remove_dir(&second).unwrap();
+        fs::write(&second, "second").unwrap();
+
+        env.database
+            .with_connection(|db| {
+                db.execute_batch(
+                    "CREATE TEMP TRIGGER fail_disable BEFORE UPDATE OF enabled ON mod_profile_mods
+                WHEN NEW.enabled = 0 BEGIN SELECT RAISE(ABORT, 'disable failed'); END;",
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let outcome =
+            set_all_mods_enabled(&env.ctx(), &env.profile.id, false, |_| unreachable!()).unwrap();
+        assert!(outcome.changed.is_empty());
+        assert_eq!(outcome.failed.len(), 1);
+        assert!(outcome.failed[0].message.contains("disable failed"));
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(env.mods(), before);
+        assert_eq!(env.files_of("Owner-Mod"), tracked);
+        env.database
+            .with_connection(|db| {
+                db.execute_batch("DROP TRIGGER fail_disable").unwrap();
+                Ok(())
+            })
+            .unwrap();
+        toggle(false).unwrap();
+        assert!(!first.exists() && !second.exists());
+        toggle(true).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(fs::read_dir(env.paths.temp_dir()).unwrap().count(), 0);
     }
 
     #[test]
