@@ -269,6 +269,7 @@ jobs:
     name: Publish release
     outputs:
       target_sha: ${{ steps.resolve.outputs.target_sha }}
+      promotion: ${{ steps.publish.outputs.promotion }}
     permissions:
       actions: read
       contents: write
@@ -368,6 +369,7 @@ jobs:
           subject-path: release-publish/*
 
       - name: Publish GitHub release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -389,21 +391,40 @@ jobs:
             release-notes.md
           )
 
+          # A successful empty listing is distinct from a failed lookup.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft == false) | [.tag_name, .prerelease] | @tsv' > published.tsv
+          promotion=promote
+          if grep -q $'\tfalse$' published.tsv; then
+            stable=$(gh release view --json tagName --jq .tagName)
+            promotion=$(python3 scripts/release_channels.py "$VERSION" --stable-tag "$stable")
+          fi
+          echo "promotion=$promotion" >> "$GITHUB_OUTPUT"
           if [[ "$PRERELEASE" == "true" ]]; then
             args+=(--prerelease)
+          elif [[ "$promotion" != "promote" ]]; then
+            args+=(--latest=false)
           fi
 
           gh "${args[@]}" "${files[@]}"
 
       - name: Refresh preview channel manifest
+        if: steps.publish.outputs.promotion == 'promote'
         # A failure here must not block the AUR update; preview users keep the previous manifest.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         shell: bash
         run: |
-          # Every release, stable or not, refreshes the manifest, so preview users also get stable versions.
-          if ! gh release view preview-channel > /dev/null 2>&1; then
+          if grep -q $'^preview-channel\t' published.tsv; then
+            gh release download preview-channel --pattern latest-preview.json --output current-preview.json
+            decision=$(python3 scripts/release_channels.py "$VERSION" --preview current-preview.json)
+            if [[ "$decision" != "promote" ]]; then
+              echo "Keeping the current preview manifest"
+              exit 0
+            fi
+          else
             gh release create preview-channel --target "$TARGET_SHA" --title "Preview channel" \
               --notes "Update manifest for preview versions. Not a downloadable release." --prerelease
           fi
@@ -413,7 +434,7 @@ jobs:
   aur:
     name: Update AUR package
     needs: publish
-    if: ${{ !inputs.prerelease }}
+    if: ${{ !inputs.prerelease && needs.publish.outputs.promotion == 'promote' }}
     environment: release
     permissions:
       contents: read
@@ -424,6 +445,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.publish.outputs.target_sha }}
+
+      # Recovered commits may predate the channel guard. Use the workflow revision for policy.
+      - name: Check out release promotion policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: promotion-policy
+          sparse-checkout: scripts
+          persist-credentials: false
 
       - name: Prepare AUR package
         env:
@@ -455,6 +485,11 @@ jobs:
           chmod 600 ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
           git clone ssh://aur@aur.archlinux.org/legio-launcher-bin.git aur-repo
+          decision=$(python3 promotion-policy/scripts/release_channels.py "$VERSION" --aur aur-repo/.SRCINFO aur-files/.SRCINFO)
+          if [[ "$decision" != "promote" ]]; then
+            echo "Keeping the current AUR recipe"
+            exit 0
+          fi
           cp aur-files/{PKGBUILD,.SRCINFO,legio-launcher,legio-launcher.desktop,LICENSE,NOTICE,THIRD_PARTY_NOTICES.md} aur-repo/
           cd aur-repo
           git config user.name 'Legio release bot'
