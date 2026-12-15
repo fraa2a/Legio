@@ -67,6 +67,11 @@ impl ModdingPaths {
     }
 }
 
+/// Keep the spelling for disk access, but compare ownership across platforms.
+pub(crate) fn profile_path_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
 /// Checks a `/`-separated path that is relative to a profile or game folder:
 /// no empty, `.` or `..` parts, no backslashes, colons or control characters,
 /// and no part ending in a dot or space (Windows drops them).

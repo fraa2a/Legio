@@ -308,7 +308,7 @@ fn dedupe_destinations(planned: Vec<PlannedFile>) -> Vec<PlannedFile> {
     let mut positions: HashMap<String, usize> = HashMap::new();
     let mut result: Vec<PlannedFile> = Vec::new();
     for file in planned {
-        let key = file.destination.to_lowercase();
+        let key = super::paths::profile_path_key(&file.destination);
         match positions.get(&key) {
             Some(position) => result[*position] = file,
             None => {

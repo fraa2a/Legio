@@ -491,6 +491,7 @@ impl Database {
         let profile_id = parse_profile_id(profile_id)?;
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
+            require_unique_file_owners(&tx, &profile_id)?;
             tx.execute(
                 "DELETE FROM mod_profile_files WHERE profile_id = ?1 AND full_name = ?2",
                 params![profile_id, full_name],
@@ -536,6 +537,7 @@ impl Database {
     ) -> Result<Vec<String>, String> {
         let profile_id = parse_profile_id(profile_id)?;
         self.with_connection(|connection| {
+            require_unique_file_owners(connection, &profile_id)?;
             let mut statement = connection
                 .prepare(
                     "SELECT relative_path FROM mod_profile_files
@@ -564,6 +566,7 @@ impl Database {
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
             require_profile(&tx, &profile_id)?;
+            require_unique_file_owners(&tx, &profile_id)?;
             tx.execute(
                 "DELETE FROM mod_profile_files WHERE profile_id = ?1 AND full_name = ?2",
                 params![profile_id, full_name],
@@ -572,13 +575,13 @@ impl Database {
             {
                 let mut insert = tx
                     .prepare(
-                        "INSERT INTO mod_profile_files (profile_id, full_name, relative_path)
-                         VALUES (?1, ?2, ?3)",
+                        "INSERT INTO mod_profile_files (profile_id, full_name, relative_path, path_key)
+                         VALUES (?1, ?2, ?3, ?4)",
                     )
                     .map_err(database_error)?;
                 for path in relative_paths {
                     insert
-                        .execute(params![profile_id, full_name, path])
+                        .execute(params![profile_id, full_name, path, crate::modding::paths::profile_path_key(path)])
                         .map_err(|error| {
                             if is_constraint_violation(&error) {
                                 format!("File {path} is already tracked by another mod")
@@ -786,6 +789,19 @@ fn validate_local_cache_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_unique_file_owners(connection: &Connection, profile_id: &str) -> Result<(), String> {
+    let conflict = connection.query_row(
+        "SELECT relative_path FROM mod_profile_files WHERE profile_id = ?1 AND path_key IS NULL LIMIT 1",
+        [profile_id], |row| row.get::<_, String>(0),
+    ).optional().map_err(database_error)?;
+    if let Some(path) = conflict {
+        return Err(format!(
+            "Conflicting mod file owners for {path}. Back up this profile and rebuild the mods in a new profile."
+        ));
+    }
+    Ok(())
+}
+
 fn validate_relative_paths(paths: &[String]) -> Result<(), String> {
     paths
         .iter()
@@ -876,6 +892,62 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!((tables, games, version), (5, 1, SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn migration_preserves_ambiguous_owners_and_isolates_the_profile() {
+        let (database, directory) = open();
+        let game = database.create_game(game_input("Game")).unwrap();
+        let bad = database.create_mod_profile(&game.id, "Old", 1).unwrap();
+        let good = database.create_mod_profile(&game.id, "Other", 2).unwrap();
+        database
+            .with_connection(|db| {
+                db.execute_batch(
+                    "DROP TRIGGER mod_profile_files_require_key;
+                 DROP INDEX mod_profile_files_path_key;
+                 ALTER TABLE mod_profile_files DROP COLUMN path_key;
+                 PRAGMA user_version = 45;",
+                )
+                .unwrap();
+                for (id, name, path) in [
+                    (&bad.id, "A-One", "Mods/É.dll"),
+                    (&bad.id, "B-Two", "Mods/é.dll"),
+                    (&good.id, "A-One", "Mods/É.dll"),
+                ] {
+                    db.execute(
+                        "INSERT INTO mod_profile_files VALUES (?1, ?2, ?3)",
+                        params![id, name, path],
+                    )
+                    .unwrap();
+                }
+                migrate(db)
+            })
+            .unwrap();
+        assert_eq!(count(&database, "mod_profile_files"), 3);
+        assert!(
+            database
+                .profile_mod_files(&bad.id, "A-One")
+                .unwrap_err()
+                .contains("Conflicting")
+        );
+        assert!(
+            database
+                .replace_profile_mod_files(&bad.id, "B-Two", &[])
+                .is_err()
+        );
+        assert!(database.remove_profile_mod(&bad.id, "A-One").is_err());
+        assert_eq!(
+            database.profile_mod_files(&good.id, "A-One").unwrap(),
+            ["Mods/É.dll"]
+        );
+        assert!(
+            database
+                .replace_profile_mod_files(&good.id, "B-Two", &paths(&["mods/é.dll"]))
+                .is_err()
+        );
+        assert_eq!(count(&database, "mod_profile_files"), 3);
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

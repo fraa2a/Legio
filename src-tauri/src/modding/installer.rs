@@ -18,7 +18,7 @@ use super::install_rules::{PlannedFile, plan_install};
 use super::loader_install::{plan_loader_install, unsupported_loader_message};
 use super::package_id::{PackageName, PackageVersionId, Version};
 use super::package_manifest::read_manifest;
-use super::paths::{ModdingPaths, join_relative};
+use super::paths::{ModdingPaths, join_relative, profile_path_key};
 use super::profiles::{ProfileLocks, copy_into, profile_with_directory};
 use crate::database::{Database, ModProfile, ProfileMod, now_milliseconds};
 
@@ -849,13 +849,14 @@ fn tracked_paths(planned: &[PlannedFile]) -> Vec<String> {
 /// Drops the files the new plan leaves untracked: a file an older version
 /// tracked but the new one treats as configuration stays with the user.
 fn without_untracked(files: Vec<String>, planned: &[PlannedFile]) -> Vec<String> {
+    let untracked: std::collections::HashSet<_> = planned
+        .iter()
+        .filter(|file| !file.tracked)
+        .map(|file| profile_path_key(&file.destination))
+        .collect();
     files
         .into_iter()
-        .filter(|path| {
-            !planned
-                .iter()
-                .any(|file| !file.tracked && file.destination == *path)
-        })
+        .filter(|path| !untracked.contains(&profile_path_key(path)))
         .collect()
 }
 
@@ -1309,6 +1310,27 @@ mod tests {
             b"first"
         );
         assert!(!env.exists("Mods/extra.dll"));
+        assert_eq!(env.mods().len(), 1);
+    }
+
+    #[test]
+    fn case_variants_cannot_claim_another_mods_file() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add("A-First-1.0.0", &[], &[("shared.dll", "first")]);
+        repo.add("B-Second-1.0.0", &[], &[("Shared.dll", "second")]);
+        env.install(&repo, &["A-First"], ResolveMode::Latest)
+            .unwrap();
+        let error = env
+            .install(&repo, &["B-Second"], ResolveMode::Latest)
+            .unwrap_err();
+        assert!(error.to_string().contains("already tracked"), "{error}");
+        assert_eq!(
+            fs::read(env.profile_dir().join("Mods/shared.dll")).unwrap(),
+            b"first"
+        );
+        assert_eq!(env.files_of("A-First"), ["Mods/shared.dll"]);
+        assert!(env.files_of("B-Second").is_empty());
         assert_eq!(env.mods().len(), 1);
     }
 
