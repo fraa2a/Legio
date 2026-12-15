@@ -12,6 +12,7 @@ pub(crate) use launch_profiles::{LaunchOverrides, LaunchProfiles};
 pub(crate) use library_organization::{LibraryOrganization, PlayStatus};
 use migrations::migrate;
 pub(crate) use modding::{GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ProfileMod, SwapPhase};
+pub(crate) use sessions::GameSession;
 #[cfg(test)]
 pub(crate) use sessions::RunningGamePresence;
 
@@ -32,7 +33,7 @@ const DOWNLOAD_BANDWIDTH_LIMIT_KEY: &str = "download_bandwidth_limit_bytes_per_s
 const DEFAULT_STEAM_LIBRARY_POLL_MINUTES: u32 = 30;
 const MIN_STEAM_LIBRARY_POLL_MINUTES: u32 = 5;
 const MAX_STEAM_LIBRARY_POLL_MINUTES: u32 = 120;
-pub(crate) const SCHEMA_VERSION: i64 = 46;
+pub(crate) const SCHEMA_VERSION: i64 = 47;
 pub(crate) const DATABASE_FILE_NAME: &str = "legio.sqlite3";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -624,7 +625,7 @@ impl Database {
             library_changed,
             suppress_download_events,
         };
-        database.recover_open_game_sessions(now_milliseconds()?)?;
+        database.recover_open_game_sessions()?;
         Ok(database)
     }
 
@@ -1718,8 +1719,8 @@ mod tests {
                 },
             )
             .unwrap();
-        database.start_game_session(&second.id, 1_000).unwrap();
-        database.end_game_session(&second.id, 3_000).unwrap();
+        let session = database.start_game_session(&second.id, 1_000).unwrap();
+        database.end_game_session(&session, 3_000).unwrap();
 
         assert_eq!(database.games().unwrap().len(), 2);
         assert_eq!(database.game(&first.id).unwrap().name, "Original");
@@ -1953,16 +1954,16 @@ mod tests {
                 steam_app_id: None,
             })
             .unwrap();
-        db.start_game_session(&game.id, 1000).unwrap();
-        db.end_game_session(&game.id, 11000).unwrap();
+        let session = db.start_game_session(&game.id, 1000).unwrap();
+        db.end_game_session(&session, 11000).unwrap();
         db.set_playtime(&game.id, 5000, 11000).unwrap();
         assert_eq!(
             db.playtime_summaries(11000).unwrap()[0].total_milliseconds,
             5000
         );
-        db.start_game_session(&game.id, 12000).unwrap();
+        let session = db.start_game_session(&game.id, 12000).unwrap();
         assert!(db.set_playtime(&game.id, 0, 13000).is_err());
-        db.end_game_session(&game.id, 15000).unwrap();
+        db.end_game_session(&session, 15000).unwrap();
         assert_eq!(
             db.playtime_summaries(15000).unwrap()[0].total_milliseconds,
             8000
@@ -2007,9 +2008,9 @@ mod tests {
             })
             .unwrap();
 
-        database.start_game_session(&first.id, 1_000).unwrap();
-        database.heartbeat_game_session(&first.id, 2_000).unwrap();
-        database.end_game_session(&first.id, 3_000).unwrap();
+        let session = database.start_game_session(&first.id, 1_000).unwrap();
+        database.heartbeat_game_session(&session, 2_000).unwrap();
+        database.end_game_session(&session, 3_000).unwrap();
         database.start_game_session(&first.id, 4_000).unwrap();
         database.start_game_session(&second.id, 4_500).unwrap();
 
@@ -2040,6 +2041,62 @@ mod tests {
     }
 
     #[test]
+    fn clock_rollback_never_reopens_an_old_session() {
+        let directory = TempDir::new();
+        let db = Database::open(&directory).unwrap();
+        let game = db
+            .create_game(CreateGameInput {
+                name: "Game".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let first = db.start_game_session(&game.id, 100_000).unwrap();
+        db.heartbeat_game_session(&first, 90_000).unwrap();
+        assert!(db.start_game_session(&game.id, 91_000).is_err());
+        db.end_game_session(&first, 90_000).unwrap();
+        let future = db.start_game_session(&game.id, i64::MAX - 1).unwrap();
+        drop(db);
+        let db = Database::open(&directory).unwrap();
+        let second = db.start_game_session(&game.id, 92_000).unwrap();
+        assert!(db.heartbeat_game_session(&first, 120_000).is_err());
+        assert!(db.end_game_session(&future, 120_000).is_err());
+        db.heartbeat_game_session(&second, 110_000).unwrap();
+        db.end_game_session(&second, 105_000).unwrap();
+        let summary = db.playtime_summaries(110_000).unwrap();
+        assert_eq!(summary[0].total_milliseconds, 18_000);
+        assert_eq!(summary[0].active_sessions, 0);
+    }
+
+    #[test]
+    fn migration_closes_legacy_open_sessions_without_overlap() {
+        let directory = TempDir::new();
+        let db = Database::open(&directory).unwrap();
+        let game = db
+            .create_game(CreateGameInput {
+                name: "Game".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        db.with_connection(|connection| {
+            connection
+                .execute_batch("DROP INDEX game_sessions_one_open; PRAGMA user_version = 46;")
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO game_sessions(game_id, started_at, last_seen_at) VALUES
+                (?1, 1000, 4000), (?1, 3000, 5000)",
+                    [&game.id],
+                )
+                .unwrap();
+            migrate(connection)
+        })
+        .unwrap();
+        let summary = db.playtime_summaries(8000).unwrap();
+        assert_eq!(summary[0].active_sessions, 0);
+        assert_eq!(summary[0].total_milliseconds, 4000);
+    }
+
+    #[test]
     fn reopening_recovers_open_sessions_at_the_last_heartbeat() {
         let directory = TempDir::new();
         let database = Database::open(&directory).unwrap();
@@ -2049,8 +2106,8 @@ mod tests {
                 steam_app_id: None,
             })
             .unwrap();
-        database.start_game_session(&game.id, 1_000).unwrap();
-        database.heartbeat_game_session(&game.id, 2_500).unwrap();
+        let session = database.start_game_session(&game.id, 1_000).unwrap();
+        database.heartbeat_game_session(&session, 2_500).unwrap();
         drop(database);
 
         let reopened = Database::open(&directory).unwrap();

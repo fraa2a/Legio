@@ -461,6 +461,21 @@ const MIGRATIONS: &[(i64, Migration)] = &[
         ),
     ),
     (46, Migration::Fn(migrate_v46)),
+    // Reconcile legacy sessions before enforcing a single live monitor per game.
+    (
+        47,
+        Migration::Sql(
+            "WITH open_sessions AS MATERIALIZED (
+                 SELECT id, LEAD(started_at) OVER (PARTITION BY game_id ORDER BY started_at, id) AS next_start
+                 FROM game_sessions WHERE ended_at IS NULL
+             )
+             UPDATE game_sessions SET end_reason = 'interrupted',
+                 ended_at = MIN(last_seen_at, COALESCE(open_sessions.next_start, last_seen_at))
+             FROM open_sessions WHERE game_sessions.id = open_sessions.id;
+             CREATE UNIQUE INDEX IF NOT EXISTS game_sessions_one_open
+                 ON game_sessions(game_id) WHERE ended_at IS NULL;",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
