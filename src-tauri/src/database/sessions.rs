@@ -10,46 +10,73 @@ pub(crate) struct RunningGamePresence {
     pub(crate) steam_app_id: Option<u32>,
 }
 
+pub(crate) struct GameSession {
+    id: i64,
+    game_id: String,
+    pub(crate) started_at: i64,
+}
+
 impl Database {
-    pub(crate) fn start_game_session(&self, game_id: &str, now: i64) -> Result<(), String> {
+    pub(crate) fn start_game_session(
+        &self,
+        game_id: &str,
+        now: i64,
+    ) -> Result<GameSession, String> {
         let game_id = parse_game_id(game_id)?;
         self.with_connection(|connection| {
-            connection
-                .execute(
+            let id = connection
+                .query_row(
                     "INSERT INTO game_sessions (game_id, started_at, last_seen_at)
-                     VALUES (?1, ?2, ?2)",
+                 VALUES (?1, ?2, ?2) RETURNING id",
                     params![game_id, now],
+                    |row| row.get(0),
                 )
                 .map_err(database_error)?;
-            Ok(())
+            Ok(GameSession {
+                id,
+                game_id,
+                started_at: now,
+            })
         })
     }
 
-    pub(crate) fn heartbeat_game_session(&self, game_id: &str, now: i64) -> Result<(), String> {
-        let game_id = parse_game_id(game_id)?;
-        self.with_connection(|connection| {
-            connection
-                .execute(
-                    "UPDATE game_sessions SET last_seen_at = ?2
-                     WHERE game_id = ?1 AND ended_at IS NULL",
-                    params![game_id, now],
-                )
-                .map_err(database_error)?;
-            Ok(())
-        })
+    pub(crate) fn heartbeat_game_session(
+        &self,
+        session: &GameSession,
+        now: i64,
+    ) -> Result<(), String> {
+        self.record_game_progress(session, now, false)
     }
 
-    pub(crate) fn end_game_session(&self, game_id: &str, now: i64) -> Result<(), String> {
-        let game_id = parse_game_id(game_id)?;
+    pub(crate) fn end_game_session(&self, session: &GameSession, now: i64) -> Result<(), String> {
+        self.record_game_progress(session, now, true)
+    }
+
+    fn record_game_progress(
+        &self,
+        session: &GameSession,
+        now: i64,
+        finished: bool,
+    ) -> Result<(), String> {
         self.with_connection(|connection| {
-            connection
+            let changed = connection
                 .execute(
-                    "UPDATE game_sessions SET ended_at = ?2, last_seen_at = ?2,
-                         end_reason = 'finished'
-                     WHERE game_id = ?1 AND ended_at IS NULL",
-                    params![game_id, now],
+                    "UPDATE game_sessions SET last_seen_at = MAX(last_seen_at, ?4),
+                     ended_at = CASE WHEN ?5 THEN MAX(last_seen_at, ?4) END,
+                     end_reason = CASE WHEN ?5 THEN 'finished' END
+                 WHERE id = ?1 AND game_id = ?2 AND started_at = ?3 AND ended_at IS NULL",
+                    params![
+                        session.id,
+                        session.game_id,
+                        session.started_at,
+                        now,
+                        finished
+                    ],
                 )
                 .map_err(database_error)?;
+            if changed == 0 {
+                return Err("The tracked game session is no longer open".into());
+            }
             Ok(())
         })
     }
@@ -100,7 +127,7 @@ impl Database {
                 .prepare(
                     "SELECT g.id,
                          MAX(0, COALESCE(SUM(CASE WHEN s.ended_at IS NULL
-                             THEN MAX(0, ?1 - s.started_at)
+                             THEN MAX(s.last_seen_at, ?1) - s.started_at
                              ELSE MAX(0, s.ended_at - s.started_at) END), 0) + g.playtime_adjustment),
                          SUM(CASE WHEN s.id IS NOT NULL AND s.ended_at IS NULL THEN 1 ELSE 0 END),
                          MAX(s.started_at)
@@ -150,14 +177,14 @@ impl Database {
         })
     }
 
-    pub(super) fn recover_open_game_sessions(&self, now: i64) -> Result<(), String> {
+    pub(super) fn recover_open_game_sessions(&self) -> Result<(), String> {
         self.with_connection(|connection| {
             connection
                 .execute(
                     "UPDATE game_sessions SET ended_at = last_seen_at,
                          end_reason = 'interrupted'
-                     WHERE ended_at IS NULL AND last_seen_at <= ?1",
-                    [now],
+                     WHERE ended_at IS NULL",
+                    [],
                 )
                 .map_err(database_error)?;
             Ok(())

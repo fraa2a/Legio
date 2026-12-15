@@ -118,8 +118,8 @@ mod tests {
             })
             .unwrap();
         let hour = 3_600_000;
-        database.start_game_session(&game.id, 22 * hour).unwrap();
-        database.end_game_session(&game.id, 26 * hour).unwrap();
+        let session = database.start_game_session(&game.id, 22 * hour).unwrap();
+        database.end_game_session(&session, 26 * hour).unwrap();
         database.start_game_session(&game.id, 48 * hour).unwrap();
         assert_eq!(
             daily_playtime(

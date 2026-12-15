@@ -460,6 +460,22 @@ const MIGRATIONS: &[(i64, Migration)] = &[
             "INTEGER NOT NULL DEFAULT 0 CHECK (is_staging IN (0, 1))",
         ),
     ),
+    (46, Migration::Fn(migrate_v46)),
+    // Reconcile legacy sessions before enforcing a single live monitor per game.
+    (
+        47,
+        Migration::Sql(
+            "WITH open_sessions AS MATERIALIZED (
+                 SELECT id, LEAD(started_at) OVER (PARTITION BY game_id ORDER BY started_at, id) AS next_start
+                 FROM game_sessions WHERE ended_at IS NULL
+             )
+             UPDATE game_sessions SET end_reason = 'interrupted',
+                 ended_at = MIN(last_seen_at, COALESCE(open_sessions.next_start, last_seen_at))
+             FROM open_sessions WHERE game_sessions.id = open_sessions.id;
+             CREATE UNIQUE INDEX IF NOT EXISTS game_sessions_one_open
+                 ON game_sessions(game_id) WHERE ended_at IS NULL;",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
@@ -828,4 +844,44 @@ fn migrate_v40(transaction: &Transaction<'_>) -> Result<(), String> {
              CREATE INDEX IF NOT EXISTS collection_games_game_idx ON collection_games (game_id);",
         )
         .map_err(database_error)
+}
+
+fn migrate_v46(tx: &Transaction<'_>) -> Result<(), String> {
+    if !add_column_if_missing(tx, "mod_profile_files", "path_key", "TEXT")? {
+        return Ok(());
+    }
+    // SQLite NOCASE is ASCII-only. Backfill with the same rule as the planner.
+    let mut read = tx
+        .prepare("SELECT rowid, relative_path FROM mod_profile_files")
+        .map_err(database_error)?;
+    let rows = read
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    let mut write = tx
+        .prepare("UPDATE mod_profile_files SET path_key = ?2 WHERE rowid = ?1")
+        .map_err(database_error)?;
+    for (row, path) in rows {
+        write
+            .execute(params![row, crate::modding::paths::profile_path_key(&path)])
+            .map_err(database_error)?;
+    }
+    // Preserve all conflicting owners. A NULL key blocks mutation of that
+    // profile instead of picking a winner or preventing the app from opening.
+    tx.execute_batch(
+        "UPDATE mod_profile_files SET path_key = NULL
+         WHERE (profile_id, path_key) IN (
+            SELECT profile_id, path_key FROM mod_profile_files
+            GROUP BY profile_id, path_key HAVING COUNT(*) > 1
+         );
+         CREATE UNIQUE INDEX mod_profile_files_path_key ON mod_profile_files(profile_id, path_key);
+         CREATE TRIGGER mod_profile_files_require_key BEFORE INSERT ON mod_profile_files
+         WHEN NEW.path_key IS NULL BEGIN
+            SELECT RAISE(ABORT, 'Mod file ownership key is required');
+         END;",
+    )
+    .map_err(database_error)
 }

@@ -396,8 +396,8 @@ mod tests {
         }
 
         fn session(&self, game: &str, start: i64, end: i64) {
-            self.database.start_game_session(game, start).unwrap();
-            self.database.end_game_session(game, end).unwrap();
+            let session = self.database.start_game_session(game, start).unwrap();
+            self.database.end_game_session(&session, end).unwrap();
         }
     }
 

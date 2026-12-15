@@ -1,5 +1,5 @@
 import { showToast } from "./toast";
-import { windowActive } from "./window-activity";
+import { windowActive, windowVisible } from "./window-activity";
 import { t } from "../i18n";
 import { derived, get, writable } from "svelte/store";
 import {
@@ -47,8 +47,9 @@ let accountSwitchProfile: LaunchProfileChoice = { kind: "last_used" };
 let eventsReady = false;
 let listening: Promise<void> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-const hiddenForSession = new Set<string>();
-const restoreOnExit = new Set<string>();
+let gameGroupActive = false;
+let restoreOnExit = false;
+let windowChange = Promise.resolve();
 const reportedErrors = new Map<string, string>();
 const reportedLogErrors = new Map<string, string>();
 launchError.subscribe((message) => { if (message) showToast(t("Impossibile avviare il gioco."), "error", { detail: describeModdingError(message) }); });
@@ -65,22 +66,30 @@ launchStates.subscribe((state) => {
       reportedLogErrors.set(launch.gameId, launch.compatibilityLogError);
       showToast(launch.compatibilityLogError, "error");
     } else if (!launch.compatibilityLogError) reportedLogErrors.delete(launch.gameId);
-    if (launch.status === "idle") {
-      hiddenForSession.delete(launch.gameId);
-      if (restoreOnExit.delete(launch.gameId)) {
-        void showWindow().catch((error) => launchError.set(toMessage(error)));
-      }
-    } else if (launch.status === "running" && !hiddenForSession.has(launch.gameId)) {
-      hiddenForSession.add(launch.gameId);
-      if (get(settings).data.hideOnGameStart && get(appInfo).data.trayAvailable) {
-        restoreOnExit.add(launch.gameId);
-        void hideWindow().catch((error) => {
-          restoreOnExit.delete(launch.gameId);
-          launchError.set(toMessage(error));
-        });
-      }
-    }
   }
+
+  // A single snapshot can both finish a game and start another one.
+  if (!gameGroupActive && state.data.some((launch) => launch.status === "running")) {
+    gameGroupActive = true;
+    if (get(settings).data.hideOnGameStart && get(appInfo).data.trayAvailable) {
+      windowChange = windowChange.then(async () => {
+        if (restoreOnExit) return;
+        await hideWindow();
+        restoreOnExit = true;
+      }).catch((error) => launchError.set(toMessage(error)));
+    }
+  } else if (gameGroupActive && state.data.every((launch) => launch.status === "idle")) {
+    gameGroupActive = false;
+    windowChange = windowChange.then(async () => {
+      if (gameGroupActive || !restoreOnExit) return;
+      restoreOnExit = false;
+      await showWindow();
+    }).catch((error) => launchError.set(toMessage(error)));
+  }
+});
+
+windowVisible.subscribe((visible) => {
+  if (visible) restoreOnExit = false;
 });
 
 function configureLaunchPolling(): void {

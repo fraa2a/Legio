@@ -1,4 +1,4 @@
-import { writable, type Readable } from "svelte/store";
+import { get, writable, type Readable } from "svelte/store";
 import { toMessage } from "../utils/errors";
 
 export type LoadStatus = "idle" | "loading" | "ready" | "empty" | "error";
@@ -13,6 +13,7 @@ type Resource<T> = Readable<LoadState<T>> & {
   load: () => Promise<void>;
   reload: () => Promise<void>;
   set: (data: T) => void;
+  patch: (update: (data: T) => T) => void;
 };
 
 export function createResource<T>(
@@ -68,5 +69,15 @@ export function createResource<T>(
     state.set({ status: isEmpty(data) ? "empty" : "ready", data, error: null });
   }
 
-  return { subscribe: state.subscribe, load, reload, set };
+  function patch(update: (data: T) => T): void {
+    const current = get(state);
+    const data = update(current.data);
+    if (current.status !== "loading") return set(data);
+    // Keep the original load promise alive until a full post-mutation read completes.
+    requestId += 1;
+    dirty = true;
+    state.set({ ...current, data });
+  }
+
+  return { subscribe: state.subscribe, load, reload, set, patch };
 }

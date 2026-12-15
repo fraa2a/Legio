@@ -11,7 +11,7 @@ use super::strategy::LaunchStrategy;
 use super::{GameLaunchManager, GameStatus, LaunchContext};
 #[cfg(target_os = "linux")]
 use crate::compatibility_logs::CompatibilityLog;
-use crate::database::Database;
+use crate::database::{Database, GameSession};
 use crate::{game_process, steam_process};
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -471,18 +471,28 @@ impl Drop for LaunchMonitor<'_> {
 
 struct SessionTracking {
     database: Arc<Database>,
-    game_id: String,
+    session: GameSession,
+    started: Instant,
     last_heartbeat: Instant,
 }
 
 impl SessionTracking {
     fn start(database: Arc<Database>, game_id: &str) -> Result<Self, String> {
-        database.start_game_session(game_id, crate::database::now_milliseconds()?)?;
+        let started = Instant::now();
+        let session = database.start_game_session(game_id, crate::database::now_milliseconds()?)?;
         Ok(Self {
             database,
-            game_id: game_id.to_owned(),
-            last_heartbeat: Instant::now(),
+            session,
+            started,
+            last_heartbeat: started,
         })
+    }
+
+    // Only the start is a wall-clock reading. Clock corrections must not
+    // change the duration recorded by this monitor.
+    fn timestamp(&self) -> i64 {
+        let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        self.session.started_at.saturating_add(elapsed)
     }
 
     fn heartbeat_if_due(&mut self) -> Result<(), String> {
@@ -490,14 +500,14 @@ impl SessionTracking {
             return Ok(());
         }
         self.database
-            .heartbeat_game_session(&self.game_id, crate::database::now_milliseconds()?)?;
+            .heartbeat_game_session(&self.session, self.timestamp())?;
         self.last_heartbeat = Instant::now();
         Ok(())
     }
 
     fn finish(self) -> Result<(), String> {
         self.database
-            .end_game_session(&self.game_id, crate::database::now_milliseconds()?)
+            .end_game_session(&self.session, self.timestamp())
     }
 }
 
@@ -571,6 +581,29 @@ fn finish_session(session: &mut Option<SessionTracking>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_records_monotonic_elapsed_time() {
+        let directory = crate::test_support::TempDir::new();
+        let database = Arc::new(Database::open(&directory).unwrap());
+        let game = database
+            .create_game(crate::database::CreateGameInput {
+                name: "Game".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let mut tracking = SessionTracking::start(Arc::clone(&database), &game.id).unwrap();
+        tracking.started -= SESSION_HEARTBEAT_INTERVAL;
+        tracking.last_heartbeat = tracking.started;
+        tracking.heartbeat_if_due().unwrap();
+        let start = tracking.session.started_at;
+        let active = database.playtime_summaries(start - 10_000).unwrap();
+        assert!(active[0].total_milliseconds >= 30_000);
+        tracking.finish().unwrap();
+        let closed = database.playtime_summaries(start - 10_000).unwrap();
+        assert!(closed[0].total_milliseconds >= active[0].total_milliseconds);
+        assert_eq!(closed[0].active_sessions, 0);
+    }
 
     #[test]
     fn launch_end_reports_the_stage_with_cleanup_errors() {
