@@ -292,7 +292,7 @@ test("native launch events invalidate stale reads and reduce polling during game
   const request = deferred();
   let stateListener, failureListener;
   globalThis.legioLaunchEvents = {
-    settings, info, active: writable(true), toasts: [],
+    settings, info, active: writable(true), visible: writable(false), toasts: [], windowCalls: [],
     list: () => request.promise,
     states: (callback) => { stateListener = callback; return Promise.resolve(() => {}); },
     failure: (callback) => { failureListener = callback; return Promise.resolve(() => {}); },
@@ -317,12 +317,12 @@ test("native launch events invalidate stale reads and reduce polling during game
       "../utils/errors": errors,
       "./resource": await load("src/lib/stores/resource.ts"),
       "./toast": dataModule("export const showToast = (message, tone, action) => globalThis.legioLaunchEvents.toasts.push([message, tone, action?.detail]);"),
-      "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchEvents.active;"),
+      "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchEvents.active; export const windowVisible = globalThis.legioLaunchEvents.visible;"),
       "./app-info": dataModule("export const appInfo = globalThis.legioLaunchEvents.info;"),
       "./settings": dataModule("export const settings = globalThis.legioLaunchEvents.settings;"),
       "../services/launch": dataModule("export const launchGame = async () => {};"),
       "../services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => ''; export const usesCompatibilityRunner=(game,platform)=>platform===\"linux\"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(\".exe\"));"),
-      "../services/window": dataModule("export const hideWindow = async () => {}; export const showWindow = async () => {};"),
+      "../services/window": dataModule("export const hideWindow = async () => globalThis.legioLaunchEvents.windowCalls.push('hide'); export const showWindow = async () => globalThis.legioLaunchEvents.windowCalls.push('show');"),
       "../utils/modding-errors": dataModule("export const describeModdingError = (message) => message;"),
     });
     await launch.startLaunchEvents();
@@ -347,6 +347,31 @@ test("native launch events invalidate stale reads and reduce polling during game
     assert.equal(get(launch.hasRunningGame), false, "failed launches leave media active");
     assert.equal(get(launch.hasPendingLaunch), false);
     assert.equal(intervals.at(-1).cleared, true);
+
+    const { visible, windowCalls } = globalThis.legioLaunchEvents;
+    assert.deepEqual(windowCalls, [], "hiding is opt-in");
+    settings.set({ data: { hideOnGameStart: true } });
+    const snapshot = (...ids) => stateListener(ids.map((gameId) => ({ gameId, status: "running" })));
+    for (const remaining of ["A", "B"]) {
+      windowCalls.length = 0;
+      snapshot("A");
+      snapshot("A", "B");
+      snapshot(remaining);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(windowCalls, ["hide"], "a second game keeps the window hidden");
+      snapshot();
+      snapshot();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(windowCalls, ["hide", "show"]);
+    }
+    windowCalls.length = 0;
+    snapshot("A");
+    stateListener([{ gameId: "A", status: "idle" }, { gameId: "B", status: "running" }]);
+    await new Promise(resolve => setImmediate(resolve));
+    visible.set(true);
+    snapshot();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(windowCalls, ["hide"], "manual reopening must not trigger another focus request");
   } finally {
     globalThis.setInterval = originalSetInterval;
     globalThis.clearInterval = originalClearInterval;
