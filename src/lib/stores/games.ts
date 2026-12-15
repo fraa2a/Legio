@@ -1,4 +1,3 @@
-import { get } from "svelte/store";
 import {
   createGame,
   listGames,
@@ -27,9 +26,9 @@ export async function restoreSteamGame(id: string): Promise<void> {
 }
 
 export function reconcileGame(game: Game): void {
-  const current = get(games).data;
-  const known = current.some((item) => item.id === game.id);
-  games.set(known ? current.map((item) => (item.id === game.id ? game : item)) : [...current, game]);
+  games.patch((current) => current.some((item) => item.id === game.id)
+    ? current.map((item) => (item.id === game.id ? game : item))
+    : [...current, game]);
 }
 
 export async function addGame(input: CreateGameInput): Promise<Game> {

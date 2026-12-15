@@ -58,6 +58,49 @@ test("resource set supersedes an invalidated pending read", async () => {
   assert.deepEqual(get(resource).data, ["saved"]);
 });
 
+test("saving one game preserves a concurrent library refresh in either order", async () => {
+  const { load } = createModuleLoader({
+    "src/lib/utils/errors": errors,
+    "src/lib/services/local-state": dataModule(`
+      export const updateGame = () => globalThis.libraryRace.save.promise;
+      export const listGames = () => globalThis.libraryRace.read();
+      export const createGame = null, removeGame = null, listHiddenSteamGames = null,
+        setGameHidden = null, uninstallGameFiles = null;
+    `),
+  });
+  const { games, saveGame } = await import(await load("src/lib/stores/games.ts"));
+  const old = { id: "A", name: "old" };
+  const saved = { id: "A", name: "new" };
+  const installed = { id: "B" };
+  try {
+    for (const saveFirst of [true, false]) {
+      const first = deferred();
+      const save = deferred();
+      let reads = 0;
+      globalThis.libraryRace = { save, read: () => ++reads === 1 ? first.promise : [saved, installed] };
+      games.set([old]);
+      const saving = saveGame(saved);
+      const loading = games.reload();
+      if (saveFirst) {
+        save.resolve(saved);
+        await saving;
+        assert.deepEqual(get(games).data, [saved]);
+        first.resolve([old, installed]);
+      } else {
+        first.resolve([old, installed]);
+        await loading;
+        save.resolve(saved);
+      }
+      await Promise.all([saving, loading]);
+      assert.equal(reads, saveFirst ? 2 : 1);
+      assert.deepEqual(get(games).data, [saved, installed]);
+      assert.equal(get(games).status, "ready");
+    }
+  } finally {
+    delete globalThis.libraryRace;
+  }
+});
+
 test("Steam refresh survives older success and failure without losing cached data", async () => {
   const pending = [];
   globalThis.legioDetailsMock = () => { const request = deferred(); pending.push(request); return request.promise; };
