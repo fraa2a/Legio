@@ -19,7 +19,7 @@
   import LibraryPickerDialog from "../library/LibraryPickerDialog.svelte";
   import ReleasePicker from "../library/ReleasePicker.svelte";
   import { releaseLinksFor, sourceReleaseId, sourceReleasesFor } from "./source-status";
-  import { activeReleaseJob, reachableReleases, storeReleaseOptions } from "./store-release-model";
+  import { activeReleaseJob, storeReleaseOptions } from "./store-release-model";
   import { StoreDownload } from "./store-download.svelte.js";
 
   let { storeGame }: { storeGame: StoreGameSelection } = $props();
@@ -30,23 +30,26 @@
   const knownReleases = $derived(sourceReleasesFor($source.data.manifest, steamAppId));
   let releaseLinks = $state<ReleaseLinks[] | null>(null);
   let linkError = $state<string | null>(null);
-  const checkingLinks = $derived(knownReleases.length > 0 && releaseLinks === null && linkError === null);
-  const releases = $derived(reachableReleases(knownReleases, releaseLinks));
-  const noReachableLinks = $derived(releaseLinks !== null && knownReleases.length > 0 && releases.length === 0);
+  let checkingLinks = $state(false);
+  let recheck = $state<{ appId: number } | null>(null);
   let selectedReleaseId = $state<string | null>(null);
-  const release = $derived(releases.find((candidate) => sourceReleaseId(candidate.entry) === selectedReleaseId) ?? releases[0] ?? null);
+  const release = $derived(knownReleases.find((candidate) => sourceReleaseId(candidate.entry) === selectedReleaseId)
+    ?? knownReleases.find((candidate) => (releaseLinksFor(candidate.entry, releaseLinks ?? [])?.uris.length ?? 0) > 0)
+    ?? knownReleases[0] ?? null);
   const entry = $derived(release?.entry ?? null);
   let selectedMirror = $state("auto");
-  const mirrorUris = $derived(entry === null ? [] : (releaseLinksFor(entry, releaseLinks ?? [])?.uris ?? []));
+  const checkedRelease = $derived(entry === null ? undefined : releaseLinksFor(entry, releaseLinks ?? []));
+  const mirrorUris = $derived(checkedRelease?.uris ?? []);
+  const unavailable = $derived(checkedRelease !== undefined && mirrorUris.length === 0);
   const job = $derived(entry === null ? null : activeReleaseJob($downloads.data, steamAppId, entry));
-  const versionOptions = $derived(storeReleaseOptions(releases, releaseLinks, $source.data.sources, (version) => t("Versione {0}", $language, [version])));
+  const versionOptions = $derived(storeReleaseOptions(knownReleases, releaseLinks, $source.data.sources, (version) => t("Versione {0}", $language, [version])));
   const selectedVersionId = $derived(entry === null ? "" : sourceReleaseId(entry));
   const downloadSize = $derived(versionOptions.find((option) => option.id === selectedVersionId)?.sizeBytes ?? null);
   const download = new StoreDownload(() => ({
     steamAppId,
     release,
     sizeBytes: downloadSize,
-    preferredUri: selectedMirror === "auto" ? null : selectedMirror,
+    preferredUri: selectedMirror === "auto" ? (mirrorUris[0] ?? null) : selectedMirror,
   }));
 
   $effect(() => {
@@ -54,12 +57,16 @@
     const appId = steamAppId;
     releaseLinks = null;
     linkError = null;
+    checkingLinks = knownReleases.length > 0;
     if (knownReleases.length === 0) return;
     let cancelled = false;
-    checkGameLinks(appId).then(
+    const force = recheck?.appId === appId;
+    checkGameLinks(appId, force, (links) => {
+      if (!cancelled && checkingLinks) releaseLinks = links;
+    }).then(
       (links) => { if (!cancelled) releaseLinks = links; },
       (cause: unknown) => { if (!cancelled) linkError = toMessage(cause); },
-    );
+    ).finally(() => { if (!cancelled) checkingLinks = false; });
     return () => { cancelled = true; };
   });
 
@@ -79,11 +86,9 @@
         onClick={() => selectSection("downloads")}
       />
     {:else if release !== null}
-      <Button label={t("SCARICA", $language)} variant="download" size="hero" class="w-60" disabled={download.queueing || download.choosingLibrary} onClick={() => void download.request()}>
+      <Button label={t("SCARICA", $language)} variant="download" size="hero" class="w-60" disabled={download.queueing || download.choosingLibrary || unavailable || (checkingLinks && mirrorUris.length === 0)} onClick={() => void download.request()}>
         <Icon name="download" size="xl" />
       </Button>
-    {:else if noReachableLinks}
-      <Callout tone="warning" message={t("Nessun link di download raggiungibile per questo gioco.", $language)} class="legio-popover max-w-md" />
     {/if}
     {#if versionOptions.length > 0}
       <ReleasePicker
@@ -104,6 +109,14 @@
       <p class="text-xs text-legio-fg-muted" role="status">{t("Verifica dei link di download...", $language)}</p>
     {:else if linkError !== null}
       <Callout tone="warning" variant="inline" message={t("Verifica dei link non disponibile: {0}", $language, [linkError])} />
+    {/if}
+    {#if unavailable || linkError !== null}
+      <div class="flex flex-col items-start gap-2">
+        {#if unavailable}
+          <Callout tone="warning" variant="inline" message={t("Nessun link di download raggiungibile per questo gioco.", $language)} items={checkedRelease?.errors ?? []} />
+        {/if}
+        <Button label={t("Riprova", $language)} variant="secondary" size="sm" onClick={() => { recheck = { appId: steamAppId }; }} />
+      </div>
     {/if}
     {#if download.error !== null}
       <ErrorBanner message={download.error} />

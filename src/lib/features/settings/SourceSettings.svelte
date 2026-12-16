@@ -34,9 +34,9 @@
     event.preventDefault();
     if (await addSource(url)) url = "";
   }
-  async function refreshSources(): Promise<void> {
+  async function refreshSources(sourceId?: string): Promise<void> {
     refreshing = true;
-    try { await refreshSource(); } finally { refreshing = false; }
+    try { await refreshSource(sourceId); } finally { refreshing = false; }
   }
   async function stopIdentification(): Promise<void> {
     stopping = true;
@@ -93,12 +93,25 @@
                 ...(installed.diagnostics.rejected > 0 ? [`${installed.diagnostics.rejected} ${t("voci non valide", $language)}`] : []),
               ]}
               {#if problems.length > 0}<Callout tone="warning" variant="inline" items={problems} />{/if}
+              {#if installed.diagnostics.reasons.length > 0}
+                <details class="text-sm text-legio-fg-muted">
+                  <summary>{t("Dettagli", $language)}</summary>
+                  <ul class="mt-2 list-disc pl-5">
+                    {#each installed.diagnostics.reasons as reason, index (index)}
+                      <li>{reason}</li>
+                    {/each}
+                  </ul>
+                </details>
+              {/if}
               {#if installed.diagnostics.unsupported > 0}<Callout tone="info" variant="inline" message="{installed.diagnostics.unsupported} {t("link non supportati", $language)}" />{/if}
             {/if}
             <div class="flex items-start gap-2"><p class="min-w-0 flex-1 select-text break-all text-sm text-legio-fg" data-selectable>{installed.url}</p><CopyButton text={installed.url} size="inline-sm" label={t("Copia l'indirizzo", $language)} /></div>
             <div class="flex flex-wrap items-center justify-between gap-3">
               <p class="text-xs text-legio-fg-muted">{installed.gameCount} {t("giochi", $language)} · {t(installed.stale ? "Cache da aggiornare" : "Aggiornata", $language)}</p>
-              <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={$sourceBusy} onClick={() => { void removeSource(installed.id); }} />
+              <div class="flex flex-wrap gap-2">
+                <Button label={t("Aggiorna sorgente", $language)} variant="secondary" disabled={$sourceBusy} onClick={() => { void refreshSources(installed.id); }} />
+                <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={$sourceBusy} onClick={() => { void removeSource(installed.id); }} />
+              </div>
             </div>
             {#if installed.warning}<ErrorBanner message={installed.warning} tone="warning" />{/if}
           </li>

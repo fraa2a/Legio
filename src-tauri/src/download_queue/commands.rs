@@ -55,6 +55,7 @@ async fn resolve_download_offer(
     release_version: String,
     accept_unverified: bool,
     source_id: Option<String>,
+    release_id: Option<String>,
     preferred_uri: Option<String>,
 ) -> Result<DownloadOffer, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
@@ -66,6 +67,7 @@ async fn resolve_download_offer(
             &download_url,
             &release_version,
             source_id.as_deref(),
+            release_id.as_deref(),
             accept_unverified,
         )
     })
@@ -75,17 +77,22 @@ async fn resolve_download_offer(
     }
     if offer.is_mirrored() {
         let expected_size = offer.expected_size();
-        let checked = crate::link_check::check_links(
-            database,
-            &app.state::<DownloadQueueState>().link_client,
-            offer
-                .links()
-                .iter()
-                .map(|uri| (uri.clone(), expected_size))
-                .collect(),
-            PlainHttp::for_hash(offer.sha256()),
-        )
-        .await?;
+        let mut checked = crate::link_check::LinkResults::new();
+        // Keep source order and the user's preference. Other mirrors are resolved on fallback.
+        for uri in offer.links() {
+            let result = crate::link_check::check_links(
+                database.clone(),
+                &app.state::<DownloadQueueState>().link_client,
+                vec![(uri.clone(), expected_size)],
+                PlainHttp::for_hash(offer.sha256()),
+            )
+            .await?;
+            let found = result.get(uri).is_some_and(Result::is_ok);
+            checked.extend(result);
+            if found {
+                break;
+            }
+        }
         offer.keep_checked(&checked)?;
     }
     Ok(offer)
@@ -130,6 +137,7 @@ pub async fn queue_download(
     release_version: String,
     accept_unverified: bool,
     source_id: Option<String>,
+    release_id: Option<String>,
     preferred_uri: Option<String>,
     library_id: Option<String>,
 ) -> Result<DownloadJob, String> {
@@ -141,6 +149,7 @@ pub async fn queue_download(
         release_version,
         accept_unverified,
         source_id,
+        release_id,
         preferred_uri,
     )
     .await?;

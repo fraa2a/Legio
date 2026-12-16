@@ -89,8 +89,22 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
     stored
         .into_iter()
         .map(|(id, url, bytes, fetched_at, warning)| {
-            let catalog = source_catalog::decode_cache(&bytes)
-                .map_err(|error| format!("Cached source is invalid: {error}"))?;
+            let (catalog, warning) = match source_catalog::decode_cache(&bytes) {
+                Ok(catalog) => (catalog, warning),
+                Err(error) => {
+                    let warning = format!("Cached source is invalid: {error}");
+                    // Keep the source visible so it can still be refreshed or removed.
+                    let catalog = SourceCatalog::native(Manifest {
+                        schema_version: 2,
+                        name: None,
+                        support_game_updates: false,
+                        generated_at: String::new(),
+                        verified: Vec::new(),
+                        unverified: Vec::new(),
+                    });
+                    (catalog, Some(warning))
+                }
+            };
             Ok(SourceRow {
                 id,
                 url,
@@ -155,9 +169,12 @@ fn merge(rows: &[SourceRow]) -> Result<Option<CachedSource>, String> {
             for entry in list {
                 let key = (
                     entry.steam_app_id,
-                    entry.download.url.as_str(),
-                    entry.release.version.as_str(),
-                    Some(row.id.as_str()),
+                    row.id.as_str(),
+                    entry.id.as_deref(),
+                    entry
+                        .id
+                        .is_none()
+                        .then_some((entry.download.url.as_str(), entry.release.version.as_str())),
                 );
                 let saved = entries
                     .entry(key)
@@ -238,7 +255,14 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
             cached_at: row.fetched_at,
             stale: row.warning.is_some() || is_stale(row.fetched_at, current_time),
             warning: row.warning.clone(),
-            game_count: row.manifest.verified.len() + row.manifest.unverified.len(),
+            game_count: row
+                .manifest
+                .verified
+                .iter()
+                .chain(&row.manifest.unverified)
+                .map(|entry| entry.steam_app_id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
             support_game_updates: row.manifest.support_game_updates,
             name: row.catalog.name.clone().unwrap_or_else(|| {
                 crate::local_source::display_name(&row.url)
@@ -437,7 +461,12 @@ async fn fetch_catalog(
     let mut pending = std::collections::VecDeque::new();
     let mut seen = std::collections::HashSet::new();
     for entry in &raw.downloads {
-        if matches.contains_key(&entry.title) {
+        if matches.contains_key(&entry.title)
+            || !entry
+                .uris
+                .iter()
+                .any(|uri| crate::download_selection::supported(uri))
+        {
             continue;
         }
         let title = crate::source_matching::normalized_title(&entry.title);
@@ -622,12 +651,23 @@ pub async fn remove_source(app: tauri::AppHandle, id: String) -> Result<SourceSn
 pub async fn refresh_source(
     app: tauri::AppHandle,
     network: &NetworkState,
+    source_id: Option<String>,
+    manual: bool,
 ) -> Result<SourceSnapshot, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
     let read_database = database.clone();
-    let sources = tauri::async_runtime::spawn_blocking(move || rows(&read_database))
-        .await
-        .map_err(|error| format!("Source lookup task failed: {error}"))??;
+    let sources = tauri::async_runtime::spawn_blocking(move || {
+        let mut sources = rows(&read_database)?;
+        if let Some(id) = source_id {
+            sources.retain(|row| row.id == id);
+            if sources.is_empty() {
+                return Err("Download source is unavailable".into());
+            }
+        }
+        Ok(sources)
+    })
+    .await
+    .map_err(|error| format!("Source lookup task failed: {error}"))??;
     let mut tasks = tokio::task::JoinSet::new();
     // Each source has a bounded request and an independent cache.
     for row in sources {
@@ -652,6 +692,11 @@ pub async fn refresh_source(
     }
     while let Some(result) = tasks.join_next().await {
         result.map_err(|error| format!("Source refresh task failed: {error}"))??;
+    }
+    if manual {
+        tauri::async_runtime::spawn_blocking(move || crate::link_check::clear_failures(&database))
+            .await
+            .map_err(|error| format!("Link cache task failed: {error}"))??;
     }
     cached_source(app).await
 }
@@ -777,6 +822,56 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_cache_does_not_hide_other_sources() {
+        let (directory, database) = database();
+        insert(&database, "https://example.test/good.json", valid(400), 100).unwrap();
+        database.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO download_sources (id, url, manifest, fetched_at) VALUES ('broken', 'https://example.test/broken.json', ?1, 100)",
+                [b"invalid JSON".as_slice()],
+            ).map_err(db_error)?;
+            Ok(())
+        }).unwrap();
+        let data = snapshot(&database, 101).unwrap();
+        assert_eq!(data.sources.len(), 2);
+        assert!(data.sources[1].warning.is_some());
+        assert_eq!(data.sources[0].game_count, 1);
+        assert_eq!(data.manifest.unwrap().verified.len(), 1);
+        remove(&database, "broken").unwrap();
+        assert_eq!(snapshot(&database, 101).unwrap().sources.len(), 1);
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn same_primary_url_keeps_distinct_hydra_releases() {
+        let (directory, database) = database();
+        let catalog = source_catalog::parse_source(
+            br#"{"name":"Publisher","downloads":[{"title":"Portal","uris":["https://example.test/game.zip","https://example.test/one.zip"]},{"title":"Portal","uris":["https://example.test/game.zip","https://example.test/two.zip"]}]}"#,
+            &[(400, "Portal".to_owned())],
+        ).unwrap();
+        insert_catalog(&database, "https://example.test/source.json", catalog, 100).unwrap();
+        let data = snapshot(&database, 101).unwrap();
+        let entries = data.manifest.unwrap().unverified;
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            let offer = crate::download_queue::DownloadOffer::resolve(
+                &database,
+                400,
+                &entry.download.url,
+                &entry.release.version,
+                entry.source_id.as_deref(),
+                entry.id.as_deref(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(offer.links().len(), 2);
+        }
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn same_app_id_keeps_all_source_releases() {
         let (directory, database) = database();
         insert(
@@ -872,6 +967,7 @@ mod tests {
             "https://example.invalid/a.zip",
             "1",
             Some(&id),
+            None,
             true,
         )
         .unwrap();
@@ -916,6 +1012,7 @@ mod tests {
                 url,
                 "Portal",
                 Some(&source_id),
+                None,
                 accept_unverified,
             )
         };

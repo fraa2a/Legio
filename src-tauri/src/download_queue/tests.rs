@@ -379,6 +379,7 @@ fn enqueue_stores_only_a_registered_library() {
             "https://example.invalid/portal.zip",
             "1",
             None,
+            None,
             false,
         )?;
         enqueue(

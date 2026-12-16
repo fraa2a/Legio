@@ -21,8 +21,7 @@ pub(crate) enum SourceFormat {
     Hydra,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub(crate) struct SourceCatalog {
     pub format: SourceFormat,
     pub name: Option<String>,
@@ -122,6 +121,7 @@ pub(crate) fn parse_source_with_games<G: AsRef<[(u32, String)]>>(
     if bytes.len() > hydra_source::MAX_BYTES {
         return Err("Source exceeds the size limit".into());
     }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     if is_native_schema(bytes)? {
         return parse_native(bytes);
     }
@@ -139,17 +139,23 @@ pub(crate) fn from_hydra(
 }
 
 fn from_hydra_with_search(
-    mut raw: HydraSource,
+    raw: HydraSource,
     games: &[(u32, String)],
     mut matches: HashMap<String, u32>,
     find_matches: impl FnOnce(&[String], &[(u32, String)]) -> Result<Vec<MatchResult>, String>,
 ) -> SourceCatalog {
-    for entry in &mut raw.downloads {
-        entry
-            .uris
-            .retain(|uri| crate::download_selection::supported(uri));
-    }
-    raw.downloads.retain(|entry| !entry.uris.is_empty());
+    let supported: Vec<_> = raw
+        .downloads
+        .iter()
+        .map(|entry| {
+            entry
+                .uris
+                .iter()
+                .filter(|uri| crate::download_selection::supported(uri))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut manifest = Manifest {
         schema_version: 2,
         name: Some(raw.name.clone()),
@@ -170,7 +176,11 @@ fn from_hydra_with_search(
     let mut unresolved_positions = Vec::new();
     let mut unresolved_titles = Vec::new();
     let mut resolved = Vec::with_capacity(raw.downloads.len());
-    for (position, entry) in raw.downloads.iter().enumerate() {
+    for (position, (entry, uris)) in raw.downloads.iter().zip(&supported).enumerate() {
+        if uris.is_empty() {
+            resolved.push(MatchResult::Unresolved);
+            continue;
+        }
         let matched = if let Some(&id) = matches.get(&entry.title) {
             MatchResult::Matched(id)
         } else {
@@ -201,7 +211,10 @@ fn from_hydra_with_search(
             Err(error) => diagnostics.reasons.push(error),
         }
     }
-    for (entry, matched) in raw.downloads.iter().zip(resolved) {
+    for ((entry, matched), uris) in raw.downloads.iter().zip(resolved).zip(supported) {
+        if uris.is_empty() {
+            continue;
+        }
         let MatchResult::Matched(app_id) = matched else {
             diagnostics.unresolved += 1;
             continue;
@@ -211,7 +224,7 @@ fn from_hydra_with_search(
             continue;
         }
         matches.insert(entry.title.clone(), app_id);
-        let mut stable_uris = entry.uris.clone();
+        let mut stable_uris = uris.clone();
         stable_uris.sort();
         let id = crate::sha256::hex_digest(format!(
             "{}\0{}\0{}",
@@ -219,7 +232,11 @@ fn from_hydra_with_search(
             entry.upload_date.as_deref().unwrap_or(""),
             stable_uris.join("\0")
         ));
-        candidates.insert(id.clone(), entry.uris.clone());
+        let primary = uris[0].clone();
+        let std::collections::btree_map::Entry::Vacant(slot) = candidates.entry(id.clone()) else {
+            continue;
+        };
+        slot.insert(uris);
         let published_at = entry
             .upload_date
             .as_ref()
@@ -235,7 +252,7 @@ fn from_hydra_with_search(
                 published_at,
             },
             download: Download {
-                url: entry.uris[0].clone(),
+                url: primary,
                 mirrors: Vec::new(),
                 sha256: None,
                 size_bytes: None,
@@ -256,7 +273,24 @@ fn from_hydra_with_search(
 pub(crate) const MAX_CACHE_BYTES: usize = 2 * hydra_source::MAX_BYTES;
 
 pub(crate) fn encode_cache(source: &SourceCatalog) -> Result<Vec<u8>, String> {
-    let bytes = serde_json::to_vec(source).map_err(|error| error.to_string())?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CachedHydra<'a> {
+        format: SourceFormat,
+        raw_hydra: &'a HydraSource,
+        matches: &'a HashMap<String, u32>,
+        diagnostics: &'a ImportDiagnostics,
+    }
+    let bytes = match &source.raw_hydra {
+        Some(raw_hydra) => serde_json::to_vec(&CachedHydra {
+            format: SourceFormat::Hydra,
+            raw_hydra,
+            matches: &source.matches,
+            diagnostics: &source.diagnostics,
+        }),
+        None => serde_json::to_vec(&source.manifest),
+    }
+    .map_err(|error| error.to_string())?;
     if bytes.len() > MAX_CACHE_BYTES {
         return Err("Source cache exceeds the size limit".into());
     }
@@ -268,12 +302,8 @@ pub(crate) fn decode_cache(bytes: &[u8]) -> Result<SourceCatalog, String> {
     #[serde(rename_all = "camelCase")]
     struct CachedCatalog<'a> {
         format: SourceFormat,
-        #[serde(rename = "name")]
-        _name: Option<String>,
         #[serde(borrow)]
-        manifest: &'a RawValue,
-        #[serde(rename = "candidates")]
-        _candidates: BTreeMap<String, Vec<String>>,
+        manifest: Option<&'a RawValue>,
         diagnostics: ImportDiagnostics,
         raw_hydra: Option<HydraSource>,
         matches: HashMap<String, u32>,
@@ -285,10 +315,12 @@ pub(crate) fn decode_cache(bytes: &[u8]) -> Result<SourceCatalog, String> {
     let source: CachedCatalog<'_> =
         serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if source.format == SourceFormat::Legio {
-        return parse_native(source.manifest.get().as_bytes());
+        let manifest = source.manifest.ok_or("Missing cached Legio manifest")?;
+        return parse_native(manifest.get().as_bytes());
     }
-    // Hydra manifests are rebuilt from the original records, but their cached shape still matters.
-    serde_json::from_str::<Manifest>(source.manifest.get()).map_err(|error| error.to_string())?;
+    if let Some(manifest) = source.manifest {
+        serde_json::from_str::<Manifest>(manifest.get()).map_err(|error| error.to_string())?;
+    }
     let raw = source.raw_hydra.ok_or("Missing original Hydra records")?;
     let mut restored = from_hydra(raw, &[], source.matches);
     restored.diagnostics.reasons = source.diagnostics.reasons;
@@ -323,6 +355,10 @@ mod tests {
         let source = parse_source(bytes, &[(400, "Portal".into())]).unwrap();
         let mut stored: serde_json::Value =
             serde_json::from_slice(&encode_cache(&source).unwrap()).unwrap();
+        assert!(stored.get("manifest").is_none());
+        assert!(stored.get("candidates").is_none());
+        stored["manifest"] = serde_json::to_value(&source.manifest).unwrap();
+        stored["candidates"] = serde_json::to_value(&source.candidates).unwrap();
         stored["unmatched"] = serde_json::json!(["Nothing"]);
         stored["contentSha256"] = serde_json::json!("ab".repeat(32));
         let restored = decode_cache(&serde_json::to_vec(&stored).unwrap()).unwrap();

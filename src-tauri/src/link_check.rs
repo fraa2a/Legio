@@ -9,6 +9,7 @@ use std::{
 use tokio::sync::watch;
 
 const TTL_SECONDS: i64 = 24 * 60 * 60;
+const NEGATIVE_TTL_SECONDS: i64 = 5 * 60;
 const CONCURRENCY: usize = 4;
 
 pub(crate) type LinkResults = BTreeMap<String, Result<u64, String>>;
@@ -128,8 +129,17 @@ impl Drop for ProbeGuard {
     }
 }
 
-fn is_fresh(checked_at: i64, current_time: i64) -> bool {
-    checked_at <= current_time && current_time - checked_at < TTL_SECONDS
+fn is_fresh(checked_at: i64, current_time: i64, ttl: i64) -> bool {
+    checked_at <= current_time && current_time.saturating_sub(checked_at) < ttl
+}
+
+pub(crate) fn clear_failures(database: &Database) -> Result<(), String> {
+    database.with_connection(|connection| {
+        connection
+            .execute("DELETE FROM link_checks WHERE size_bytes IS NULL", [])
+            .map_err(database_error)?;
+        Ok(())
+    })
 }
 
 fn load_fresh(database: &Database, uris: &[String]) -> Result<LinkResults, String> {
@@ -153,7 +163,12 @@ fn load_fresh(database: &Database, uris: &[String]) -> Result<LinkResults, Strin
             let Some((size, error, checked_at)) = row else {
                 continue;
             };
-            if !is_fresh(checked_at, current_time) {
+            let ttl = if size.is_some() {
+                TTL_SECONDS
+            } else {
+                NEGATIVE_TTL_SECONDS
+            };
+            if !is_fresh(checked_at, current_time, ttl) {
                 continue;
             }
             let result = match size.and_then(|size| u64::try_from(size).ok()) {
@@ -192,44 +207,75 @@ pub(crate) fn cached_size(database: &Database, uri: &str) -> Result<Option<u64>,
         .and_then(Result::ok))
 }
 
-/// Reachable links of one cached release, identified like the merged manifest
-/// does: by source, download URL and version.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+/// Availability of an individual cached release.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseLinks {
     source_id: String,
+    release_id: Option<String>,
     url: String,
     version: String,
-    /// The published size, or else the exact size of the first reachable link.
     size_bytes: Option<u64>,
-    /// Reachable links in source order; empty when the release cannot be downloaded.
     uris: Vec<String>,
+    errors: Vec<String>,
 }
 
 impl ReleaseLinks {
-    fn keep_reachable(mut self, results: &LinkResults) -> Self {
-        self.uris
-            .retain(|uri| results.get(uri).is_some_and(Result::is_ok));
-        self.size_bytes = self.size_bytes.or_else(|| {
-            self.uris
-                .first()
-                .and_then(|uri| results.get(uri)?.as_ref().ok().copied())
+    fn keep_reachable(mut self, results: &LinkResults, policy: PlainHttp) -> Self {
+        let expected = self.size_bytes;
+        let mut first_size = None;
+        self.uris.retain(|uri| {
+            let checked = if !permits_link(uri, policy) {
+                Err(ResolveError::Insecure.to_string())
+            } else if let (true, Some(size)) =
+                (crate::download_selection::native_cdn(uri), expected)
+            {
+                Ok(size)
+            } else {
+                check_size(
+                    expected,
+                    results
+                        .get(uri)
+                        .cloned()
+                        .unwrap_or_else(|| Err("The download link could not be checked".into())),
+                )
+            };
+            match checked {
+                Ok(size) => {
+                    first_size.get_or_insert(size);
+                    true
+                }
+                Err(error) => {
+                    if !self.errors.contains(&error) {
+                        self.errors.push(error);
+                    }
+                    false
+                }
+            }
         });
+        self.size_bytes = expected.or(first_size);
         self
     }
+}
+
+fn permits_link(uri: &str, policy: PlainHttp) -> bool {
+    policy == PlainHttp::Allowed
+        || reqwest::Url::parse(uri).is_ok_and(|url| url.scheme() == "https")
 }
 
 /// Reachable download links of every cached release of a game.
 pub(crate) async fn check_game(
     app: tauri::AppHandle,
     steam_app_id: u32,
+    force: bool,
+    progress: Option<tauri::ipc::Channel<Vec<ReleaseLinks>>>,
 ) -> Result<Vec<ReleaseLinks>, String> {
     use tauri::Manager;
     let database = app
         .state::<crate::database::DatabaseState>()
         .shared_database()?;
     let read_database = database.clone();
-    let (allowed, refused, releases) = tauri::async_runtime::spawn_blocking(move || {
+    let (links, releases) = tauri::async_runtime::spawn_blocking(move || {
         let mut links = BTreeMap::new();
         let mut releases = Vec::new();
         for row in crate::legio_source_cache::cached_rows(&read_database)?.iter() {
@@ -244,42 +290,68 @@ pub(crate) async fn check_game(
                     .cloned()
                     .unwrap_or_else(|| vec![entry.download.url.clone()]);
                 let policy = PlainHttp::for_hash(entry.download.sha256.as_deref());
-                releases.push(ReleaseLinks {
-                    source_id: row.id.clone(),
-                    url: entry.download.url.clone(),
-                    version: entry.release.version.clone(),
-                    size_bytes: entry.download.size_bytes,
-                    uris: uris.clone(),
-                });
-                for uri in uris {
-                    // A link shared with an unhashed release is never probed over plain HTTP.
-                    let policy = match links.get(&uri) {
-                        Some((_, PlainHttp::Refused)) => PlainHttp::Refused,
-                        _ => policy,
-                    };
-                    links.insert(uri, (entry.download.size_bytes, policy));
+                for uri in &uris {
+                    if permits_link(uri, policy)
+                        && !(crate::download_selection::native_cdn(uri)
+                            && entry.download.size_bytes.is_some())
+                    {
+                        // Only the raw host size is shared across releases.
+                        links.insert(uri.clone(), None);
+                    }
                 }
+                releases.push((
+                    ReleaseLinks {
+                        source_id: row.id.clone(),
+                        release_id: entry.id.clone(),
+                        url: entry.download.url.clone(),
+                        version: entry.release.version.clone(),
+                        size_bytes: entry.download.size_bytes,
+                        uris,
+                        errors: Vec::new(),
+                    },
+                    policy,
+                ));
             }
         }
-        let (refused, allowed): (Vec<_>, Vec<_>) = links
-            .into_iter()
-            .partition(|(_, (_, policy))| *policy == PlainHttp::Refused);
-        let strip = |links: Vec<(String, (Option<u64>, PlainHttp))>| {
-            links
-                .into_iter()
-                .map(|(uri, (size, _))| (uri, size))
-                .collect::<Vec<_>>()
-        };
-        Ok::<_, String>((strip(allowed), strip(refused), releases))
+        Ok::<_, String>((links, releases))
     })
     .await
     .map_err(|error| format!("Source cache task failed: {error}"))??;
     let client = crate::download_resolver::client()?;
-    let mut results = check_links(database.clone(), &client, allowed, PlainHttp::Allowed).await?;
-    results.extend(check_links(database, &client, refused, PlainHttp::Refused).await?);
+    let mut available = BTreeMap::new();
+    let results = check_links_with(
+        &IN_FLIGHT,
+        database,
+        links.into_iter().collect(),
+        PlainHttp::Allowed,
+        force,
+        |results| {
+            let Some(progress) = &progress else { return };
+            let mut changed = false;
+            for (index, (release, policy)) in releases.iter().enumerate() {
+                if available.contains_key(&index) {
+                    continue;
+                }
+                let mut release = release.clone().keep_reachable(results, *policy);
+                if !release.uris.is_empty() {
+                    release.errors.clear();
+                    available.insert(index, release);
+                    changed = true;
+                }
+            }
+            if changed && let Err(error) = progress.send(available.values().cloned().collect()) {
+                crate::application_log::failure("publish_link_check_progress", error);
+            }
+        },
+        move |uri, policy| {
+            let client = client.clone();
+            async move { crate::download_selection::inspect(&client, &uri, policy).await }
+        },
+    )
+    .await?;
     Ok(releases
         .into_iter()
-        .map(|release| release.keep_reachable(&results))
+        .map(|(release, policy)| release.keep_reachable(&results, policy))
         .collect())
 }
 
@@ -298,7 +370,7 @@ fn check_size(expected: Option<u64>, result: Result<u64, String>) -> Result<u64,
     })
 }
 
-/// Results are cached for 24 hours, permanent failures included. Transient
+/// Successes are cached for a day and failures for five minutes. Transient
 /// failures (offline, timeouts, HTTP 429 and 5xx) are not cached. Links on the native CDN
 /// with a published size are trusted without a request.
 pub(crate) async fn check_links(
@@ -313,6 +385,8 @@ pub(crate) async fn check_links(
         database,
         links,
         plain_http,
+        false,
+        |_| {},
         move |uri, policy| {
             let client = client.clone();
             async move { crate::download_selection::inspect(&client, &uri, policy).await }
@@ -326,6 +400,8 @@ async fn check_links_with<F>(
     database: Arc<Database>,
     links: Vec<(String, Option<u64>)>,
     plain_http: PlainHttp,
+    force: bool,
+    mut report: impl FnMut(&LinkResults),
     inspect: impl FnOnce(String, PlainHttp) -> F + Clone + Send + 'static,
 ) -> Result<LinkResults, String>
 where
@@ -333,15 +409,21 @@ where
 {
     let uris: Vec<String> = links.iter().map(|(uri, _)| uri.clone()).collect();
     let read_database = database.clone();
-    let cached = tauri::async_runtime::spawn_blocking(move || load_fresh(&read_database, &uris))
-        .await
-        .map_err(|error| format!("Link cache task failed: {error}"))??;
+    let cached = tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            Ok(LinkResults::new())
+        } else {
+            load_fresh(&read_database, &uris)
+        }
+    })
+    .await
+    .map_err(|error| format!("Link cache task failed: {error}"))??;
     let mut results = LinkResults::new();
     let mut fresh = LinkResults::new();
     let mut pending = Vec::new();
     for (uri, expected) in links {
         // Depends on the job, so it is neither cached nor probed.
-        if plain_http == PlainHttp::Refused && !uri.starts_with("https://") {
+        if !permits_link(&uri, plain_http) {
             results.insert(uri, Err(ResolveError::Insecure.to_string()));
         } else if let (true, Some(size)) = (crate::download_selection::native_cdn(&uri), expected) {
             results.insert(uri, Ok(size));
@@ -351,6 +433,7 @@ where
             pending.push((uri, expected));
         }
     }
+    report(&results);
     let mut pending = pending.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
@@ -361,7 +444,12 @@ where
             let probes = probes.clone();
             let inspect = inspect.clone();
             tasks.spawn(async move {
-                let outcome = probes.run((uri.clone(), plain_http), inspect).await?;
+                let policy = if permits_link(&uri, PlainHttp::Refused) {
+                    PlainHttp::Refused
+                } else {
+                    plain_http
+                };
+                let outcome = probes.run((uri.clone(), policy), inspect).await?;
                 Ok::<_, String>((uri, expected, outcome))
             });
         }
@@ -374,6 +462,7 @@ where
             fresh.insert(uri.clone(), result.clone());
         }
         results.insert(uri, check_size(expected, result));
+        report(&results);
     }
     if !fresh.is_empty() {
         tauri::async_runtime::spawn_blocking(move || store(&database, &fresh))
@@ -416,6 +505,8 @@ mod tests {
     fn releases_keep_only_reachable_links_and_fall_back_to_their_size() {
         let release = |size_bytes, uris: &[&str]| ReleaseLinks {
             source_id: "source".into(),
+            release_id: None,
+            errors: Vec::new(),
             url: "https://example.test/a.zip".into(),
             version: "1".into(),
             size_bytes,
@@ -432,26 +523,22 @@ mod tests {
             "https://a.test/3",
             "https://a.test/4",
         ];
-        assert_eq!(
-            release(None, &all).keep_reachable(&results),
-            release(Some(20), &["https://a.test/2", "https://a.test/3"])
-        );
-        assert_eq!(
-            release(Some(5), &all).keep_reachable(&results).size_bytes,
-            Some(5)
-        );
-        assert_eq!(
-            release(None, &["https://a.test/1"]).keep_reachable(&results),
-            release(None, &[])
-        );
+        let available = release(None, &all).keep_reachable(&results, PlainHttp::Refused);
+        assert_eq!(available.uris, vec!["https://a.test/2", "https://a.test/3"]);
+        assert_eq!(available.size_bytes, Some(20));
+        assert_eq!(available.errors.len(), 2);
+
+        let other_release = release(Some(30), &all).keep_reachable(&results, PlainHttp::Refused);
+        assert_eq!(other_release.uris, vec!["https://a.test/3"]);
+        assert_eq!(other_release.size_bytes, Some(30));
     }
 
     #[test]
     fn freshness_expires_after_a_day_and_rejects_future_timestamps() {
-        assert!(is_fresh(100, 100));
-        assert!(is_fresh(100, 100 + TTL_SECONDS - 1));
-        assert!(!is_fresh(100, 100 + TTL_SECONDS));
-        assert!(!is_fresh(101, 100));
+        assert!(is_fresh(100, 100, TTL_SECONDS));
+        assert!(is_fresh(100, 100 + TTL_SECONDS - 1, TTL_SECONDS));
+        assert!(!is_fresh(100, 100 + TTL_SECONDS, TTL_SECONDS));
+        assert!(!is_fresh(101, 100, TTL_SECONDS));
     }
 
     #[test]
@@ -481,6 +568,21 @@ mod tests {
             cached_size(&database, "https://example.test/b.zip").unwrap(),
             None
         );
+        clear_failures(&database).unwrap();
+        let loaded = load_fresh(
+            &database,
+            &[
+                "https://example.test/a.zip".into(),
+                "https://example.test/b.zip".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(!is_fresh(
+            100,
+            100 + NEGATIVE_TTL_SECONDS,
+            NEGATIVE_TTL_SECONDS
+        ));
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -72,6 +72,6 @@ export function removeSource(id: string): Promise<boolean> {
   return changeSource(() => removeDownloadSource(id), sourceActionError);
 }
 
-export async function refreshSource(): Promise<void> {
-  await changeSource(refreshLegioSource, sourceRefreshError);
+export async function refreshSource(sourceId?: string): Promise<void> {
+  await changeSource(() => refreshLegioSource(sourceId), sourceRefreshError);
 }

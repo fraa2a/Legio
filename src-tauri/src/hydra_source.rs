@@ -146,17 +146,18 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<HydraSource, String> {
             continue;
         }
         let mut links = HashSet::new();
-        let original_count = entry.uris.len();
-        entry
-            .uris
-            .retain(|uri| crate::download_selection::supported(uri) && links.insert(uri.clone()));
-        source.diagnostics.unsupported += original_count - entry.uris.len();
-        if entry.uris.is_empty() {
-            continue;
-        }
+        entry.uris.retain(|uri| {
+            if !links.insert(uri.clone()) {
+                return false;
+            }
+            if !crate::download_selection::supported(uri) {
+                source.diagnostics.unsupported += 1;
+            }
+            valid_uri(uri)
+        });
         let mut stable_uris = entry.uris.clone();
         stable_uris.sort();
-        if seen.insert((entry.title.clone(), stable_uris)) {
+        if seen.insert((entry.title.clone(), entry.upload_date.clone(), stable_uris)) {
             source.downloads.push(entry);
         }
     }
@@ -190,7 +191,7 @@ mod tests {
     #[test]
     fn partial_import_reports_invalid_records_without_discarding_valid_ones() {
         let source = parse(br#"{"name":"Public","downloads":[{"title":"Portal","uris":["https://example.test/file.zip"]},{"title":"Invalid","uris":["file:///etc/passwd"]},{"title":"Paid","uris":["https://real-debrid.com/d/test"]}]}"#).unwrap();
-        assert_eq!(source.downloads.len(), 1);
+        assert_eq!(source.downloads.len(), 2);
         assert_eq!(source.diagnostics.rejected, 1);
         assert_eq!(source.diagnostics.unsupported, 1);
     }
@@ -211,13 +212,15 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_only_entries_are_omitted_and_valid_mirrors_keep_json_order() {
+    fn unsupported_links_are_preserved_for_diagnostics() {
         let source = parse(br#"{"name":"SteamGG","downloads":[{"title":"Hidden","uris":["https://datanodes.to/a","https://vikingfile.com/f/a","https://filekeeper.net/a/game.zip","https://akirabox.com/a/file"]},{"title":"Visible","uris":["magnet:?xt=urn:btih:abc","https://example.test/first.zip","https://gofile.io/d/second","file:///wrong"]}]}"#).unwrap();
-        assert_eq!(source.downloads.len(), 1);
-        assert_eq!(source.downloads[0].title, "Visible");
+        assert_eq!(source.downloads.len(), 2);
+        assert_eq!(source.downloads[1].title, "Visible");
+        assert_eq!(source.diagnostics.unsupported, 6);
         assert_eq!(
-            source.downloads[0].uris,
+            source.downloads[1].uris,
             vec![
+                "magnet:?xt=urn:btih:abc",
                 "https://example.test/first.zip",
                 "https://gofile.io/d/second"
             ]

@@ -88,8 +88,8 @@ export function listDownloads(): Promise<DownloadQueueSnapshot> {
   return invoke<DownloadQueueSnapshot>("list_downloads");
 }
 
-export function queueDownload(steamAppId: number, downloadUrl: string, releaseVersion: string, acceptUnverified: boolean, sourceId?: string | null, preferredUri?: string | null, libraryId?: string | null): Promise<DownloadJob> {
-  return invoke<DownloadJob>("queue_download", { steamAppId, downloadUrl, releaseVersion, acceptUnverified, ...(sourceId ? { sourceId } : {}), ...(preferredUri ? { preferredUri } : {}), ...(libraryId ? { libraryId } : {}) });
+export function queueDownload(steamAppId: number, downloadUrl: string, releaseVersion: string, acceptUnverified: boolean, sourceId?: string | null, preferredUri?: string | null, libraryId?: string | null, releaseId?: string | null): Promise<DownloadJob> {
+  return invoke<DownloadJob>("queue_download", { steamAppId, downloadUrl, releaseVersion, acceptUnverified, ...(sourceId ? { sourceId } : {}), ...(preferredUri ? { preferredUri } : {}), ...(libraryId ? { libraryId } : {}), ...(releaseId ? { releaseId } : {}) });
 }
 
 export function forecastDownloadSpace(sizeBytes: number | null, libraryId: string | null): Promise<SpaceForecast> {

@@ -37,6 +37,7 @@ impl DownloadOffer {
         url: &str,
         version: &str,
         source_id: Option<&str>,
+        release_id: Option<&str>,
         accept_unverified: bool,
     ) -> Result<Self, String> {
         Self::resolve_in(
@@ -45,6 +46,7 @@ impl DownloadOffer {
             url,
             version,
             source_id,
+            release_id,
             accept_unverified,
         )
     }
@@ -55,10 +57,11 @@ impl DownloadOffer {
         url: &str,
         version: &str,
         source_id: Option<&str>,
+        release_id: Option<&str>,
         accept_unverified: bool,
     ) -> Result<Self, String> {
         let (source_id, entry, verified) =
-            find_download_in(origins, app_id, url, version, source_id)?;
+            find_download_in(origins, app_id, url, version, source_id, release_id)?;
         if !verified && !accept_unverified {
             return Err("Confirm the unverified source before downloading".to_owned());
         }
@@ -130,8 +133,7 @@ impl DownloadOffer {
         self.entry.download.sha256.as_deref()
     }
 
-    /// Keeps the links the host check accepted, in order, and records the
-    /// first one. Fails with the first check error when none is usable.
+    /// Record the first available mirror and keep untested mirrors for fallback.
     pub(crate) fn keep_checked(&mut self, checked: &LinkResults) -> Result<(), String> {
         let mut first_error = None;
         let mut usable = Vec::new();
@@ -151,7 +153,8 @@ impl DownloadOffer {
         };
         self.entry.download.url = uri.clone();
         self.checked_size = Some(*size);
-        self.links = usable.into_iter().map(|(uri, _)| uri).collect();
+        self.links
+            .retain(|uri| !checked.get(uri).is_some_and(Result::is_err));
         Ok(())
     }
 
