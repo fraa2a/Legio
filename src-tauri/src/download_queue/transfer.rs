@@ -283,7 +283,6 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
     let mut first_attempt = true;
     while let Some(uri) = plan.current().map(str::to_owned) {
         let mut retry_delay = Duration::from_millis(250);
-        let mut skip = false;
         if *stopped.borrow() {
             return Err(TransferError::Stopped);
         }
@@ -315,14 +314,13 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
                 if let TransferError::RateLimited { delay, .. } = &error {
                     retry_delay = *delay;
                 }
-                skip = matches!(error, TransferError::Unavailable(_));
+                if matches!(error, TransferError::Unavailable(_)) {
+                    plan.skip();
+                } else {
+                    plan.fail();
+                }
                 failure = error.to_string();
             }
-        }
-        if skip {
-            plan.skip();
-        } else {
-            plan.fail();
         }
         context.recorder.save_links(&current, &plan, false).await?;
         if plan.current().is_some() {

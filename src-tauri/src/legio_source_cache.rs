@@ -752,7 +752,7 @@ pub async fn refresh_source(
         if let Some(id) = source_id {
             sources.retain(|row| row.id == id);
             if sources.is_empty() {
-                return Err("Download source is unavailable".into());
+                return Err("Download source is unavailable".to_owned());
             }
         }
         Ok(sources)
