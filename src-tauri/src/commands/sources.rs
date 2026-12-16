@@ -42,6 +42,15 @@ pub async fn assign_source_title(
 }
 
 #[tauri::command]
+pub async fn remove_source_title(
+    app: AppHandle,
+    source_id: String,
+    title: String,
+) -> Result<SourceSnapshot, String> {
+    legio_source_cache::remove_title(app, source_id, title).await
+}
+
+#[tauri::command]
 pub async fn refresh_legio_source(
     app: AppHandle,
     state: State<'_, NetworkState>,

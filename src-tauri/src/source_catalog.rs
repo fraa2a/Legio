@@ -45,7 +45,11 @@ impl SourceCatalog {
         })
     }
 
-    pub(crate) fn unidentified_titles(&self, limit: usize) -> Vec<String> {
+    pub(crate) fn unidentified_titles(
+        &self,
+        manual_titles: &[String],
+        limit: usize,
+    ) -> Vec<String> {
         let Some(raw) = &self.raw_hydra else {
             return Vec::new();
         };
@@ -54,6 +58,7 @@ impl SourceCatalog {
             .iter()
             .filter(|entry| {
                 !self.matches.contains_key(&entry.title)
+                    && manual_titles.binary_search(&entry.title).is_err()
                     && entry
                         .uris
                         .iter()
@@ -67,13 +72,30 @@ impl SourceCatalog {
 
     pub(crate) fn apply_overrides(mut self, overrides: HashMap<String, u32>) -> Self {
         if let Some(raw) = self.raw_hydra.take() {
-            self.matches.extend(overrides);
-            let mut catalog = from_hydra(raw, &[], self.matches);
+            let mut effective = self.matches.clone();
+            effective.extend(overrides);
+            let mut catalog = from_hydra(raw, &[], effective);
+            // Refresh reuses automatic matches. Overrides belong to the separate SQLite table.
+            catalog.matches = self.matches;
             catalog.diagnostics.reasons = self.diagnostics.reasons;
             catalog
         } else {
             self
         }
+    }
+
+    pub(crate) fn link_uris(&self) -> impl Iterator<Item = &str> {
+        self.candidates
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .chain(
+                self.manifest
+                    .verified
+                    .iter()
+                    .chain(&self.manifest.unverified)
+                    .map(|entry| entry.download.url.as_str()),
+            )
     }
 
     pub(crate) fn native(mut manifest: Manifest) -> Self {

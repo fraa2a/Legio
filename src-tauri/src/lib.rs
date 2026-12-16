@@ -427,6 +427,7 @@ fn run_application(
             commands::get_legio_source,
             commands::check_game_links,
             commands::assign_source_title,
+            commands::remove_source_title,
             commands::add_download_source,
             commands::add_local_download_source,
             commands::remove_download_source,

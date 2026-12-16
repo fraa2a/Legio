@@ -198,6 +198,7 @@ pub(crate) fn enqueue(
         .or(crate::link_check::cached_size(
             database,
             &entry.download.url,
+            crate::download_resolver::PlainHttp::for_hash(offer.sha256()),
         )?)
         .or(entry.download.size_bytes)
         .filter(|size| *size > 0)

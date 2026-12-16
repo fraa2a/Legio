@@ -16,7 +16,7 @@ function fixture(name, invoke, listen = async () => () => {}) {
   return createModuleLoader({
     "src/lib/stores/game-updates": dataModule("export const gameUpdates = { reload: async () => {}, load: async () => {} };"),
     "src/lib/i18n": dataModule("export const t = value => value;"),
-    "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.${name}.invoke(...args);`),
+    "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.${name}.invoke(...args); export class Channel { constructor(onmessage) { this.onmessage = onmessage; } }`),
     "@tauri-apps/api/event": dataModule(`export const listen = (...args) => globalThis.${name}.listen(...args);`),
     "src/lib/services/catalog": dataModule(`export const invalidateCatalogAvailability = () => { globalThis.${name}.invalidations++; };`),
     "src/lib/stores/navigation": dataModule(`export const openSettings = section => globalThis.${name}.sections.push(section);`),
@@ -108,3 +108,31 @@ test("theme links queue a profile for confirmation and never open the sources pa
   assert.equal(get(links.currentThemeLink), null);
 });
 
+
+test("link checks deliver progress and allow one explicit forced invocation", async () => {
+  const calls = [];
+  const found = [{ sourceId: "one", uris: ["https://example.invalid/game.zip"] }];
+  const { load } = fixture("sourceLinkChecks", async (command, args) => {
+    calls.push([command, args.steamAppId, args.force]);
+    args.progress.onmessage(found);
+    return found;
+  });
+  const { checkGameLinks } = await import(await load("src/lib/services/legio-source.ts"));
+  const progress = [];
+  assert.deepEqual(await checkGameLinks(400, true, (links) => progress.push(links)), found);
+  assert.deepEqual(await checkGameLinks(400, false, (links) => progress.push(links)), found);
+  assert.deepEqual(calls, [["check_game_links", 400, true], ["check_game_links", 400, false]]);
+  assert.deepEqual(progress, [found, found]);
+});
+
+test("removing a manual title match keeps the source installed", async () => {
+  const calls = [];
+  const { load } = fixture("sourceManualRemoval", async (command, args) => {
+    calls.push([command, args]);
+    return installed;
+  });
+  const store = await import(await load("src/lib/stores/source.ts"));
+  assert.equal(await store.removeTitle("one", "Portal"), true);
+  assert.deepEqual(calls, [["remove_source_title", { sourceId: "one", title: "Portal" }]]);
+  assert.equal(get(store.source).data.sources.length, 1);
+});

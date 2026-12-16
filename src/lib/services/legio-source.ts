@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { AppearanceProfile } from "./appearance";
@@ -50,7 +51,6 @@ export interface ReleaseLinks {
 }
 
 export async function checkGameLinks(steamAppId: number, force: boolean, onProgress: (links: ReleaseLinks[]) => void): Promise<ReleaseLinks[]> {
-  const { Channel } = await import("@tauri-apps/api/core");
   const progress = new Channel<ReleaseLinks[]>(onProgress);
   return invoke<ReleaseLinks[]>("check_game_links", { steamAppId, force, progress });
 }
@@ -64,6 +64,7 @@ export interface InstalledSource {
   warning: string | null;
   gameCount: number;
   unidentifiedTitles?: string[];
+  manualTitles?: string[];
   supportGameUpdates?: boolean;
   name: string;
   format?: "legio" | "hydra";
@@ -72,6 +73,10 @@ export interface InstalledSource {
 
 export function assignSourceTitle(sourceId: string, title: string, steamAppId: number): Promise<SourceSnapshot> {
   return invoke<SourceSnapshot>("assign_source_title", { sourceId, title, steamAppId });
+}
+
+export function removeSourceTitle(sourceId: string, title: string): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("remove_source_title", { sourceId, title });
 }
 
 export function addDownloadSource(url: string): Promise<SourceSnapshot> {

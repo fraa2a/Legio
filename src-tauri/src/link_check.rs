@@ -2,7 +2,7 @@ use crate::database::{Database, database_error, now_seconds};
 use crate::download_resolver::{PlainHttp, ResolveError};
 use rusqlite::{OptionalExtension, params};
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     future::Future,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
@@ -15,6 +15,7 @@ const CONCURRENCY: usize = 4;
 pub(crate) type LinkResults = BTreeMap<String, Result<u64, String>>;
 
 type ProbeKey = (String, PlainHttp);
+type ProbeResults = HashMap<ProbeKey, Result<u64, String>>;
 type ProbeOutcome = (Result<u64, String>, bool);
 type PendingProbes = HashMap<Arc<ProbeKey>, PendingProbe>;
 
@@ -133,25 +134,55 @@ fn is_fresh(checked_at: i64, current_time: i64, ttl: i64) -> bool {
     checked_at <= current_time && current_time.saturating_sub(checked_at) < ttl
 }
 
-pub(crate) fn clear_failures(database: &Database) -> Result<(), String> {
+// Older URL-only cache entries have no trustworthy policy and are ignored.
+fn cache_key(uri: &str, policy: PlainHttp) -> String {
+    let namespace = match policy {
+        PlainHttp::Allowed => "http-allowed:",
+        PlainHttp::Refused => "https-only:",
+    };
+    format!("{namespace}{uri}")
+}
+
+pub(crate) fn clear_failures(
+    database: &Database,
+    uris: Option<&HashSet<&str>>,
+) -> Result<(), String> {
     database.with_connection(|connection| {
-        connection
-            .execute("DELETE FROM link_checks WHERE size_bytes IS NULL", [])
-            .map_err(database_error)?;
+        if let Some(uris) = uris {
+            let tx = connection.unchecked_transaction().map_err(database_error)?;
+            {
+                let mut delete = tx
+                    .prepare("DELETE FROM link_checks WHERE url IN (?1, ?2) AND size_bytes IS NULL")
+                    .map_err(database_error)?;
+                for uri in uris {
+                    delete
+                        .execute([
+                            cache_key(uri, PlainHttp::Allowed),
+                            cache_key(uri, PlainHttp::Refused),
+                        ])
+                        .map_err(database_error)?;
+                }
+            }
+            tx.commit().map_err(database_error)?;
+        } else {
+            connection
+                .execute("DELETE FROM link_checks WHERE size_bytes IS NULL", [])
+                .map_err(database_error)?;
+        }
         Ok(())
     })
 }
 
-fn load_fresh(database: &Database, uris: &[String]) -> Result<LinkResults, String> {
+fn load_fresh(database: &Database, keys: &[ProbeKey]) -> Result<ProbeResults, String> {
     let current_time = now_seconds()?;
     database.with_connection(|connection| {
         let mut statement = connection
             .prepare("SELECT size_bytes, error, checked_at FROM link_checks WHERE url = ?1")
             .map_err(database_error)?;
-        let mut found = LinkResults::new();
-        for uri in uris {
+        let mut found = ProbeResults::new();
+        for (uri, policy) in keys {
             let row = statement
-                .query_row([uri], |row| {
+                .query_row([cache_key(uri, *policy)], |row| {
                     Ok((
                         row.get::<_, Option<i64>>(0)?,
                         row.get::<_, Option<String>>(1)?,
@@ -175,16 +206,16 @@ fn load_fresh(database: &Database, uris: &[String]) -> Result<LinkResults, Strin
                 Some(size) => Ok(size),
                 None => Err(error.unwrap_or_else(|| "The download link is unavailable".into())),
             };
-            found.insert(uri.clone(), result);
+            found.insert((uri.clone(), *policy), result);
         }
         Ok(found)
     })
 }
 
-fn store(database: &Database, results: &LinkResults) -> Result<(), String> {
+fn store(database: &Database, results: &ProbeResults) -> Result<(), String> {
     let current_time = now_seconds()?;
     database.with_connection(|connection| {
-        for (uri, result) in results {
+        for ((uri, policy), result) in results {
             let (size, error) = match result {
                 Ok(size) => (i64::try_from(*size).ok(), None),
                 Err(error) => (None, Some(error.as_str())),
@@ -193,7 +224,7 @@ fn store(database: &Database, results: &LinkResults) -> Result<(), String> {
                 .execute(
                     "INSERT INTO link_checks (url, size_bytes, error, checked_at) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(url) DO UPDATE SET size_bytes = ?2, error = ?3, checked_at = ?4",
-                    params![uri, size, error, current_time],
+                    params![cache_key(uri, *policy), size, error, current_time],
                 )
                 .map_err(database_error)?;
         }
@@ -201,9 +232,14 @@ fn store(database: &Database, results: &LinkResults) -> Result<(), String> {
     })
 }
 
-pub(crate) fn cached_size(database: &Database, uri: &str) -> Result<Option<u64>, String> {
-    Ok(load_fresh(database, &[uri.to_owned()])?
-        .remove(uri)
+pub(crate) fn cached_size(
+    database: &Database,
+    uri: &str,
+    policy: PlainHttp,
+) -> Result<Option<u64>, String> {
+    let key = (uri.to_owned(), policy);
+    Ok(load_fresh(database, std::slice::from_ref(&key))?
+        .remove(&key)
         .and_then(Result::ok))
 }
 
@@ -221,7 +257,7 @@ pub struct ReleaseLinks {
 }
 
 impl ReleaseLinks {
-    fn keep_reachable(mut self, results: &LinkResults, policy: PlainHttp) -> Self {
+    fn keep_reachable(mut self, results: &ProbeResults, policy: PlainHttp) -> Self {
         let expected = self.size_bytes;
         let mut first_size = None;
         self.uris.retain(|uri| {
@@ -235,7 +271,7 @@ impl ReleaseLinks {
                 check_size(
                     expected,
                     results
-                        .get(uri)
+                        .get(&(uri.clone(), policy))
                         .cloned()
                         .unwrap_or_else(|| Err("The download link could not be checked".into())),
                 )
@@ -276,7 +312,8 @@ pub(crate) async fn check_game(
         .shared_database()?;
     let read_database = database.clone();
     let (links, releases) = tauri::async_runtime::spawn_blocking(move || {
-        let mut links = BTreeMap::new();
+        let mut links = Vec::new();
+        let mut seen = HashSet::new();
         let mut releases = Vec::new();
         for row in crate::legio_source_cache::cached_rows(&read_database)?.iter() {
             for entry in row.manifest.verified.iter().chain(&row.manifest.unverified) {
@@ -295,8 +332,11 @@ pub(crate) async fn check_game(
                         && !(crate::download_selection::native_cdn(uri)
                             && entry.download.size_bytes.is_some())
                     {
-                        // Only the raw host size is shared across releases.
-                        links.insert(uri.clone(), None);
+                        // A shared URL can require two checks under different HTTP policies.
+                        let key = (uri.clone(), policy);
+                        if seen.insert(key.clone()) {
+                            links.push((key, None));
+                        }
                     }
                 }
                 releases.push((
@@ -318,18 +358,17 @@ pub(crate) async fn check_game(
     .await
     .map_err(|error| format!("Source cache task failed: {error}"))??;
     let client = crate::download_resolver::client()?;
-    let mut by_uri = HashMap::<&str, Vec<usize>>::new();
-    for (index, (release, _)) in releases.iter().enumerate() {
+    let mut by_uri = HashMap::<(&str, PlainHttp), Vec<usize>>::new();
+    for (index, (release, policy)) in releases.iter().enumerate() {
         for uri in &release.uris {
-            by_uri.entry(uri).or_default().push(index);
+            by_uri.entry((uri, *policy)).or_default().push(index);
         }
     }
     let mut available = vec![false; releases.len()];
     let results = check_links_with(
         &IN_FLIGHT,
         database,
-        links.into_iter().collect(),
-        PlainHttp::Allowed,
+        links,
         force,
         |uri, results| {
             let mut delta = Vec::new();
@@ -345,9 +384,9 @@ pub(crate) async fn check_game(
                     available[index] = true;
                 }
             };
-            if let Some(uri) = uri {
-                if results.get(uri).is_some_and(Result::is_ok) {
-                    for &index in by_uri.get(uri).into_iter().flatten() {
+            if let Some(key) = uri {
+                if results.get(key).is_some_and(Result::is_ok) {
+                    for &index in by_uri.get(&(key.0.as_str(), key.1)).into_iter().flatten() {
                         consider(index);
                     }
                 }
@@ -374,7 +413,11 @@ pub(crate) async fn check_game(
 
 #[cfg(test)]
 pub(crate) fn store_for_test(database: &Database, uri: &str, size: u64) {
-    store(database, &LinkResults::from([(uri.to_owned(), Ok(size))])).unwrap();
+    store(
+        database,
+        &ProbeResults::from([((uri.to_owned(), PlainHttp::Refused), Ok(size))]),
+    )
+    .unwrap();
 }
 
 fn check_size(expected: Option<u64>, result: Result<u64, String>) -> Result<u64, String> {
@@ -400,8 +443,10 @@ pub(crate) async fn check_links(
     check_links_with(
         &IN_FLIGHT,
         database,
-        links,
-        plain_http,
+        links
+            .into_iter()
+            .map(|(uri, size)| ((uri, plain_http), size))
+            .collect(),
         false,
         |_, _| {},
         move |uri, policy| {
@@ -410,21 +455,26 @@ pub(crate) async fn check_links(
         },
     )
     .await
+    .map(|results| {
+        results
+            .into_iter()
+            .map(|((uri, _), result)| (uri, result))
+            .collect()
+    })
 }
 
 async fn check_links_with<F>(
     probes: &InFlightProbes,
     database: Arc<Database>,
-    links: Vec<(String, Option<u64>)>,
-    plain_http: PlainHttp,
+    links: Vec<(ProbeKey, Option<u64>)>,
     force: bool,
-    mut report: impl FnMut(Option<&str>, &LinkResults),
+    mut report: impl FnMut(Option<&ProbeKey>, &ProbeResults),
     inspect: impl FnOnce(String, PlainHttp) -> F + Clone + Send + 'static,
-) -> Result<LinkResults, String>
+) -> Result<ProbeResults, String>
 where
     F: Future<Output = Result<u64, ResolveError>> + Send + 'static,
 {
-    let uris: Vec<String> = links.iter().map(|(uri, _)| uri.clone()).collect();
+    let keys: Vec<_> = links.iter().map(|(key, _)| key.clone()).collect();
     let read_database = database.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || {
         if force {
@@ -432,30 +482,32 @@ where
                 let mut statement = connection
                     .prepare("DELETE FROM link_checks WHERE url = ?1")
                     .map_err(database_error)?;
-                for uri in &uris {
-                    statement.execute([uri]).map_err(database_error)?;
+                for (uri, policy) in &keys {
+                    statement
+                        .execute([cache_key(uri, *policy)])
+                        .map_err(database_error)?;
                 }
-                Ok(LinkResults::new())
+                Ok(ProbeResults::new())
             })
         } else {
-            load_fresh(&read_database, &uris)
+            load_fresh(&read_database, &keys)
         }
     })
     .await
     .map_err(|error| format!("Link cache task failed: {error}"))??;
-    let mut results = LinkResults::new();
-    let mut fresh = LinkResults::new();
+    let mut results = ProbeResults::new();
+    let mut fresh = ProbeResults::new();
     let mut pending = Vec::new();
-    for (uri, expected) in links {
-        // Depends on the job, so it is neither cached nor probed.
-        if !permits_link(&uri, plain_http) {
-            results.insert(uri, Err(ResolveError::Insecure.to_string()));
-        } else if let (true, Some(size)) = (crate::download_selection::native_cdn(&uri), expected) {
-            results.insert(uri, Ok(size));
-        } else if let Some(result) = cached.get(&uri) {
-            results.insert(uri, check_size(expected, result.clone()));
+    for (key, expected) in links {
+        let (uri, policy) = &key;
+        if !permits_link(uri, *policy) {
+            results.insert(key, Err(ResolveError::Insecure.to_string()));
+        } else if let (true, Some(size)) = (crate::download_selection::native_cdn(uri), expected) {
+            results.insert(key, Ok(size));
+        } else if let Some(result) = cached.get(&key) {
+            results.insert(key, check_size(expected, result.clone()));
         } else {
-            pending.push((uri, expected));
+            pending.push((key, expected));
         }
     }
     report(None, &results);
@@ -463,31 +515,26 @@ where
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         while tasks.len() < CONCURRENCY {
-            let Some((uri, expected)) = pending.next() else {
+            let Some((key, expected)) = pending.next() else {
                 break;
             };
             let probes = probes.clone();
             let inspect = inspect.clone();
             tasks.spawn(async move {
-                let policy = if permits_link(&uri, PlainHttp::Refused) {
-                    PlainHttp::Refused
-                } else {
-                    plain_http
-                };
-                let outcome = probes.run((uri.clone(), policy), inspect).await?;
-                Ok::<_, String>((uri, expected, outcome))
+                let outcome = probes.run(key.clone(), inspect).await?;
+                Ok::<_, String>((key, expected, outcome))
             });
         }
         let Some(joined) = tasks.join_next().await else {
             break;
         };
-        let (uri, expected, (result, cacheable)) =
+        let (key, expected, (result, cacheable)) =
             joined.map_err(|error| format!("Link check task failed: {error}"))??;
         if cacheable {
-            fresh.insert(uri.clone(), result.clone());
+            fresh.insert(key.clone(), result.clone());
         }
-        results.insert(uri.clone(), check_size(expected, result));
-        report(Some(&uri), &results);
+        results.insert(key.clone(), check_size(expected, result));
+        report(Some(&key), &results);
     }
     if !fresh.is_empty() {
         tauri::async_runtime::spawn_blocking(move || store(&database, &fresh))
@@ -537,10 +584,13 @@ mod tests {
             size_bytes,
             uris: uris.iter().map(|uri| (*uri).to_owned()).collect(),
         };
-        let results = LinkResults::from([
-            ("https://a.test/1".to_owned(), Err("HTTP 404".to_owned())),
-            ("https://a.test/2".to_owned(), Ok(20)),
-            ("https://a.test/3".to_owned(), Ok(30)),
+        let results = ProbeResults::from([
+            (
+                ("https://a.test/1".into(), PlainHttp::Refused),
+                Err("HTTP 404".into()),
+            ),
+            (("https://a.test/2".into(), PlainHttp::Refused), Ok(20)),
+            (("https://a.test/3".into(), PlainHttp::Refused), Ok(30)),
         ]);
         let all = [
             "https://a.test/1",
@@ -567,47 +617,71 @@ mod tests {
     }
 
     #[test]
-    fn stores_successes_and_failures_for_reuse() {
+    fn caches_each_http_policy_separately_and_clears_only_selected_failures() {
         let (directory, database) = database();
-        let mut results = LinkResults::new();
-        results.insert("https://example.test/a.zip".into(), Ok(123));
-        results.insert("https://example.test/b.zip".into(), Err("HTTP 404".into()));
+        let uri = "https://example.test/a.zip";
+        let other_uri = "https://example.test/b.zip";
+        let allowed = (uri.into(), PlainHttp::Allowed);
+        let refused = (uri.into(), PlainHttp::Refused);
+        let other = (other_uri.into(), PlainHttp::Refused);
+        let results = ProbeResults::from([
+            (allowed.clone(), Ok(123)),
+            (refused.clone(), Err("HTTP 404".into())),
+            (other.clone(), Err("HTTP 403".into())),
+        ]);
         store(&database, &results).unwrap();
-        let loaded = load_fresh(
-            &database,
-            &[
-                "https://example.test/a.zip".into(),
-                "https://example.test/b.zip".into(),
-                "https://example.test/c.zip".into(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded["https://example.test/a.zip"], Ok(123));
-        assert_eq!(loaded["https://example.test/b.zip"], Err("HTTP 404".into()));
+        let keys = [allowed.clone(), refused.clone(), other.clone()];
+        assert_eq!(load_fresh(&database, &keys).unwrap(), results);
         assert_eq!(
-            cached_size(&database, "https://example.test/a.zip").unwrap(),
+            cached_size(&database, uri, PlainHttp::Allowed).unwrap(),
             Some(123)
         );
         assert_eq!(
-            cached_size(&database, "https://example.test/b.zip").unwrap(),
+            cached_size(&database, uri, PlainHttp::Refused).unwrap(),
             None
         );
-        clear_failures(&database).unwrap();
-        let loaded = load_fresh(
-            &database,
-            &[
-                "https://example.test/a.zip".into(),
-                "https://example.test/b.zip".into(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(loaded.len(), 1);
+
+        clear_failures(&database, Some(&HashSet::from([uri]))).unwrap();
+        let loaded = load_fresh(&database, &keys).unwrap();
+        assert_eq!(loaded.get(&allowed), Some(&Ok(123)));
+        assert!(!loaded.contains_key(&refused));
+        assert_eq!(loaded.get(&other), results.get(&other));
+        clear_failures(&database, None).unwrap();
+        assert_eq!(load_fresh(&database, &keys).unwrap().len(), 1);
         assert!(!is_fresh(
             100,
             100 + NEGATIVE_TTL_SECONDS,
             NEGATIVE_TTL_SECONDS
         ));
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn https_probes_preserve_the_release_policy() {
+        let (directory, database) = database();
+        let database = Arc::new(database);
+        let uri = "https://example.test/a.zip".to_owned();
+        let allowed = (uri.clone(), PlainHttp::Allowed);
+        let refused = (uri, PlainHttp::Refused);
+        let probes = InFlightProbes::default();
+        let checked = check_links_with(
+            &probes,
+            database.clone(),
+            vec![(allowed.clone(), None), (refused.clone(), None)],
+            false,
+            |_, _| {},
+            |_, policy| async move {
+                match policy {
+                    PlainHttp::Allowed => Ok(123),
+                    PlainHttp::Refused => Err(ResolveError::Insecure),
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(checked[&allowed], Ok(123));
+        assert!(checked[&refused].is_err());
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

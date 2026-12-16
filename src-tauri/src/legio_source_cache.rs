@@ -32,6 +32,7 @@ pub struct InstalledSource {
     pub format: SourceFormat,
     pub diagnostics: crate::hydra_source::ImportDiagnostics,
     pub unidentified_titles: Vec<String>,
+    pub manual_titles: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +63,7 @@ pub(crate) struct SourceRow {
     pub url: String,
     pub manifest: Arc<Manifest>,
     pub catalog: Arc<SourceCatalog>,
+    manual_titles: Vec<String>,
     pub fetched_at: i64,
     pub warning: Option<String>,
 }
@@ -126,15 +128,20 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
                     (catalog, Some(warning))
                 }
             };
-            let catalog = match overrides.remove(&id) {
-                Some(overrides) => catalog.apply_overrides(overrides),
-                None => catalog,
+            let (catalog, manual_titles) = match overrides.remove(&id) {
+                Some(overrides) => {
+                    let mut titles: Vec<_> = overrides.keys().cloned().collect();
+                    titles.sort();
+                    (catalog.apply_overrides(overrides), titles)
+                }
+                None => (catalog, Vec::new()),
             };
             Ok(SourceRow {
                 id,
                 url,
                 manifest: Arc::new(catalog.manifest.clone()),
                 catalog: Arc::new(catalog),
+                manual_titles,
                 fetched_at,
                 warning,
             })
@@ -300,7 +307,8 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
             }),
             format: row.catalog.format,
             diagnostics: row.catalog.diagnostics.clone(),
-            unidentified_titles: row.catalog.unidentified_titles(30),
+            unidentified_titles: row.catalog.unidentified_titles(&row.manual_titles, 30),
+            manual_titles: row.manual_titles.clone(),
         })
         .collect();
     let warning = cache.as_ref().and_then(|cache| cache.warning.clone());
@@ -739,6 +747,38 @@ fn save_title_override(
     Ok(())
 }
 
+pub(crate) async fn remove_title(
+    app: tauri::AppHandle,
+    source_id: String,
+    title: String,
+) -> Result<SourceSnapshot, String> {
+    let database = app.state::<DatabaseState>().shared_database()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_title_override(&database, &source_id, &title)
+    })
+    .await
+    .map_err(|error| format!("Source association task failed: {error}"))??;
+    cached_source(app).await
+}
+
+fn remove_title_override(database: &Database, source_id: &str, title: &str) -> Result<(), String> {
+    let mut cache = database
+        .source_cache
+        .lock()
+        .map_err(|_| "Source cache is unavailable")?;
+    database.with_connection(|connection| {
+        connection
+            .execute(
+                "DELETE FROM source_title_overrides WHERE source_id = ?1 AND title = ?2",
+                rusqlite::params![source_id, title],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    })?;
+    *cache = None;
+    Ok(())
+}
+
 pub async fn refresh_source(
     app: tauri::AppHandle,
     network: &NetworkState,
@@ -746,6 +786,7 @@ pub async fn refresh_source(
     manual: bool,
 ) -> Result<SourceSnapshot, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
+    let refresh_all = source_id.is_none();
     let read_database = database.clone();
     let sources = tauri::async_runtime::spawn_blocking(move || {
         let mut sources = rows(&read_database)?;
@@ -775,6 +816,20 @@ pub async fn refresh_source(
             )
             .await;
             tauri::async_runtime::spawn_blocking(move || {
+                if manual && !refresh_all {
+                    let uris = row
+                        .catalog
+                        .link_uris()
+                        .chain(
+                            fetched
+                                .as_ref()
+                                .ok()
+                                .into_iter()
+                                .flat_map(SourceCatalog::link_uris),
+                        )
+                        .collect();
+                    crate::link_check::clear_failures(&database, Some(&uris))?;
+                }
                 update_catalog(&database, &row.id, fetched, now_seconds()?)
             })
             .await
@@ -784,10 +839,12 @@ pub async fn refresh_source(
     while let Some(result) = tasks.join_next().await {
         result.map_err(|error| format!("Source refresh task failed: {error}"))??;
     }
-    if manual {
-        tauri::async_runtime::spawn_blocking(move || crate::link_check::clear_failures(&database))
-            .await
-            .map_err(|error| format!("Link cache task failed: {error}"))??;
+    if manual && refresh_all {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::link_check::clear_failures(&database, None)
+        })
+        .await
+        .map_err(|error| format!("Link cache task failed: {error}"))??;
     }
     cached_source(app).await
 }
@@ -964,6 +1021,17 @@ mod tests {
         let restored = snapshot(&database, 102).unwrap();
         assert_eq!(restored.manifest.unwrap().unverified[0].steam_app_id, 400);
         assert!(restored.sources[0].unidentified_titles.is_empty());
+        assert_eq!(restored.sources[0].manual_titles, vec!["Unknown release"]);
+        let row = &cached_rows(&database).unwrap()[0];
+        assert!(!row.catalog.matches.contains_key("Unknown release"));
+        remove_title_override(&database, id, "Unknown release").unwrap();
+        let removed = snapshot(&database, 103).unwrap();
+        assert!(removed.manifest.unwrap().unverified.is_empty());
+        assert_eq!(
+            removed.sources[0].unidentified_titles,
+            vec!["Unknown release"]
+        );
+        assert!(removed.sources[0].manual_titles.is_empty());
         remove(&database, id).unwrap();
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();

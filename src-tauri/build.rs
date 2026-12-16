@@ -98,6 +98,7 @@ fn main() {
             "get_legio_source",
             "check_game_links",
             "assign_source_title",
+            "remove_source_title",
             "add_download_source",
             "add_local_download_source",
             "remove_download_source",
