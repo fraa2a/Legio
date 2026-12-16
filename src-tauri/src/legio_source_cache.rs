@@ -978,9 +978,9 @@ mod tests {
         ).unwrap();
         insert_catalog(&database, "https://example.test/source.json", catalog, 100).unwrap();
         let data = snapshot(&database, 101).unwrap();
-        let entries = data.manifest.unwrap().unverified;
-        assert_eq!(entries.len(), 2);
-        for entry in &entries {
+        let manifest = data.manifest.unwrap();
+        assert_eq!(manifest.unverified.len(), 2);
+        for entry in &manifest.unverified {
             let offer = crate::download_queue::DownloadOffer::resolve(
                 &database,
                 400,

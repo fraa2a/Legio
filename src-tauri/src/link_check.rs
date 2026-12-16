@@ -318,27 +318,45 @@ pub(crate) async fn check_game(
     .await
     .map_err(|error| format!("Source cache task failed: {error}"))??;
     let client = crate::download_resolver::client()?;
-    let mut available = BTreeMap::new();
+    let mut by_uri = HashMap::<&str, Vec<usize>>::new();
+    for (index, (release, _)) in releases.iter().enumerate() {
+        for uri in &release.uris {
+            by_uri.entry(uri).or_default().push(index);
+        }
+    }
+    let mut available = vec![false; releases.len()];
     let results = check_links_with(
         &IN_FLIGHT,
         database,
         links.into_iter().collect(),
         PlainHttp::Allowed,
         force,
-        |results| {
-            let mut changed = false;
-            for (index, (release, policy)) in releases.iter().enumerate() {
-                if available.contains_key(&index) {
-                    continue;
+        |uri, results| {
+            let mut delta = Vec::new();
+            let mut consider = |index: usize| {
+                if available[index] {
+                    return;
                 }
+                let (release, policy) = &releases[index];
                 let mut release = release.clone().keep_reachable(results, *policy);
                 if !release.uris.is_empty() {
                     release.errors.clear();
-                    available.insert(index, release);
-                    changed = true;
+                    delta.push(release);
+                    available[index] = true;
                 }
+            };
+            if let Some(uri) = uri {
+                if results.get(uri).is_some_and(Result::is_ok) {
+                    for &index in by_uri.get(uri).into_iter().flatten() {
+                        consider(index);
+                    }
+                }
+            } else {
+                (0..releases.len()).for_each(&mut consider);
             }
-            if changed && let Err(error) = progress.send(available.values().cloned().collect()) {
+            if !delta.is_empty()
+                && let Err(error) = progress.send(delta)
+            {
                 crate::application_log::failure("publish_link_check_progress", error);
             }
         },
@@ -385,7 +403,7 @@ pub(crate) async fn check_links(
         links,
         plain_http,
         false,
-        |_| {},
+        |_, _| {},
         move |uri, policy| {
             let client = client.clone();
             async move { crate::download_selection::inspect(&client, &uri, policy).await }
@@ -400,7 +418,7 @@ async fn check_links_with<F>(
     links: Vec<(String, Option<u64>)>,
     plain_http: PlainHttp,
     force: bool,
-    mut report: impl FnMut(&LinkResults),
+    mut report: impl FnMut(Option<&str>, &LinkResults),
     inspect: impl FnOnce(String, PlainHttp) -> F + Clone + Send + 'static,
 ) -> Result<LinkResults, String>
 where
@@ -440,7 +458,7 @@ where
             pending.push((uri, expected));
         }
     }
-    report(&results);
+    report(None, &results);
     let mut pending = pending.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
@@ -468,8 +486,8 @@ where
         if cacheable {
             fresh.insert(uri.clone(), result.clone());
         }
-        results.insert(uri, check_size(expected, result));
-        report(&results);
+        results.insert(uri.clone(), check_size(expected, result));
+        report(Some(&uri), &results);
     }
     if !fresh.is_empty() {
         tauri::async_runtime::spawn_blocking(move || store(&database, &fresh))

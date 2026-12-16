@@ -62,7 +62,7 @@
     let cancelled = false;
     const force = recheck?.appId === appId;
     checkGameLinks(appId, force, (links) => {
-      if (!cancelled && checkingLinks) releaseLinks = links;
+      if (!cancelled && checkingLinks) releaseLinks = [...(releaseLinks ?? []), ...links];
     }).then(
       (links) => { if (!cancelled) releaseLinks = links; },
       (cause: unknown) => { if (!cancelled) linkError = toMessage(cause); },

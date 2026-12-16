@@ -165,6 +165,12 @@ pub(crate) fn parse_source_with_games<G: AsRef<[(u32, String)]>>(
         return Err("Source exceeds the size limit".into());
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<') {
+        return Err(
+            "The source returned a web page. Use a direct JSON URL or import a local JSON file."
+                .into(),
+        );
+    }
     if is_native_schema(bytes)? {
         return parse_native(bytes);
     }
@@ -455,6 +461,17 @@ mod tests {
             source.manifest.unverified[1].id
         );
         assert_eq!(source.candidates.len(), 2);
+    }
+
+    #[test]
+    fn imports_json_with_bom_and_explains_html() {
+        let mut json = vec![0xef, 0xbb, 0xbf];
+        json.extend_from_slice(br#"{"name":"Publisher","downloads":[]}"#);
+        assert!(parse_source(&json, &[]).is_ok());
+        let Err(error) = parse_source(b" \n<!doctype html>", &[]) else {
+            panic!("HTML should fail catalog parsing")
+        };
+        assert!(error.contains("web page"));
     }
 
     #[test]
