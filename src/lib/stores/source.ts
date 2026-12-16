@@ -1,5 +1,5 @@
 import { gameUpdates } from "./game-updates";
-import { addLocalDownloadSource, addDownloadSource, getLegioSource, refreshLegioSource, removeDownloadSource, type SourceSnapshot } from "../services/legio-source";
+import { addLocalDownloadSource, addDownloadSource, assignSourceTitle, getLegioSource, refreshLegioSource, removeDownloadSource, type SourceSnapshot } from "../services/legio-source";
 import { toMessage } from "../utils/errors";
 import { writable } from "svelte/store";
 import { createResource } from "./resource";
@@ -66,6 +66,10 @@ export function addSource(url: string): Promise<boolean> {
 
 export function addLocalSource(path: string): Promise<boolean> {
   return changeSource(() => addLocalDownloadSource(path), sourceActionError);
+}
+
+export function assignTitle(sourceId: string, title: string, steamAppId: number): Promise<boolean> {
+  return changeSource(() => assignSourceTitle(sourceId, title, steamAppId), sourceActionError);
 }
 
 export function removeSource(id: string): Promise<boolean> {

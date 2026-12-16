@@ -33,6 +33,49 @@ pub(crate) struct SourceCatalog {
 }
 
 impl SourceCatalog {
+    pub(crate) fn supports_title(&self, title: &str) -> bool {
+        self.raw_hydra.as_ref().is_some_and(|raw| {
+            raw.downloads.iter().any(|entry| {
+                entry.title == title
+                    && entry
+                        .uris
+                        .iter()
+                        .any(|uri| crate::download_selection::supported(uri))
+            })
+        })
+    }
+
+    pub(crate) fn unidentified_titles(&self, limit: usize) -> Vec<String> {
+        let Some(raw) = &self.raw_hydra else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        raw.downloads
+            .iter()
+            .filter(|entry| {
+                !self.matches.contains_key(&entry.title)
+                    && seen.insert(entry.title.as_str())
+                    && entry
+                        .uris
+                        .iter()
+                        .any(|uri| crate::download_selection::supported(uri))
+            })
+            .take(limit)
+            .map(|entry| entry.title.clone())
+            .collect()
+    }
+
+    pub(crate) fn apply_overrides(mut self, overrides: HashMap<String, u32>) -> Self {
+        if let Some(raw) = self.raw_hydra.take() {
+            self.matches.extend(overrides);
+            let mut catalog = from_hydra(raw, &[], self.matches);
+            catalog.diagnostics.reasons = self.diagnostics.reasons;
+            catalog
+        } else {
+            self
+        }
+    }
+
     pub(crate) fn native(mut manifest: Manifest) -> Self {
         let mut candidates = BTreeMap::new();
         for entries in [&mut manifest.verified, &mut manifest.unverified] {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::source_catalog::{self, SourceCatalog, SourceFormat};
@@ -31,6 +31,7 @@ pub struct InstalledSource {
     pub name: String,
     pub format: SourceFormat,
     pub diagnostics: crate::hydra_source::ImportDiagnostics,
+    pub unidentified_titles: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +87,26 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_error)
     })?;
+    let mut overrides = database.with_connection(|connection| {
+        let mut statement = connection
+            .prepare("SELECT source_id, title, steam_app_id FROM source_title_overrides")
+            .map_err(db_error)?;
+        let mut overrides = HashMap::<String, HashMap<String, u32>>::new();
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u32>(2)?,
+                ))
+            })
+            .map_err(db_error)?;
+        for row in rows {
+            let (id, title, app_id) = row.map_err(db_error)?;
+            overrides.entry(id).or_default().insert(title, app_id);
+        }
+        Ok(overrides)
+    })?;
     stored
         .into_iter()
         .map(|(id, url, bytes, fetched_at, warning)| {
@@ -104,6 +125,10 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
                     });
                     (catalog, Some(warning))
                 }
+            };
+            let catalog = match overrides.remove(&id) {
+                Some(overrides) => catalog.apply_overrides(overrides),
+                None => catalog,
             };
             Ok(SourceRow {
                 id,
@@ -275,6 +300,7 @@ fn snapshot(database: &Database, current_time: i64) -> Result<SourceSnapshot, St
             }),
             format: row.catalog.format,
             diagnostics: row.catalog.diagnostics.clone(),
+            unidentified_titles: row.catalog.unidentified_titles(30),
         })
         .collect();
     let warning = cache.as_ref().and_then(|cache| cache.warning.clone());
@@ -648,6 +674,71 @@ pub async fn remove_source(app: tauri::AppHandle, id: String) -> Result<SourceSn
     .map_err(|error| format!("Source removal task failed: {error}"))?
 }
 
+pub(crate) async fn assign_title(
+    app: tauri::AppHandle,
+    source_id: String,
+    title: String,
+    steam_app_id: u32,
+) -> Result<SourceSnapshot, String> {
+    let database = app.state::<DatabaseState>().shared_database()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_title_override(&database, &source_id, &title, steam_app_id)
+    })
+    .await
+    .map_err(|error| format!("Source association task failed: {error}"))??;
+    cached_source(app).await
+}
+
+fn save_title_override(
+    database: &Database,
+    source_id: &str,
+    title: &str,
+    steam_app_id: u32,
+) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty()
+        || title.len() > 512
+        || title.chars().any(char::is_control)
+        || steam_app_id == 0
+    {
+        return Err("Select a source title and a valid Steam game".into());
+    }
+    let mut cache = database
+        .source_cache
+        .lock()
+        .map_err(|_| "Source cache is unavailable")?;
+    database.with_connection(|connection| {
+        let blob: Vec<u8> = connection
+            .query_row(
+                "SELECT manifest FROM download_sources WHERE id = ?1",
+                [source_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if !source_catalog::decode_cache(&blob)?.supports_title(title) {
+            return Err("The title has no supported release in this source".into());
+        }
+        let known: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_games WHERE steam_app_id = ?1)",
+                [steam_app_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if !known {
+            return Err("Select a game from the Steam catalog search results".into());
+        }
+        connection.execute(
+            "INSERT INTO source_title_overrides (source_id, title, steam_app_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source_id, title) DO UPDATE SET steam_app_id = excluded.steam_app_id",
+            rusqlite::params![source_id, title, steam_app_id],
+        ).map_err(db_error)?;
+        Ok(())
+    })?;
+    *cache = None;
+    Ok(())
+}
+
 pub async fn refresh_source(
     app: tauri::AppHandle,
     network: &NetworkState,
@@ -839,6 +930,41 @@ mod tests {
         assert_eq!(data.manifest.unwrap().verified.len(), 1);
         remove(&database, "broken").unwrap();
         assert_eq!(snapshot(&database, 101).unwrap().sources.len(), 1);
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn manual_match_survives_source_refresh() {
+        let (directory, database) = database();
+        let bytes = br#"{"name":"Publisher","downloads":[{"title":"Unknown release","uris":["https://example.test/game.zip"]}]}"#;
+        let catalog = || source_catalog::parse_source(bytes, &[]).unwrap();
+        insert_catalog(
+            &database,
+            "https://example.test/source.json",
+            catalog(),
+            100,
+        )
+        .unwrap();
+        let saved = snapshot(&database, 101).unwrap();
+        let id = &saved.sources[0].id;
+        assert_eq!(
+            saved.sources[0].unidentified_titles,
+            vec!["Unknown release"]
+        );
+        assert!(save_title_override(&database, id, "Unknown release", 400).is_err());
+        database.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO catalog_games (steam_app_id, name, search_name, fetched_at) VALUES (400, 'Portal', 'portal', 100)", [],
+            ).map_err(db_error)?;
+            Ok(())
+        }).unwrap();
+        save_title_override(&database, id, "Unknown release", 400).unwrap();
+        update_catalog(&database, id, Ok(catalog()), 101).unwrap();
+        let restored = snapshot(&database, 102).unwrap();
+        assert_eq!(restored.manifest.unwrap().unverified[0].steam_app_id, 400);
+        assert!(restored.sources[0].unidentified_titles.is_empty());
+        remove(&database, id).unwrap();
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

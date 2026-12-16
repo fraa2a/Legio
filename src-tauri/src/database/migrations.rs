@@ -476,6 +476,17 @@ const MIGRATIONS: &[(i64, Migration)] = &[
                  ON game_sessions(game_id) WHERE ended_at IS NULL;",
         ),
     ),
+    (
+        48,
+        Migration::Sql(
+            "CREATE TABLE source_title_overrides (
+                source_id TEXT NOT NULL REFERENCES download_sources(id) ON DELETE CASCADE,
+                title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 512),
+                steam_app_id INTEGER NOT NULL CHECK (steam_app_id BETWEEN 1 AND 4294967295),
+                PRIMARY KEY (source_id, title)
+             );",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {

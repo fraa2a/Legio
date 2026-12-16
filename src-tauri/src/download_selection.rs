@@ -100,10 +100,14 @@ impl MirrorPlan {
     pub(crate) fn fail(&mut self) -> bool {
         self.failures = self.failures.saturating_add(1);
         if self.failures > 3 {
-            self.index += 1;
-            self.failures = 0;
+            self.skip();
         }
         self.current().is_some()
+    }
+
+    pub(crate) fn skip(&mut self) {
+        self.index += 1;
+        self.failures = 0;
     }
 
     pub(crate) fn restart(&mut self) {

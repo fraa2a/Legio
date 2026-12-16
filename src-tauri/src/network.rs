@@ -737,7 +737,7 @@ mod tests {
     fn source_redirects_require_public_https() {
         for url in [
             "http://example.test/catalog.json",
-            "https://127.0.0.1/catalog.json",
+            "https://192.168.1.1/catalog.json",
             "https://localhost/catalog.json",
             "https://user@example.test/catalog.json",
         ] {

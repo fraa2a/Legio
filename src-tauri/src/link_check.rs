@@ -268,7 +268,7 @@ pub(crate) async fn check_game(
     app: tauri::AppHandle,
     steam_app_id: u32,
     force: bool,
-    progress: Option<tauri::ipc::Channel<Vec<ReleaseLinks>>>,
+    progress: tauri::ipc::Channel<Vec<ReleaseLinks>>,
 ) -> Result<Vec<ReleaseLinks>, String> {
     use tauri::Manager;
     let database = app
@@ -326,7 +326,6 @@ pub(crate) async fn check_game(
         PlainHttp::Allowed,
         force,
         |results| {
-            let Some(progress) = &progress else { return };
             let mut changed = false;
             for (index, (release, policy)) in releases.iter().enumerate() {
                 if available.contains_key(&index) {
@@ -411,7 +410,15 @@ where
     let read_database = database.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || {
         if force {
-            Ok(LinkResults::new())
+            read_database.with_connection(|connection| {
+                let mut statement = connection
+                    .prepare("DELETE FROM link_checks WHERE url = ?1")
+                    .map_err(database_error)?;
+                for uri in &uris {
+                    statement.execute([uri]).map_err(database_error)?;
+                }
+                Ok(LinkResults::new())
+            })
         } else {
             load_fresh(&read_database, &uris)
         }

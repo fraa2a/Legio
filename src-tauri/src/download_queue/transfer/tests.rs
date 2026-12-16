@@ -57,11 +57,16 @@ fn resolver_failures_map_to_retry_decisions() {
     let server = TransferError::from(ResolveError::Http(StatusCode::SERVICE_UNAVAILABLE));
     assert!(matches!(&server, TransferError::Server(_)));
     assert_eq!(server.to_string(), "HTTP 503");
+    let page = ResolveError::Link("The download link returned a web page".into());
+    assert!(matches!(TransferError::from(page), TransferError::Link(_)));
     for error in [
+        ResolveError::Insecure,
         ResolveError::Http(StatusCode::NOT_FOUND),
-        ResolveError::Link("The download link returned a web page".into()),
     ] {
-        assert!(matches!(TransferError::from(error), TransferError::Link(_)));
+        assert!(matches!(
+            TransferError::from(error),
+            TransferError::Unavailable(_)
+        ));
     }
 }
 
@@ -245,7 +250,7 @@ fn offline_network_error_keeps_the_mirror_and_partial_file() {
 }
 
 #[test]
-fn exhausting_all_mirrors_marks_the_job_failed_without_an_automatic_waiting_loop() {
+fn missing_mirrors_fail_without_retries() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let first = format!("http://{}/first", listener.local_addr().unwrap());
@@ -253,7 +258,7 @@ fn exhausting_all_mirrors_marks_the_job_failed_without_an_automatic_waiting_loop
     let server = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut paths = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..2 {
             let mut socket = loop {
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
@@ -317,10 +322,7 @@ fn exhausting_all_mirrors_marks_the_job_failed_without_an_automatic_waiting_loop
             .unwrap()
             .starts_with("All download links failed")
     );
-    assert_eq!(
-        server.join().unwrap(),
-        [vec!["/first"; 4], vec!["/second"; 4]].concat()
-    );
+    assert_eq!(server.join().unwrap(), vec!["/first", "/second"]);
     crate::database::close_test_database(&app.state::<DatabaseState>());
     drop(app);
     drop(database);

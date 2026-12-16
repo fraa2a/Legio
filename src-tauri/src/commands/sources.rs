@@ -26,9 +26,19 @@ pub async fn check_game_links(
     app: AppHandle,
     steam_app_id: u32,
     force: Option<bool>,
-    progress: Option<tauri::ipc::Channel<Vec<link_check::ReleaseLinks>>>,
+    progress: tauri::ipc::Channel<Vec<link_check::ReleaseLinks>>,
 ) -> Result<Vec<link_check::ReleaseLinks>, String> {
     link_check::check_game(app, steam_app_id, force.unwrap_or_default(), progress).await
+}
+
+#[tauri::command]
+pub async fn assign_source_title(
+    app: AppHandle,
+    source_id: String,
+    title: String,
+    steam_app_id: u32,
+) -> Result<SourceSnapshot, String> {
+    legio_source_cache::assign_title(app, source_id, title, steam_app_id).await
 }
 
 #[tauri::command]

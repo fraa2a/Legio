@@ -63,10 +63,15 @@ export interface InstalledSource {
   stale: boolean;
   warning: string | null;
   gameCount: number;
+  unidentifiedTitles?: string[];
   supportGameUpdates?: boolean;
   name: string;
   format?: "legio" | "hydra";
   diagnostics?: { rejected: number; unsupported: number; unresolved: number; reasons: string[] };
+}
+
+export function assignSourceTitle(sourceId: string, title: string, steamAppId: number): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("assign_source_title", { sourceId, title, steamAppId });
 }
 
 export function addDownloadSource(url: string): Promise<SourceSnapshot> {

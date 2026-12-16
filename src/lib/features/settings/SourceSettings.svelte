@@ -9,7 +9,8 @@
   import RefreshIcon from "../../components/ui/RefreshIcon.svelte";
   import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Callout from "../../components/ui/Callout.svelte";
-  import { source, sourceBusy, sourceActionError, sourceRefreshError, addLocalSource, addSource, removeSource, refreshSource } from "../../stores/source";
+  import { source, sourceBusy, sourceActionError, sourceRefreshError, addLocalSource, addSource, assignTitle, removeSource, refreshSource } from "../../stores/source";
+  import SteamGameSearch from "../library/SteamGameSearch.svelte";
   import { pickSourceFile } from "../../services/dialog";
   import { toMessage } from "../../utils/errors";
   import { sourceLinkRegistrationError } from "../../stores/source-links";
@@ -18,6 +19,9 @@
   let progress = $state<SourceImportProgress | null>(null);
   let refreshing = $state(false);
   let stopping = $state(false);
+  let editingSource = $state<string | null>(null);
+  let sourceTitle = $state("");
+  let steamQuery = $state("");
   onMount(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
@@ -114,6 +118,29 @@
               </div>
             </div>
             {#if installed.warning}<ErrorBanner message={installed.warning} tone="warning" />{/if}
+            {#if installed.format === "hydra"}
+              {#if editingSource === installed.id}
+                <TextField id={"source-title-" + installed.id} label={t("Titolo nella sorgente", $language)} bind:value={sourceTitle} disabled={$sourceBusy} />
+                {#if installed.unidentifiedTitles?.length}
+                  <div class="flex flex-wrap gap-2">
+                    {#each installed.unidentifiedTitles as title (title)}
+                      <Button label={title} variant="secondary" size="sm" disabled={$sourceBusy} onClick={() => { sourceTitle = title; steamQuery = title; }} />
+                    {/each}
+                  </div>
+                {/if}
+                <SteamGameSearch id={"source-steam-" + installed.id} bind:value={steamQuery}
+                  disabled={$sourceBusy || !sourceTitle.trim()}
+                  onSelect={async (game) => {
+                    const saved = await assignTitle(installed.id, sourceTitle, game.steamAppId);
+                    if (saved) editingSource = null;
+                    return saved;
+                  }} />
+                <Button label={t("Chiudi", $language)} variant="secondary" size="sm" onClick={() => { editingSource = null; }} />
+              {:else}
+                <Button label={t("Associa un titolo a Steam", $language)} variant="secondary" size="sm" disabled={$sourceBusy}
+                  onClick={() => { sourceTitle = ""; steamQuery = ""; editingSource = installed.id; }} />
+              {/if}
+            {/if}
           </li>
         {/each}
       </ul>

@@ -6,7 +6,7 @@ Legio accepts native Legio catalogs and Hydra download sources. See [Source sche
 
 Hydra records are imported as unverified. Legio preserves publisher names, release titles, original records and candidate links. Sources remain independent; the Store groups games by Steam App ID while keeping publisher-specific releases selectable.
 
-Title matching is conservative. Normalization handles release-page labels such as `Free Download`, build/version suffixes, whitespace, punctuation and Latin character folding. Sequel, edition, remaster and VR identity must remain distinct. Exact normalized local matches take precedence; ambiguous Steam identities remain unresolved. Successful matches are cached. Remote matching has bounded concurrency and rate limits, and repeated catalog failures suspend lookups until refresh.
+Title matching is conservative. Normalization handles release-page labels such as `Free Download`, build/version suffixes, whitespace, punctuation and Latin character folding. Sequel, edition, remaster and VR identity must remain distinct. Exact normalized local matches take precedence; ambiguous Steam identities remain unresolved. Successful matches are cached. For an unresolved title, use Match a title to Steam in the source settings and select the correct catalog game. Manual associations survive source refreshes. Remote matching has bounded concurrency and rate limits, and repeated catalog failures suspend lookups until refresh.
 
 The embedded FlexSearch index searches normalized release titles using catalog game names. Rust makes the final Steam identity decision: candidates must contain the complete catalog title and preserve identity tokens; remaining words must be recognized release-page labels. A broad title subset is not sufficient to assign a game.
 
@@ -35,7 +35,7 @@ Native HTTPS transfers from `cdn.taxphobia.top` retain their existing resumable 
 
 ## Link selection and retries
 
-Links retain their JSON order. Each link gets an initial attempt and up to three retries before advancing. GoFile has no automatic priority. A manual choice moves that link to the front of the same release's fallback list. While checks are still running, automatic selection can start with the first available mirror. Fallback stays within the selected build and publisher.
+Links retain their JSON order. Each link gets an initial attempt and up to three retries before advancing. An explicit missing-file response or insecure link advances immediately. GoFile has no automatic priority. A manual choice moves that link to the front of the same release's fallback list. While checks are still running, automatic selection can start with the first available mirror. Fallback stays within the selected build and publisher.
 
 The queue persists link order, active mirror and failed-attempt count through pause, resume and restart. Exhausting the list produces a failed job; explicit Retry starts a fresh bounded cycle. Changing mirrors clears partial bytes, ETag and progress before checking the next exact size.
 
