@@ -54,11 +54,11 @@ impl SourceCatalog {
             .iter()
             .filter(|entry| {
                 !self.matches.contains_key(&entry.title)
-                    && seen.insert(entry.title.as_str())
                     && entry
                         .uris
                         .iter()
                         .any(|uri| crate::download_selection::supported(uri))
+                    && seen.insert(entry.title.as_str())
             })
             .take(limit)
             .map(|entry| entry.title.clone())

@@ -154,7 +154,7 @@ impl DownloadOffer {
         self.entry.download.url = uri.clone();
         self.checked_size = Some(*size);
         self.links
-            .retain(|uri| !checked.get(uri).is_some_and(Result::is_err));
+            .retain(|uri| checked.get(uri).is_none_or(Result::is_ok));
         Ok(())
     }
 

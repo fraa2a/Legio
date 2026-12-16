@@ -48,14 +48,18 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
     .await
 }
 
-async fn resolve_download_offer(
-    app: &AppHandle,
+struct RequestedRelease {
     steam_app_id: u32,
     download_url: String,
     release_version: String,
     accept_unverified: bool,
     source_id: Option<String>,
     release_id: Option<String>,
+}
+
+async fn resolve_download_offer(
+    app: &AppHandle,
+    release: RequestedRelease,
     preferred_uri: Option<String>,
 ) -> Result<DownloadOffer, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
@@ -63,12 +67,12 @@ async fn resolve_download_offer(
     let mut offer = run_blocking("Download offer resolution", move || {
         DownloadOffer::resolve(
             &read_database,
-            steam_app_id,
-            &download_url,
-            &release_version,
-            source_id.as_deref(),
-            release_id.as_deref(),
-            accept_unverified,
+            release.steam_app_id,
+            &release.download_url,
+            &release.release_version,
+            release.source_id.as_deref(),
+            release.release_id.as_deref(),
+            release.accept_unverified,
         )
     })
     .await?;
@@ -144,12 +148,14 @@ pub async fn queue_download(
     crate::startup_recovery::wait(&app).await?;
     let offer = resolve_download_offer(
         &app,
-        steam_app_id,
-        download_url,
-        release_version,
-        accept_unverified,
-        source_id,
-        release_id,
+        RequestedRelease {
+            steam_app_id,
+            download_url,
+            release_version,
+            accept_unverified,
+            source_id,
+            release_id,
+        },
         preferred_uri,
     )
     .await?;
