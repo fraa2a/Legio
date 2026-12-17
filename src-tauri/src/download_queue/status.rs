@@ -1,4 +1,4 @@
-use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use serde::Serialize;
 
 /// Lifecycle state of a download job, stored as text in `downloads.status`.
@@ -60,8 +60,8 @@ impl std::fmt::Display for DownloadStatus {
 }
 
 impl ToSql for DownloadStatus {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.as_str()))
+    fn to_sql(&self, assignment: Assign) -> rusqlite::Result<()> {
+        self.as_str().to_sql(assignment)
     }
 }
 
@@ -95,8 +95,8 @@ impl PauseReason {
 }
 
 impl ToSql for PauseReason {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.as_str()))
+    fn to_sql(&self, assignment: Assign) -> rusqlite::Result<()> {
+        self.as_str().to_sql(assignment)
     }
 }
 

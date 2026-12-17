@@ -254,7 +254,7 @@ pub fn set_executable(state: &DatabaseState, game_id: &str, value: &str) -> Resu
             params![id, path, root.to_string_lossy()], crate::database::game_from_row,
         ).optional().map_err(|error| match error {
             rusqlite::Error::SqliteFailure(failure, _)
-                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                if failure.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
             {
                 "This executable is already assigned to another game in the library".to_owned()
             }
