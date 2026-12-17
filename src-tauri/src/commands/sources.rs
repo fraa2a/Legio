@@ -25,16 +25,39 @@ pub async fn get_legio_source(app: AppHandle) -> Result<SourceSnapshot, String> 
 pub async fn check_game_links(
     app: AppHandle,
     steam_app_id: u32,
+    force: Option<bool>,
+    progress: tauri::ipc::Channel<Vec<link_check::ReleaseLinks>>,
 ) -> Result<Vec<link_check::ReleaseLinks>, String> {
-    link_check::check_game(app, steam_app_id).await
+    link_check::check_game(app, steam_app_id, force.unwrap_or_default(), progress).await
+}
+
+#[tauri::command]
+pub async fn assign_source_title(
+    app: AppHandle,
+    source_id: String,
+    title: String,
+    steam_app_id: u32,
+) -> Result<SourceSnapshot, String> {
+    legio_source_cache::assign_title(app, source_id, title, steam_app_id).await
+}
+
+#[tauri::command]
+pub async fn remove_source_title(
+    app: AppHandle,
+    source_id: String,
+    title: String,
+) -> Result<SourceSnapshot, String> {
+    legio_source_cache::remove_title(app, source_id, title).await
 }
 
 #[tauri::command]
 pub async fn refresh_legio_source(
     app: AppHandle,
     state: State<'_, NetworkState>,
+    source_id: Option<String>,
 ) -> Result<SourceSnapshot, String> {
-    let snapshot = legio_source_cache::refresh_source(app.clone(), state.inner()).await?;
+    let snapshot =
+        legio_source_cache::refresh_source(app.clone(), state.inner(), source_id, true).await?;
     crate::game_updates::schedule(app);
     Ok(snapshot)
 }

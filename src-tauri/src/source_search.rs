@@ -9,12 +9,16 @@ pub(crate) fn find_matches(
     if releases.is_empty() || games.is_empty() {
         return Ok(matches);
     }
-    if releases.len() > 100_000 || games.len() > 100_000 {
+    if releases.len() > 100_000 {
         return Err("Source text index exceeds the game limit".into());
     }
     let titles: Vec<_> = releases
         .iter()
         .map(|title| normalized_title(title))
+        .collect();
+    let words: std::collections::HashSet<_> = titles
+        .iter()
+        .flat_map(|title| title.split_whitespace())
         .collect();
     let runtime = rquickjs::Runtime::new().map_err(|_| "Cannot create source search runtime")?;
     runtime.set_memory_limit(128 * 1024 * 1024);
@@ -36,7 +40,11 @@ pub(crate) fn find_matches(
                 return Err("Source text search exceeded its time limit".into());
             }
             let query = normalized_title(name);
-            if *app_id == 0 || query.is_empty() || query.len() > 512 {
+            if *app_id == 0
+                || query.is_empty()
+                || query.len() > 512
+                || !query.split_whitespace().all(|word| words.contains(word))
+            {
                 continue;
             }
             let input = serde_json::to_string(&query).map_err(|error| error.to_string())?;

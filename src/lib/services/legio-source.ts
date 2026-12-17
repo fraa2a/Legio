@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { AppearanceProfile } from "./appearance";
@@ -34,21 +35,24 @@ export function getLegioSource(): Promise<SourceSnapshot> {
   return invoke<SourceSnapshot>("get_legio_source");
 }
 
-export function refreshLegioSource(): Promise<SourceSnapshot> {
-  return invoke<SourceSnapshot>("refresh_legio_source");
+export function refreshLegioSource(sourceId?: string): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("refresh_legio_source", sourceId ? { sourceId } : undefined);
 }
 
-/** Reachable links of one cached release, identified by source, download URL and version. */
+/** Availability of one cached release. */
 export interface ReleaseLinks {
   sourceId: string;
+  releaseId?: string | null;
   url: string;
   version: string;
   sizeBytes: number | null;
   uris: string[];
+  errors?: string[];
 }
 
-export function checkGameLinks(steamAppId: number): Promise<ReleaseLinks[]> {
-  return invoke<ReleaseLinks[]>("check_game_links", { steamAppId });
+export async function checkGameLinks(steamAppId: number, force: boolean, onProgress: (links: ReleaseLinks[]) => void): Promise<ReleaseLinks[]> {
+  const progress = new Channel<ReleaseLinks[]>(onProgress);
+  return invoke<ReleaseLinks[]>("check_game_links", { steamAppId, force, progress });
 }
 
 export interface InstalledSource {
@@ -59,10 +63,20 @@ export interface InstalledSource {
   stale: boolean;
   warning: string | null;
   gameCount: number;
+  unidentifiedTitles?: string[];
+  manualTitles?: string[];
   supportGameUpdates?: boolean;
   name: string;
   format?: "legio" | "hydra";
   diagnostics?: { rejected: number; unsupported: number; unresolved: number; reasons: string[] };
+}
+
+export function assignSourceTitle(sourceId: string, title: string, steamAppId: number): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("assign_source_title", { sourceId, title, steamAppId });
+}
+
+export function removeSourceTitle(sourceId: string, title: string): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("remove_source_title", { sourceId, title });
 }
 
 export function addDownloadSource(url: string): Promise<SourceSnapshot> {

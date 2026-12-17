@@ -88,11 +88,17 @@ impl NetworkState {
             .user_agent(format!("Legio/{version}"))
             .build()
             .map_err(|error| format!("could not initialize the network client: {error}"))?;
-        let source_client = reqwest::Client::builder()
+        let source_client = crate::download_resolver::client_builder()
             .connect_timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECONDS))
             .read_timeout(std::time::Duration::from_secs(READ_TIMEOUT_SECONDS))
             .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECONDS))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() <= 3 && is_source_destination(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
             .https_only(true)
             .user_agent(format!("Legio/{version}"))
             .build()
@@ -182,7 +188,34 @@ impl NetworkState {
     pub async fn legio_source(&self, url: &str) -> Result<Vec<u8>, NetworkError> {
         let mut log = self.diagnostics.request(Operation::LegioSource);
         let result = async {
+            let url = crate::legio_source::validate_manifest_url(url)
+                .map_err(|error| NetworkError::Transport { message: error.to_string() })?;
+            if !is_source_destination(&url) {
+                return Err(NetworkError::Transport {
+                    message: "The catalog URL must point to a public HTTPS host".into(),
+                });
+            }
             let response = self.source_client.get(url).send().await?;
+            log.set_status(response.status().as_u16());
+            if response.headers().get("cf-mitigated").is_some_and(|value| value == "challenge") {
+                return Err(NetworkError::Transport {
+                    message: "The source requires a browser challenge. Import a local copy of its JSON catalog.".into(),
+                });
+            }
+            if response.status().is_redirection() {
+                return Err(NetworkError::Transport {
+                    message: "The catalog redirect is invalid or exceeds the redirect limit".into(),
+                });
+            }
+            if response.status().is_success()
+                && response.headers().get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"))
+            {
+                return Err(NetworkError::Transport {
+                    message: "The source returned a web page. Use a direct JSON URL or import a local JSON file.".into(),
+                });
+            }
             Self::read_bounded_to(response, crate::hydra_source::MAX_BYTES, &mut log).await
         }
         .await;
@@ -402,6 +435,13 @@ pub(crate) fn is_steam_asset_url(url: &reqwest::Url) -> bool {
                         .is_some_and(|prefix| prefix.ends_with('.'))
             })
         })
+}
+
+fn is_source_destination(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && crate::public_address::is_public_host(url)
 }
 
 fn is_approved_redirect(url: &reqwest::Url) -> bool {
@@ -691,6 +731,21 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(outcomes, ["timeout", "transport"]);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn source_redirects_require_public_https() {
+        for url in [
+            "http://example.test/catalog.json",
+            "https://192.168.1.1/catalog.json",
+            "https://localhost/catalog.json",
+            "https://user@example.test/catalog.json",
+        ] {
+            assert!(!is_source_destination(&reqwest::Url::parse(url).unwrap()));
+        }
+        assert!(is_source_destination(
+            &reqwest::Url::parse("https://cdn.example.test/catalog.json").unwrap()
+        ));
     }
 
     #[test]

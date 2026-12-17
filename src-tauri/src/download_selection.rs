@@ -100,10 +100,14 @@ impl MirrorPlan {
     pub(crate) fn fail(&mut self) -> bool {
         self.failures = self.failures.saturating_add(1);
         if self.failures > 3 {
-            self.index += 1;
-            self.failures = 0;
+            self.skip();
         }
         self.current().is_some()
+    }
+
+    pub(crate) fn skip(&mut self) {
+        self.index += 1;
+        self.failures = 0;
     }
 
     pub(crate) fn restart(&mut self) {
@@ -199,7 +203,17 @@ pub(crate) fn layout(mut files: Vec<ResolvedFile>) -> Result<Layout, String> {
     }
     let references: Vec<&str> = names.iter().map(String::as_str).collect();
     let Some(set) = find_part_set(&references).map_err(|error| error.to_string())? else {
-        return Ok(Layout::Single(files.remove(0)));
+        let mut archives = names
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| is_archive_name(name));
+        let Some((index, _)) = archives.next() else {
+            return Err("The folder contains no supported archive".into());
+        };
+        if archives.next().is_some() {
+            return Err("The folder contains multiple independent archives".into());
+        }
+        return Ok(Layout::Single(files.remove(index)));
     };
     if names
         .iter()
@@ -300,7 +314,12 @@ async fn probe(
         "range",
         reqwest::header::HeaderValue::from_static("bytes=0-7"),
     );
-    let mut response = download_resolver::get(client, &file.url, headers, plain_http).await?;
+    let mut response =
+        download_resolver::get(client, &file.url, headers.clone(), plain_http).await?;
+    if matches!(response.status().as_u16(), 400 | 405 | 416 | 501) {
+        headers.remove(reqwest::header::RANGE);
+        response = download_resolver::get(client, &file.url, headers, plain_http).await?;
+    }
     if !matches!(
         response.status(),
         reqwest::StatusCode::OK | reqwest::StatusCode::PARTIAL_CONTENT
@@ -328,7 +347,7 @@ async fn probe(
         let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|error| ResolveError::Link(error.without_url().to_string()))?
+            .map_err(download_resolver::network_error)?
         else {
             break;
         };
@@ -478,15 +497,16 @@ mod tests {
     }
 
     #[test]
-    fn layout_keeps_the_first_file_without_parts() {
+    fn layout_selects_the_only_archive_without_parts() {
         assert_eq!(
-            layout_names(&["game.zip", "readme.txt"]).unwrap(),
+            layout_names(&["readme.txt", "game.zip"]).unwrap(),
             (None, vec!["game.zip".into()])
         );
         assert_eq!(
             layout_names(&["game.7z"]).unwrap(),
             (None, vec!["game.7z".into()])
         );
+        assert!(layout_names(&["game.zip", "game.7z"]).is_err());
     }
 
     #[test]

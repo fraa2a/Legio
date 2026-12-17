@@ -96,7 +96,7 @@ export class StoreDownload {
     this.error = null;
     this.queueing = true;
     try {
-      await queueJob(this.#target().steamAppId, entry.download.url, entry.release.version, acceptUnverified, entry.sourceId, preferredUri, this.#libraryId);
+      await queueJob(this.#target().steamAppId, entry.download.url, entry.release.version, acceptUnverified, entry.sourceId, preferredUri, this.#libraryId, entry.id);
     } catch (error) {
       this.error = toMessage(error);
     } finally {
