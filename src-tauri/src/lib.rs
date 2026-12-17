@@ -426,6 +426,8 @@ fn run_application(
             commands::report_application_event,
             commands::get_legio_source,
             commands::check_game_links,
+            commands::assign_source_title,
+            commands::remove_source_title,
             commands::add_download_source,
             commands::add_local_download_source,
             commands::remove_download_source,
@@ -723,8 +725,7 @@ fn setup_tray(
     let (width, height) = icon.dimensions();
     let icon = tauri::image::Image::new_owned(icon.into_raw(), width, height);
     let tray_result = TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
-        .icon_as_template(true)
+        .icon_templated(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {

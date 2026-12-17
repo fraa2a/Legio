@@ -266,16 +266,9 @@ pub(crate) fn delete_profile(
     Ok(DeleteProfileOutcome { directory_error })
 }
 
-/// Copies a file, replacing the target if it exists.
-pub(crate) fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
+pub(super) fn copy_into(source: &Path, target: &Path, mut output: File) -> Result<(), String> {
     let mut input =
         File::open(source).map_err(|error| format!("Cannot read {}: {error}", source.display()))?;
-    let mut output = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(target)
-        .map_err(|error| format!("Cannot write {}: {error}", target.display()))?;
     crate::filesystem_copy::copy(&mut input, &mut output)
         .map(|_| ())
         .map_err(|error| {
@@ -301,7 +294,9 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
         if file_type.is_dir() {
             copy_directory(&item.path(), &target)?;
         } else if file_type.is_file() {
-            copy_file(&item.path(), &target)?;
+            let output = File::create_new(&target)
+                .map_err(|error| format!("Cannot create {}: {error}", target.display()))?;
+            copy_into(&item.path(), &target, output)?;
         } else {
             return Err(format!(
                 "Cannot copy {}: links and special files are not supported",

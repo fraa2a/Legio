@@ -279,8 +279,8 @@ export function startDownloadProgressPolling(): void {
   });
 }
 
-export async function queueJob(steamAppId: number, downloadUrl: string, releaseVersion: string, acceptUnverified: boolean, sourceId?: string | null, preferredUri?: string | null, libraryId?: string | null): Promise<void> {
-  await queueDownload(steamAppId, downloadUrl, releaseVersion, acceptUnverified, sourceId, preferredUri, libraryId);
+export async function queueJob(steamAppId: number, downloadUrl: string, releaseVersion: string, acceptUnverified: boolean, sourceId?: string | null, preferredUri?: string | null, libraryId?: string | null, releaseId?: string | null): Promise<void> {
+  await queueDownload(steamAppId, downloadUrl, releaseVersion, acceptUnverified, sourceId, preferredUri, libraryId, releaseId);
   await downloads.reload();
 }
 

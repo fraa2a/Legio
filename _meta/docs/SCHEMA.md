@@ -107,7 +107,7 @@ For `verified` releases, SHA-256 verification before extraction is enabled by de
 
 ### Transport, cache, and snapshot
 
-Legio ships without configured download sources. Users can add and remove up to 16 HTTPS manifest URLs in Settings > Sources, or add one through `legio://add-source?url=<percent-encoded HTTPS URL>`. Duplicate URLs are idempotent. A source is installed only after its manifest has been downloaded and validated. Source requests do not follow redirects.
+Legio ships without configured download sources. Users can add and remove up to 16 HTTPS manifest URLs in Settings > Sources, or add one through `legio://add-source?url=<percent-encoded HTTPS URL>`. Duplicate URLs are idempotent. A source is installed only after its manifest has been downloaded and validated. Source requests follow up to three redirects to public HTTPS hosts. Redirects that require switching to HTTP or private hosts are rejected.
 
 Each source has its own SQLite `download_sources` row, stable ID, manifest, fetch time, and refresh warning. Refreshes retain each source's last valid cache on failure. Removing a source immediately removes its releases from the Store without changing installed games or existing download jobs. Late refreshes cannot restore a removed source. Updating from the previous schema clears the legacy source cache.
 

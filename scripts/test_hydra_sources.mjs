@@ -17,3 +17,15 @@ test("source-distinct versions retain names and stable selection IDs", async () 
   const links = [{ sourceId: "two", url: "https://example.test/file.zip", version: "1", sizeBytes: 5, uris: ["https://mirror.test/b"] }];
   assert.deepEqual(entries.map(entry => model.releaseLinksFor(entry, links)?.uris), [undefined, ["https://mirror.test/b"], undefined]);
 });
+
+test("releases sharing a source URL keep separate link results", async () => {
+  const { load } = createModuleLoader({});
+  const { releaseLinksFor } = await import(await load("src/lib/features/store/source-status.ts"));
+  const shared = { sourceId: "source", url: "https://example.test/game.zip", version: "1" };
+  const entry = { id: "second", sourceId: shared.sourceId, download: { url: shared.url }, release: { version: shared.version } };
+  const links = [
+    { ...shared, releaseId: "first", uris: [] },
+    { ...shared, releaseId: "second", uris: ["https://example.test/fallback.zip"] },
+  ];
+  assert.deepEqual(releaseLinksFor(entry, links)?.uris, links[1].uris);
+});

@@ -71,5 +71,7 @@ export function sourceNameFor(entry: SourceEntry, sources: InstalledSource[]): s
 }
 
 export function releaseLinksFor(entry: SourceEntry, links: ReleaseLinks[]): ReleaseLinks | undefined {
-  return links.find(link => link.sourceId === entry.sourceId && link.url === entry.download.url && link.version === entry.release.version);
+  return links.find(link => link.sourceId === entry.sourceId && (link.releaseId && entry.id
+    ? link.releaseId === entry.id
+    : link.url === entry.download.url && link.version === entry.release.version));
 }

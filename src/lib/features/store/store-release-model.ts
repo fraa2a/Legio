@@ -3,12 +3,6 @@ import type { InstalledSource, ReleaseLinks, SourceEntry } from "../../services/
 import type { ReleaseOption } from "../library/ReleasePicker.svelte";
 import { releaseLinksFor, sourceNameFor, sourceReleaseId, type SourceReleaseStatus } from "./source-status";
 
-// Once the links are checked, only releases with a reachable link remain.
-export function reachableReleases(releases: SourceReleaseStatus[], links: ReleaseLinks[] | null): SourceReleaseStatus[] {
-  if (links === null) return releases;
-  return releases.filter((release) => (releaseLinksFor(release.entry, links)?.uris.length ?? 0) > 0);
-}
-
 export function storeReleaseOptions(
   releases: SourceReleaseStatus[],
   links: ReleaseLinks[] | null,

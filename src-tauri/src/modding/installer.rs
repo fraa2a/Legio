@@ -18,8 +18,8 @@ use super::install_rules::{PlannedFile, plan_install};
 use super::loader_install::{plan_loader_install, unsupported_loader_message};
 use super::package_id::{PackageName, PackageVersionId, Version};
 use super::package_manifest::read_manifest;
-use super::paths::{ModdingPaths, join_relative};
-use super::profiles::{ProfileLocks, copy_file, profile_with_directory};
+use super::paths::{ModdingPaths, join_relative, profile_path_key};
+use super::profiles::{ProfileLocks, copy_into, profile_with_directory};
 use crate::database::{Database, ModProfile, ProfileMod, now_milliseconds};
 
 pub(crate) const PROGRESS_EVENT: &str = "modding-install-progress";
@@ -482,7 +482,10 @@ pub(crate) fn uninstall_mod(
     let files = ctx
         .database
         .profile_mod_files(&profile.id, &record.full_name)?;
-    if let Err(failure) = remove_files(&profile_dir, &files) {
+    // A disabled mod only reserves names. Any bytes there now belong to the user.
+    if record.enabled
+        && let Err(failure) = remove_files(&profile_dir, &files)
+    {
         // Keep tracking what is still on disk so the removal can be retried.
         restore_tracked_files(ctx, &profile.id, &record.full_name, &failure.remaining);
         return Err(InstallError::Failed(failure.error));
@@ -528,9 +531,15 @@ fn toggle_mod(
         let files = ctx
             .database
             .profile_mod_files(&profile.id, &record.full_name)?;
-        remove_files(profile_dir, &files).map_err(|failure| InstallError::Failed(failure.error))?;
-        ctx.database
-            .set_profile_mod_enabled(&profile.id, &record.full_name, false)?;
+        let set_aside = SetAside::move_files(ctx.paths, profile_dir, &files)?;
+        if let Err(error) =
+            ctx.database
+                .set_profile_mod_enabled(&profile.id, &record.full_name, false)
+        {
+            let cleanup = cleanup_message("restore_disabled_mod", set_aside.restore(profile_dir));
+            return Err(InstallError::Failed(append(error, cleanup)));
+        }
+        set_aside.discard(profile_dir);
         Ok(())
     }
 }
@@ -846,25 +855,24 @@ fn tracked_paths(planned: &[PlannedFile]) -> Vec<String> {
 /// Drops the files the new plan leaves untracked: a file an older version
 /// tracked but the new one treats as configuration stays with the user.
 fn without_untracked(files: Vec<String>, planned: &[PlannedFile]) -> Vec<String> {
+    let untracked: std::collections::HashSet<_> = planned
+        .iter()
+        .filter(|file| !file.tracked)
+        .map(|file| profile_path_key(&file.destination))
+        .collect();
     files
         .into_iter()
-        .filter(|path| {
-            !planned
-                .iter()
-                .any(|file| !file.tracked && file.destination == *path)
-        })
+        .filter(|path| !untracked.contains(&profile_path_key(path)))
         .collect()
 }
 
 struct CopyFailure {
-    /// Files created or overwritten before the failure, including the one
-    /// being copied.
+    /// Only destinations created by this operation, including partial copies.
     written: Vec<String>,
     error: String,
 }
 
-/// Copies the planned files into the profile. Tracked files replace what is
-/// there; untracked ones (configuration) are left alone when they exist.
+/// Owned files have already been moved aside. All remaining files are local.
 fn copy_planned(profile_dir: &Path, planned: &[PlannedFile]) -> Result<Vec<String>, CopyFailure> {
     let mut written = Vec::new();
     for file in planned {
@@ -877,8 +885,17 @@ fn copy_planned(profile_dir: &Path, planned: &[PlannedFile]) -> Result<Vec<Strin
             Ok(false) => continue,
             Err(error) => return Err(CopyFailure { written, error }),
         }
+        let output = match fs::File::create_new(&target) {
+            Ok(output) => output,
+            Err(error) => {
+                return Err(CopyFailure {
+                    written,
+                    error: format!("Cannot create {}: {error}", target.display()),
+                });
+            }
+        };
         written.push(file.destination.clone());
-        if let Err(error) = copy_file(&file.source, &target) {
+        if let Err(error) = copy_into(&file.source, &target, output) {
             return Err(CopyFailure { written, error });
         }
     }
@@ -886,7 +903,7 @@ fn copy_planned(profile_dir: &Path, planned: &[PlannedFile]) -> Result<Vec<Strin
 }
 
 /// Creates the parent folders and reports whether the file should be copied.
-fn prepare_target(target: &Path, replace_existing: bool) -> Result<bool, String> {
+fn prepare_target(target: &Path, tracked: bool) -> Result<bool, String> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
@@ -896,7 +913,11 @@ fn prepare_target(target: &Path, replace_existing: bool) -> Result<bool, String>
             "{} is not a regular file and was not overwritten",
             target.display()
         )),
-        Ok(_) => Ok(replace_existing),
+        Ok(_) if tracked => Err(format!(
+            "{} already exists. Move the local file before installing this mod",
+            target.display()
+        )),
+        Ok(_) => Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(format!("Cannot inspect {}: {error}", target.display())),
     }
@@ -1152,6 +1173,64 @@ mod tests {
     }
 
     #[test]
+    fn failed_disable_restores_files_and_flag() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add(
+            "Owner-Mod-1.0.0",
+            &[],
+            &[("a.dll", "first"), ("b.dll", "second")],
+        );
+        env.install(&repo, &["Owner-Mod"], ResolveMode::Latest)
+            .unwrap();
+        let first = env.profile_dir().join("Mods/a.dll");
+        let second = env.profile_dir().join("Mods/b.dll");
+        let before = env.mods();
+        let tracked = env.files_of("Owner-Mod");
+        let toggle = |enabled| set_mod_enabled(&env.ctx(), &env.profile.id, "Owner-Mod", enabled);
+        fs::remove_file(&second).unwrap();
+        fs::create_dir(&second).unwrap();
+        assert!(toggle(false).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert!(second.is_dir());
+        assert_eq!(env.mods(), before);
+        fs::remove_dir(&second).unwrap();
+        fs::write(&second, "second").unwrap();
+
+        env.database
+            .with_connection(|db| {
+                db.execute_batch(
+                    "CREATE TEMP TRIGGER fail_disable BEFORE UPDATE OF enabled ON mod_profile_mods
+                WHEN NEW.enabled = 0 BEGIN SELECT RAISE(ABORT, 'disable failed'); END;",
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let outcome =
+            set_all_mods_enabled(&env.ctx(), &env.profile.id, false, |_| unreachable!()).unwrap();
+        assert!(outcome.changed.is_empty());
+        assert_eq!(outcome.failed.len(), 1);
+        assert!(outcome.failed[0].message.contains("disable failed"));
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(env.mods(), before);
+        assert_eq!(env.files_of("Owner-Mod"), tracked);
+        env.database
+            .with_connection(|db| {
+                db.execute_batch("DROP TRIGGER fail_disable").unwrap();
+                Ok(())
+            })
+            .unwrap();
+        toggle(false).unwrap();
+        assert!(!first.exists() && !second.exists());
+        toggle(true).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(fs::read_dir(env.paths.temp_dir()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn updating_a_disabled_mod_keeps_it_disabled() {
         let env = Env::new();
         let repo = repo();
@@ -1296,6 +1375,83 @@ mod tests {
         );
         assert!(!env.exists("Mods/extra.dll"));
         assert_eq!(env.mods().len(), 1);
+    }
+
+    #[test]
+    fn case_variants_cannot_claim_another_mods_file() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add("A-First-1.0.0", &[], &[("shared.dll", "first")]);
+        repo.add("B-Second-1.0.0", &[], &[("Shared.dll", "second")]);
+        env.install(&repo, &["A-First"], ResolveMode::Latest)
+            .unwrap();
+        let error = env
+            .install(&repo, &["B-Second"], ResolveMode::Latest)
+            .unwrap_err();
+        assert!(error.to_string().contains("already tracked"), "{error}");
+        assert_eq!(
+            fs::read(env.profile_dir().join("Mods/shared.dll")).unwrap(),
+            b"first"
+        );
+        assert_eq!(env.files_of("A-First"), ["Mods/shared.dll"]);
+        assert!(env.files_of("B-Second").is_empty());
+        assert_eq!(env.mods().len(), 1);
+    }
+
+    #[test]
+    fn install_and_update_preserve_unowned_files() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add("Owner-Mod-1.0.0", &[], &[("a.dll", "original")]);
+        repo.add(
+            "Owner-Mod-2.0.0",
+            &[],
+            &[("a.dll", "new"), ("b.dll", "new")],
+        );
+        let folder = env.profile_dir().join("Mods");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("b.dll"), "local").unwrap();
+        for update in [false, true] {
+            if update {
+                env.install(&repo, &["Owner-Mod-1.0.0"], ResolveMode::Latest)
+                    .unwrap();
+            }
+            let before = env.mods();
+            let files = env.files_of("Owner-Mod");
+            let error = env
+                .install(&repo, &["Owner-Mod-2.0.0"], ResolveMode::Latest)
+                .unwrap_err();
+            assert!(error.to_string().contains("already exists"), "{error}");
+            assert_eq!(fs::read(folder.join("b.dll")).unwrap(), b"local");
+            assert_eq!(env.mods(), before);
+            assert_eq!(env.files_of("Owner-Mod"), files);
+            if update {
+                assert_eq!(fs::read(folder.join("a.dll")).unwrap(), b"original");
+            } else {
+                assert!(!folder.join("a.dll").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_mod_never_claims_local_bytes() {
+        let env = state_game_env();
+        let mut repo = FakeRepo::default();
+        repo.add("Owner-Mod-1.0.0", &[], &[("a.dll", "package")]);
+        env.install(&repo, &["Owner-Mod"], ResolveMode::Latest)
+            .unwrap();
+        let toggle = |enabled| set_mod_enabled(&env.ctx(), &env.profile.id, "Owner-Mod", enabled);
+        toggle(false).unwrap();
+        let folder = env.profile_dir().join("Mods");
+        fs::create_dir_all(&folder).unwrap();
+        let local = folder.join("a.dll");
+        fs::write(&local, "local").unwrap();
+        assert!(toggle(true).is_err());
+        assert!(!env.mods()[0].enabled);
+        assert_eq!(env.files_of("Owner-Mod"), ["Mods/a.dll"]);
+        assert_eq!(fs::read(&local).unwrap(), b"local");
+        uninstall_mod(&env.ctx(), &env.profile.id, "Owner-Mod").unwrap();
+        assert_eq!(fs::read(&local).unwrap(), b"local");
     }
 
     #[test]

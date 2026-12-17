@@ -6,11 +6,11 @@ Legio accepts native Legio catalogs and Hydra download sources. See [Source sche
 
 Hydra records are imported as unverified. Legio preserves publisher names, release titles, original records and candidate links. Sources remain independent; the Store groups games by Steam App ID while keeping publisher-specific releases selectable.
 
-Title matching is conservative. Normalization handles release-page labels such as `Free Download`, build/version suffixes, whitespace, punctuation and Latin character folding. Sequel, edition, remaster and VR identity must remain distinct. Exact normalized local matches take precedence; ambiguous Steam identities remain unresolved. Successful matches are cached. Remote matching has bounded concurrency and rate limits, and repeated catalog failures suspend lookups until refresh.
+Title matching is conservative. Normalization handles release-page labels such as `Free Download`, build/version suffixes, whitespace, punctuation and Latin character folding. Sequel, edition, remaster and VR identity must remain distinct. Exact normalized local matches take precedence; ambiguous Steam identities remain unresolved. Successful matches are cached. For an unresolved title, use Match a title to Steam in the source settings and select the correct catalog game. Manual associations survive source refreshes. Use Remove match in the same dialog to restore automatic identification for a title. Remote matching has bounded concurrency and rate limits, and repeated catalog failures suspend lookups until refresh.
 
 The embedded FlexSearch index searches normalized release titles using catalog game names. Rust makes the final Steam identity decision: candidates must contain the complete catalog title and preserve identity tokens; remaining words must be recognized release-page labels. A broad title subset is not sufficient to assign a game.
 
-FlexSearch is pinned to upstream commit `4c3966709f855c6980c21035cf230b2f9150d065`, package version `0.7.43`. The unmodified bundle retains its upstream `v0.7.41` banner. Its license is in `src-tauri/vendor/flexsearch.LICENSE` and [third-party notices](../../THIRD_PARTY_NOTICES.md). Index execution is limited to 128 MiB and ten seconds, with at most 100,000 releases and catalog candidates per batch. It runs on blocking workers without browser, filesystem or network bindings; no Node.js runtime is required by the application. Index failures appear in import diagnostics, while exact local matches remain available.
+FlexSearch is pinned to upstream commit `4c3966709f855c6980c21035cf230b2f9150d065`, package version `0.7.43`. The unmodified bundle retains its upstream `v0.7.41` banner. Its license is in `src-tauri/vendor/flexsearch.LICENSE` and [third-party notices](../../THIRD_PARTY_NOTICES.md). Index execution is limited to 128 MiB and ten seconds, with at most 100,000 indexed releases per batch. It runs on blocking workers without browser, filesystem or network bindings; no Node.js runtime is required by the application. Index failures appear in import diagnostics, while exact local matches remain available.
 
 ## Supported downloads
 
@@ -29,13 +29,13 @@ Supported downloads resolve to a single ZIP, 7z or RAR archive, or to one comple
 
 DataNodes, VikingFile, FileKeeper and AkiraBox landing pages do not have supported resolvers. This is not a claim that those websites require payment for all downloads. Free website downloads, public developer APIs and Hydra backend access are separate capabilities.
 
-Every imported non-CDN link is checked against its response with bounded concurrency, size checks and a small archive-signature read. A recognized host name alone does not establish download availability. Unsupported or unavailable links are omitted; entries with no remaining links are omitted too. Validated sizes and filtered records are cached. Refresh retries validation and can restore entries. Old Hydra caches lacking validation metadata require refresh before queueing.
+Import identifies games and classifies supported links. Opening a game checks its mirrors with bounded concurrency, size checks and a small archive-signature read. A release remains selectable if its links fail, so the Store can show the reason. A usable mirror appears as soon as the first check succeeds. Successful checks are cached for a day and negative checks for five minutes. Transient network errors are retried on the next check. Use Retry in the game details to ignore cached checks, or refresh a source to reread its catalog and clear cached failures for its links.
 
 Native HTTPS transfers from `cdn.taxphobia.top` retain their existing resumable path. Source provenance is preserved, host URLs are resolved again when transferring or resuming, redirects are validated, sensitive headers are stripped across origins, and HTML/JSON download responses are rejected.
 
 ## Link selection and retries
 
-Links retain their JSON order. Each link gets an initial attempt and up to three retries before advancing. GoFile has no automatic priority. A manual choice moves that link to the front of the same release's fallback list; fallback never silently switches build or publisher.
+Links retain their JSON order. Each link gets an initial attempt and up to three retries before advancing. An explicit missing-file response or insecure link advances immediately. GoFile has no automatic priority. A manual choice moves that link to the front of the same release's fallback list. While checks are still running, automatic selection can start with the first available mirror. Fallback stays within the selected build and publisher.
 
 The queue persists link order, active mirror and failed-attempt count through pause, resume and restart. Exhausting the list produces a failed job; explicit Retry starts a fresh bounded cycle. Changing mirrors clears partial bytes, ETag and progress before checking the next exact size.
 

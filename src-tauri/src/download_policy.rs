@@ -608,6 +608,7 @@ mod tests {
                 "https://example.invalid/portal.zip",
                 "1",
                 None,
+                None,
                 false,
             )
             .unwrap();

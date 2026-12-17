@@ -177,6 +177,7 @@ pub(super) enum TransferError {
     Network(String),
     Server(String),
     Link(String),
+    Unavailable(String),
     /// The host asked to wait before the next attempt on this link.
     RateLimited {
         message: String,
@@ -192,6 +193,7 @@ impl std::fmt::Display for TransferError {
             | Self::Network(message)
             | Self::Server(message)
             | Self::Link(message)
+            | Self::Unavailable(message)
             | Self::RateLimited { message, .. } => formatter.write_str(message),
         }
     }
@@ -203,9 +205,11 @@ impl From<ResolveError> for TransferError {
         match error {
             ResolveError::Network(_) => Self::Network(message),
             ResolveError::Http(status) if status.is_server_error() => Self::Server(message),
-            ResolveError::Http(_) | ResolveError::Link(_) | ResolveError::Insecure => {
-                Self::Link(message)
+            ResolveError::Http(status) if matches!(status.as_u16(), 404 | 410) => {
+                Self::Unavailable(message)
             }
+            ResolveError::Insecure => Self::Unavailable(message),
+            ResolveError::Http(_) | ResolveError::Link(_) => Self::Link(message),
             ResolveError::RateLimited { retry_after, .. } => Self::RateLimited {
                 message,
                 delay: crate::download_selection::rate_limit_delay(retry_after),
@@ -310,10 +314,14 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
                 if let TransferError::RateLimited { delay, .. } = &error {
                     retry_delay = *delay;
                 }
+                if matches!(error, TransferError::Unavailable(_)) {
+                    plan.skip();
+                } else {
+                    plan.fail();
+                }
                 failure = error.to_string();
             }
         }
-        plan.fail();
         context.recorder.save_links(&current, &plan, false).await?;
         if plan.current().is_some() {
             tokio::select! {
@@ -324,7 +332,7 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
         }
     }
     Err(TransferError::Link(format!(
-        "All download links failed after three retries per link: {failure}"
+        "All download links failed: {failure}"
     )))
 }
 
@@ -554,6 +562,8 @@ async fn download_file<L, R: TransferRecorder>(
         let message = format!("HTTP {}", response.status());
         return Err(if response.status().is_server_error() {
             TransferError::Server(message)
+        } else if matches!(response.status().as_u16(), 404 | 410) {
+            TransferError::Unavailable(message)
         } else {
             TransferError::Link(message)
         });

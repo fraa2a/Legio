@@ -86,7 +86,7 @@ pub(super) fn queue_release(
     version: &str,
     accept_unverified: bool,
 ) -> Result<DownloadJob, String> {
-    let offer = DownloadOffer::resolve(database, 400, url, version, None, accept_unverified)?;
+    let offer = DownloadOffer::resolve(database, 400, url, version, None, None, accept_unverified)?;
     enqueue(
         database,
         NewDownload {

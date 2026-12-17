@@ -34,6 +34,7 @@ pub(crate) fn find_download_in(
     url: &str,
     version: &str,
     source_id: Option<&str>,
+    release_id: Option<&str>,
 ) -> Result<(String, SourceEntry, bool), String> {
     let mut found = None;
     for source in origins {
@@ -46,6 +47,7 @@ pub(crate) fn find_download_in(
         ] {
             for entry in entries {
                 if entry.steam_app_id == app_id
+                    && release_id.is_none_or(|id| entry.id.as_deref() == Some(id))
                     && (entry.download.url == url
                         || entry
                             .id
@@ -221,6 +223,7 @@ fn enqueue_update(
         &entry.download.url,
         &entry.release.version,
         Some(&update.source_id),
+        Some(&update.entry_id),
         accept_unverified,
     )?;
     let job = crate::download_queue::enqueue(
@@ -398,6 +401,8 @@ pub(crate) fn start(app: AppHandle) {
             if let Err(error) = crate::legio_source_cache::refresh_source(
                 app.clone(),
                 &app.state::<crate::network::NetworkState>(),
+                None,
+                false,
             )
             .await
             {

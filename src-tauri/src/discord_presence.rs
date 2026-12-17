@@ -316,7 +316,7 @@ mod tests {
                 steam_app_id: None,
             })
             .unwrap();
-        database.start_game_session(&older.id, 10).unwrap();
+        let session = database.start_game_session(&older.id, 10).unwrap();
         database.start_game_session(&newer.id, 20).unwrap();
         assert_eq!(
             database
@@ -328,7 +328,7 @@ mod tests {
             database.running_game_presence(&[&older.id]).unwrap(),
             Some(presence(&older.id, "Older", Some(10)))
         );
-        database.end_game_session(&older.id, 30).unwrap();
+        database.end_game_session(&session, 30).unwrap();
         assert_eq!(
             database.running_game_presence(&[&older.id]).unwrap(),
             Some(presence(&older.id, "Older", None))

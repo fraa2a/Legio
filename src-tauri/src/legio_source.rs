@@ -214,16 +214,17 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ManifestError> {
                     "must be positive",
                 ));
             }
-            let duplicate = !seen.insert((
-                entry.steam_app_id,
-                entry.download.url.as_str(),
-                entry.release.version.as_str(),
-            )) || (list_name == "verified"
-                && entry
-                    .download
-                    .sha256
-                    .as_ref()
-                    .is_some_and(|hash| !archives.insert((entry.steam_app_id, hash.as_str()))));
+            let duplicate =
+                (entry.id.is_none()
+                    && !seen.insert((
+                        entry.steam_app_id,
+                        entry.download.url.as_str(),
+                        entry.release.version.as_str(),
+                    )))
+                    || (list_name == "verified"
+                        && entry.download.sha256.as_ref().is_some_and(|hash| {
+                            !archives.insert((entry.steam_app_id, hash.as_str()))
+                        }));
             if duplicate {
                 return Err(ManifestError::new(
                     ManifestErrorKind::DuplicateRelease,

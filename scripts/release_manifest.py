@@ -9,6 +9,29 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+SBOMS = {"legio-rust.cdx.json", "legio-npm.cdx.json"}
+BUNDLE_GROUPS = {
+    "build-manifest-legio-linux.json": (".deb", ".rpm", ".AppImage"),
+    "build-manifest-legio-windows.json": (".exe",),
+}
+SBOM_GROUP = "build-manifest-legio-sbom.json"
+
+
+def verify_asset_group(group: str, names: set[str]) -> None:
+    if group == SBOM_GROUP:
+        if names != SBOMS:
+            raise ValueError(f"Expected both CycloneDX SBOMs in {group}")
+        return
+    required = set()
+    for suffix in BUNDLE_GROUPS[group]:
+        matches = [name for name in names if name.endswith(suffix)]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one {suffix} bundle in {group}")
+        required.update((matches[0], matches[0] + ".sig"))
+    if required != names:
+        raise ValueError(f"Expected only signed bundles in {group}")
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -47,8 +70,9 @@ def verify_original_provenance(
     expected_channel: str,
     staged_dir: Path,
 ) -> None:
-    if not manifest_paths:
-        raise ValueError("Missing build provenance manifest(s) in downloaded artifacts")
+    groups = {path.name for path in manifest_paths}
+    if groups != set(BUNDLE_GROUPS) | {SBOM_GROUP} or len(groups) != len(manifest_paths):
+        raise ValueError("Expected one provenance manifest each for Linux, Windows and SBOMs")
     expected_digests: dict[str, str] = {}
     for manifest_path in sorted(manifest_paths):
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -70,6 +94,7 @@ def verify_original_provenance(
         digests = data.get("digests")
         if not isinstance(digests, dict) or not digests:
             raise ValueError(f"Provenance manifest {manifest_path.name} has no asset digests")
+        verify_asset_group(manifest_path.name, set(digests))
         for name, expected_hash in digests.items():
             if name in expected_digests:
                 raise ValueError(f"Duplicate asset {name} across build manifests")
@@ -89,6 +114,8 @@ def verify_original_provenance(
 
 
 def release_manifest(assets: Path, version: str, repository: str, notes: str = "") -> dict:
+    if not all((assets / name).is_file() for name in SBOMS):
+        raise ValueError("Missing release SBOMs")
     platforms = {}
     bundles = {
         "linux-x86_64-deb": ".deb",

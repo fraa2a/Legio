@@ -21,6 +21,7 @@ Reuse the runner and name tests by behavior. Moving files requires updating pack
 - `ci_plan.py`: selects documentation/code checks and detects release version changes.
 - `test_ci_plan.py` and `test_packaging.py`: check CI selection, versions, wrapper checksums and bundled licenses.
 - `release_manifest.py`: creates and validates updater metadata.
+- `release_channels.py`: checks stable, preview and AUR versions before promotion.
 - `prepare_aur.py`: generates AUR package files.
 Run all Python tests with `python -B -m unittest discover -s scripts`.
 
