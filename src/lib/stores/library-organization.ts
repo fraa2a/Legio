@@ -13,8 +13,10 @@ import {
   type PlayStatus,
 } from "../services/library-organization";
 import { createResource } from "./resource";
+import { notifyLibraryLoad } from "./library-notices";
 
 export const libraryOrganization = createResource<LibraryOrganization>({ games: [], collections: [] }, getLibraryOrganization);
+notifyLibraryLoad(libraryOrganization, "Impossibile caricare le raccolte della libreria.");
 
 export const organizationByGame = derived(
   libraryOrganization,

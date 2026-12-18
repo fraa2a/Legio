@@ -200,11 +200,65 @@ pub struct InstalledSteamGame {
     pub install_path: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamDiagnosticKind {
+    MissingRoots,
+    InstallationAccess,
+    InvalidLibraryMetadata,
+    LibraryMetadataRead,
+    LibraryAccess,
+    InvalidAppTypeMetadata,
+    AppTypeMetadataRead,
+    LibraryScan,
+    LibraryEntryRead,
+    AppManifestRead,
+    InvalidAppManifest,
+    MismatchedAppId,
+    UnavailableInstallDirectory,
+    InvalidInstallPath,
+    UnverifiedGameType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamDiagnostic {
+    pub kind: SteamDiagnosticKind,
+    pub app_id: Option<u32>,
+    pub name: Option<String>,
+    pub detail: Option<String>,
+}
+
+impl SteamDiagnostic {
+    fn new(kind: SteamDiagnosticKind, detail: Option<String>) -> Self {
+        Self {
+            kind,
+            app_id: None,
+            name: None,
+            detail,
+        }
+    }
+
+    fn for_app(
+        kind: SteamDiagnosticKind,
+        app_id: Option<u32>,
+        name: Option<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            app_id,
+            name,
+            detail,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamScan {
     pub games: Vec<InstalledSteamGame>,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<SteamDiagnostic>,
     #[serde(skip)]
     pub(crate) excluded_non_games: Vec<InstalledSteamGame>,
 }
@@ -756,7 +810,10 @@ pub fn scan_default_installations() -> SteamScan {
     let Some(roots) = default_steam_roots() else {
         return SteamScan {
             games: Vec::new(),
-            diagnostics: vec![MISSING_STEAM_ROOTS.to_owned()],
+            diagnostics: vec![SteamDiagnostic::new(
+                SteamDiagnosticKind::MissingRoots,
+                Some(MISSING_STEAM_ROOTS.to_owned()),
+            )],
             excluded_non_games: Vec::new(),
         };
     };
@@ -869,6 +926,8 @@ fn lookup_app_is_game(maps: &[Arc<HashMap<u32, bool>>], app_id: u32) -> Option<b
 }
 
 pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> SteamScan {
+    use SteamDiagnosticKind::*;
+
     let mut scan = SteamScan {
         games: Vec::new(),
         diagnostics: Vec::new(),
@@ -881,9 +940,9 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => {
-                scan.diagnostics.push(format!(
-                    "could not access a Steam installation: {:?}",
-                    error.kind()
+                scan.diagnostics.push(SteamDiagnostic::new(
+                    InstallationAccess,
+                    Some(format!("{:?}", error.kind())),
                 ));
                 continue;
             }
@@ -894,14 +953,15 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
         match read_metadata(&steamapps.join("libraryfolders.vdf")) {
             Ok(bytes) => match parse_library_folders(&bytes) {
                 Ok(paths) => libraries.extend(paths.into_iter().map(|path| path.join("steamapps"))),
-                Err(error) => scan
-                    .diagnostics
-                    .push(format!("ignored Steam library metadata: {error}")),
+                Err(error) => scan.diagnostics.push(SteamDiagnostic::new(
+                    InvalidLibraryMetadata,
+                    Some(error.to_string()),
+                )),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => scan.diagnostics.push(format!(
-                "could not read Steam library metadata: {:?}",
-                error.kind()
+            Err(error) => scan.diagnostics.push(SteamDiagnostic::new(
+                LibraryMetadataRead,
+                Some(format!("{:?}", error.kind())),
             )),
         }
         libraries.push(steamapps);
@@ -913,9 +973,9 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
         let steamapps = match dunce::canonicalize(library) {
             Ok(path) => path,
             Err(error) => {
-                scan.diagnostics.push(format!(
-                    "could not access a configured Steam library: {:?}",
-                    error.kind()
+                scan.diagnostics.push(SteamDiagnostic::new(
+                    LibraryAccess,
+                    Some(format!("{:?}", error.kind())),
                 ));
                 continue;
             }
@@ -929,11 +989,11 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
                 Ok(Some(types)) => app_types.push(types),
                 Ok(None) => scan
                     .diagnostics
-                    .push("ignored unsupported or invalid Steam app type metadata".to_owned()),
+                    .push(SteamDiagnostic::new(InvalidAppTypeMetadata, None)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => scan.diagnostics.push(format!(
-                    "could not read Steam app type metadata: {:?}",
-                    error.kind()
+                Err(error) => scan.diagnostics.push(SteamDiagnostic::new(
+                    AppTypeMetadataRead,
+                    Some(format!("{:?}", error.kind())),
                 )),
             }
         }
@@ -944,9 +1004,9 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
         let entries = match fs::read_dir(&steamapps) {
             Ok(entries) => entries,
             Err(error) => {
-                scan.diagnostics.push(format!(
-                    "could not scan a Steam library: {:?}",
-                    error.kind()
+                scan.diagnostics.push(SteamDiagnostic::new(
+                    LibraryScan,
+                    Some(format!("{:?}", error.kind())),
                 ));
                 continue;
             }
@@ -956,9 +1016,9 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    scan.diagnostics.push(format!(
-                        "could not inspect a Steam library entry: {:?}",
-                        error.kind()
+                    scan.diagnostics.push(SteamDiagnostic::new(
+                        LibraryEntryRead,
+                        Some(format!("{:?}", error.kind())),
                     ));
                     continue;
                 }
@@ -973,12 +1033,15 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
             else {
                 continue;
             };
+            let filename_app_id = id.parse::<u32>().ok().filter(|id| *id > 0);
             let bytes = match read_metadata(&entry.path()) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    scan.diagnostics.push(format!(
-                        "could not read a Steam app manifest: {:?}",
-                        error.kind()
+                    scan.diagnostics.push(SteamDiagnostic::for_app(
+                        AppManifestRead,
+                        filename_app_id,
+                        None,
+                        Some(format!("{:?}", error.kind())),
                     ));
                     continue;
                 }
@@ -986,16 +1049,24 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
             let game = match parse_app_manifest(&bytes) {
                 Ok(game) => game,
                 Err(error) => {
-                    scan.diagnostics
-                        .push(format!("ignored a Steam app manifest: {error}"));
+                    scan.diagnostics.push(SteamDiagnostic::for_app(
+                        InvalidAppManifest,
+                        filename_app_id,
+                        None,
+                        Some(error.to_string()),
+                    ));
                     continue;
                 }
             };
             if id.parse::<u32>().ok() != Some(game.app_id)
                 || !id.bytes().all(|byte| byte.is_ascii_digit())
             {
-                scan.diagnostics
-                    .push("ignored a Steam manifest with a mismatched filename App ID".to_owned());
+                scan.diagnostics.push(SteamDiagnostic::for_app(
+                    MismatchedAppId,
+                    Some(game.app_id),
+                    Some(game.name),
+                    None,
+                ));
                 continue;
             }
             let installed = common.as_ref().and_then(|common| {
@@ -1006,12 +1077,21 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
                     })
             });
             let Some(installed) = installed else {
-                scan.diagnostics.push("ignored a Steam manifest whose install directory is unavailable or outside its library".to_owned());
+                scan.diagnostics.push(SteamDiagnostic::for_app(
+                    UnavailableInstallDirectory,
+                    Some(game.app_id),
+                    Some(game.name),
+                    None,
+                ));
                 continue;
             };
             let Some(install_path) = installed.to_str() else {
-                scan.diagnostics
-                    .push("ignored a Steam installation whose path is not valid UTF-8".to_owned());
+                scan.diagnostics.push(SteamDiagnostic::for_app(
+                    InvalidInstallPath,
+                    Some(game.app_id),
+                    Some(game.name),
+                    None,
+                ));
                 continue;
             };
             if seen_games.insert(game.app_id) {
@@ -1024,13 +1104,17 @@ pub(crate) fn scan_installations(roots: impl IntoIterator<Item = PathBuf>) -> St
                 match lookup_app_is_game(&app_types, installed.app_id) {
                     Some(true) => scan.games.push(installed),
                     Some(false) => scan.excluded_non_games.push(installed),
-                    None => scan
-                        .diagnostics
-                        .push("ignored a Steam app without verified game type".to_owned()),
+                    None => scan.diagnostics.push(SteamDiagnostic::for_app(
+                        UnverifiedGameType,
+                        Some(installed.app_id),
+                        Some(installed.name),
+                        None,
+                    )),
                 }
             }
         }
     }
+    scan.diagnostics.sort_by_key(|diagnostic| diagnostic.app_id);
     scan.games.sort_by_key(|game| game.app_id);
     scan.excluded_non_games.sort_by_key(|app| app.app_id);
     scan
@@ -1215,7 +1299,18 @@ mod tests {
         assert!(missing.games.is_empty());
         assert_eq!(
             missing.diagnostics,
-            ["ignored a Steam app without verified game type"]
+            [SteamDiagnostic::for_app(
+                SteamDiagnosticKind::UnverifiedGameType,
+                Some(1),
+                Some("Game".to_owned()),
+                None,
+            )]
+        );
+        assert_eq!(
+            serde_json::to_value(&missing.diagnostics[0]).unwrap(),
+            serde_json::json!({
+                "kind": "unverifiedGameType", "appId": 1, "name": "Game", "detail": null
+            })
         );
         fs::write(&path, b"invalid").unwrap();
         let invalid = scan_installations([root]);
@@ -1389,7 +1484,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2]
         );
-        assert_eq!(scan.diagnostics, Vec::<String>::new());
+        assert!(scan.diagnostics.is_empty());
     }
 
     #[test]
@@ -1410,8 +1505,16 @@ mod tests {
             vec![1]
         );
         assert_eq!(scan.diagnostics.len(), 1);
-        assert!(!scan.diagnostics[0].contains("private-account-name"));
-        assert!(!scan.diagnostics[0].contains(&fixture.0.to_string_lossy().to_string()));
+        assert!(
+            !serde_json::to_string(&scan.diagnostics[0])
+                .unwrap()
+                .contains("private-account-name")
+        );
+        assert!(
+            !serde_json::to_string(&scan.diagnostics[0])
+                .unwrap()
+                .contains(&fixture.0.to_string_lossy().to_string())
+        );
     }
 
     #[test]
@@ -1446,8 +1549,16 @@ mod tests {
         assert_eq!(
             scan.diagnostics,
             vec![
-                "could not access a configured Steam library: NotFound",
-                "could not read a Steam app manifest: InvalidData",
+                SteamDiagnostic::new(
+                    SteamDiagnosticKind::LibraryAccess,
+                    Some("NotFound".to_owned())
+                ),
+                SteamDiagnostic::for_app(
+                    SteamDiagnosticKind::AppManifestRead,
+                    Some(2),
+                    None,
+                    Some("InvalidData".to_owned())
+                ),
             ]
         );
     }
@@ -1477,7 +1588,11 @@ mod tests {
         assert!(scan.games.is_empty());
         // The aliased library must not generate the same rejection twice.
         assert_eq!(scan.diagnostics.len(), 1);
-        assert!(!scan.diagnostics[0].contains("private-outside"));
+        assert!(
+            !serde_json::to_string(&scan.diagnostics[0])
+                .unwrap()
+                .contains("private-outside")
+        );
     }
 
     #[test]
@@ -1515,7 +1630,11 @@ mod tests {
             vec![1]
         );
         assert_eq!(scan.diagnostics.len(), 2);
-        assert_eq!(scan.diagnostics[0], scan.diagnostics[1]);
+        assert!(
+            scan.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.kind == SteamDiagnosticKind::AppManifestRead)
+        );
     }
     #[test]
     fn requires_positive_decimal_u32_appid() {

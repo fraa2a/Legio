@@ -10,6 +10,7 @@ globalThis.matchMedia = () => ({ matches: true });
 const { mount, unmount, flushSync } = await import("svelte");
 const stub = async source => dataModule(await createModuleLoader({}).resolveImports(compile(source, { generate: "client" }).js.code, "stub.svelte"));
 const store = import.meta.resolve("svelte/store");
+const { get } = await import(store);
 const { load } = createModuleLoader({
   "src/lib/i18n": dataModule(`import { writable } from ${JSON.stringify(store)}; export const language=writable('it'); export const t=(text,_lang,args=[])=>text.replace(/\\{(\\d+)\\}/g,(_,i)=>args[i]);`),
   "src/lib/features/library/SteamArtwork.svelte": await stub('<script>let {alt="",index}=$props();</script><img {alt} data-screenshot={index} />'),
@@ -40,18 +41,21 @@ test("trailers and screenshots share a gallery and changing media stops playback
   } finally { await unmount(instance);target.remove();delete globalThis.galleryFixture; }
 });
 
-test("failed trailers show a useful retry action and replace the failed player", async () => {
+test("failed trailers notify with a retry action and reload the player", async () => {
   globalThis.galleryFixture={opened:[],closed:[]};
   const Component=(await import(await load("src/lib/features/library/TrailerPlayer.svelte"))).default;
+  const { notifications, retryNotification } = await import(await load("src/lib/stores/notifications.ts"));
   const target=document.createElement("div");document.body.append(target);
   const instance=mount(Component,{target,props:{movie:{id:7,name:"Test",thumbnail:null,hls:"https://video.akamai.steamstatic.com/test.m3u8",mp4:null,webm:null}}});
   try {
     flushSync();
     globalThis.galleryFixture.onError("Connection reset by peer");flushSync();
-    assert.ok(target.querySelector('[role="alert"]'));
-    assert.equal(target.textContent.includes("Connection reset by peer"),false,"raw network errors must not replace the page or reach the user");
-    const retry=[...target.querySelectorAll("button")].find(button=>button.textContent.trim()==="Riprova");
-    assert.ok(retry);retry.click();flushSync();
+    assert.equal(target.querySelector('[role="alert"]'), null);
+    assert.doesNotMatch(target.textContent, /Connection reset by peer/);
+    const [notice] = get(notifications);
+    assert.equal(notice.detail, "Connection reset by peer");
+    assert.equal(retryNotification(notice.id), true);
+    flushSync();
     assert.equal(target.querySelector('[role="alert"]'),null);
     assert.deepEqual(globalThis.galleryFixture.opened,[7,7]);
     assert.deepEqual(globalThis.galleryFixture.closed,[7]);

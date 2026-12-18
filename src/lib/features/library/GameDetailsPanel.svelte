@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { createAutosave } from "../../services/autosave.svelte.js";
   import type { Game } from "../../services/local-state";
@@ -8,11 +9,9 @@
   import SteamGameSearch from "./SteamGameSearch.svelte";
   import UninstallGameDialog from "./UninstallGameDialog.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ResetSetting from "../../components/ui/ResetSetting.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import type { CatalogGame } from "../../services/catalog";
 
   let { game, onRemoved, section = "general", running = false }: {
@@ -23,12 +22,13 @@
   } = $props();
 
   let nameDraft = $state<string | null>(null);
+  const cannotUninstall = $derived(t("Chiudi il gioco prima di disinstallarlo.", $language));
+  const cannotRemove = $derived(t("Disattiva Sync Steam games nelle impostazioni per rimuoverlo, oppure usa Nascondi dalla libreria per nascondere solo questo gioco.", $language));
+
   let pending = $state(false);
   let confirmingRemove = $state(false);
   let confirmingUninstall = $state(false);
-  let actionError = $state<string | null>(null);
   let identityPending = $state(false);
-  let identityError = $state<string | null>(null);
   let failedName: string | null = null;
 
   const nameValue = $derived(nameDraft ?? game.nameOverride ?? game.name);
@@ -56,7 +56,6 @@
   }
 
   async function persistName(override: string | null): Promise<void> {
-    actionError = null;
     pending = true;
     try {
       await saveGame({
@@ -69,34 +68,32 @@
       failedName = null;
     } catch (error) {
       failedName = override;
-      actionError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       pending = false;
     }
   }
 
   async function remove(): Promise<void> {
-    actionError = null;
     pending = true;
     try {
       await deleteGame(game.id);
       confirmingRemove = false;
       onRemoved(game);
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       pending = false;
     }
   }
 
   async function hide(): Promise<void> {
-    actionError = null;
     pending = true;
     try {
       await hideSteamGame(game.id);
       onRemoved(game);
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       pending = false;
     }
@@ -104,7 +101,6 @@
 
   async function linkCandidate(candidate: CatalogGame): Promise<boolean> {
     if (pending || identityPending) return false;
-    identityError = null;
     identityPending = true;
     try {
       await saveGame({
@@ -117,7 +113,7 @@
       failedName = null;
       return true;
     } catch (error) {
-      identityError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
       return false;
     } finally {
       identityPending = false;
@@ -139,7 +135,7 @@
   /></div>
     {#if canResetName}<ResetSetting label={t("Ripristina nome automatico", $language)} disabled={pending || identityPending} onClick={() => { nameDraft = null; if (game.nameOverride !== null) void saveName(null); }} />{/if}
   </div>
-  {#if actionError !== null}<ErrorBanner message={actionError} />{/if}
+
   {#if pending}<p class="text-xs text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
 </Panel>
 
@@ -152,10 +148,9 @@
     {/if}
     <SteamGameSearch id="edit-steam-game-search" disabled={pending || identityPending} onSelect={linkCandidate} />
     {#if identityPending}<p class="text-xs text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
-    {#if identityError !== null}<ErrorBanner message={identityError} />{/if}
+
   </Panel>
 {/if}
-
 
 {:else}
 {#if game.steamInstallPath !== null}
@@ -167,17 +162,18 @@
 {#if game.steamInstallPath === null && game.executablePath !== null}
   <Panel title={t("Disinstalla gioco", $language)}>
     <p class="text-sm text-legio-fg-muted">{t("Elimina i file installati del gioco e rimuovi la voce dalla libreria.", $language)}</p>
-    {#if running}<Callout tone="warning" variant="inline" message={t("Chiudi il gioco prima di disinstallarlo.", $language)} />{/if}
-    <Button label={t("Disinstalla gioco", $language)} variant="danger-soft" disabled={running || pending || identityPending} onClick={() => (confirmingUninstall = true)} />
+    <div title={running ? cannotUninstall : undefined}>
+      <Button label={t("Disinstalla gioco", $language)} variant="danger-soft" disabled={running || pending || identityPending} onClick={() => (confirmingUninstall = true)}>
+        {#if running}<span class="sr-only">{cannotUninstall}</span>{/if}
+      </Button>
+    </div>
   </Panel>
   {#if confirmingUninstall}
     <UninstallGameDialog {game} onClose={() => (confirmingUninstall = false)} {onRemoved} />
   {/if}
 {/if}
 <Panel title={t("Rimuovi dalla libreria", $language)}>
-  {#if actionError !== null}
-    <ErrorBanner message={actionError} />
-  {/if}
+
   {#if confirmingRemove}
     <p class="text-sm text-legio-fg">
       {t("{0} verrà rimosso dalla libreria. I file installati non vengono eliminati.", $language, [game.name])}
@@ -188,11 +184,10 @@
     </div>
   {:else}
     <p class="text-sm text-legio-fg-muted">{t("Rimuovi questa voce senza toccare i file del gioco.", $language)}</p>
-    {#if removeBlocked}
-      <Callout tone="warning" class="mt-2" message={t("Disattiva Sync Steam games nelle impostazioni per rimuoverlo, oppure usa Nascondi dalla libreria per nascondere solo questo gioco.", $language)} />
-    {/if}
-    <div>
-      <Button label={t("Rimuovi gioco", $language)} variant="danger-soft" disabled={removeBlocked || pending || identityPending} onClick={() => (confirmingRemove = true)} />
+    <div title={removeBlocked ? cannotRemove : undefined}>
+      <Button label={t("Rimuovi gioco", $language)} variant="danger-soft" disabled={removeBlocked || pending || identityPending} onClick={() => (confirmingRemove = true)}>
+        {#if removeBlocked}<span class="sr-only">{cannotRemove}</span>{/if}
+      </Button>
     </div>
   {/if}
 </Panel>

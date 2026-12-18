@@ -137,7 +137,11 @@ test("failed background refresh preserves the cached cover", async () => {
     assert.match(target.querySelector("img").src, /^blob:/);
     const images = await import(await moduleUrl("src/lib/services/steam-details.ts"));
     await assert.rejects(images.refreshSteamImagesOnOpen(502, { requestId: "open-502", origin: "visible", release() {} }));
-    await settle(); assert.match(target.textContent, /offline/);
+    await settle();
+    const { notifications } = await import(await moduleUrl("src/lib/stores/notifications.ts"));
+    assert.match(target.querySelector("img").src, /^blob:/);
+    assert.doesNotMatch(target.textContent, /offline/);
+    assert.equal(get(notifications)[0].detail, "offline");
   } finally { await unmount(component); }
 });
 
@@ -177,7 +181,7 @@ test("game icons prioritize custom artwork, fall back to Steam client icons and 
   } finally { await unmount(component); }
 });
 
-test("library renders repeated Steam diagnostics and stays usable after refresh", async () => {
+test("library stays usable without inline Steam diagnostics", async () => {
   const games = writable({ data: [], status: "ready", error: null });
   games.load = async () => {};
   const steamLibrary = writable({ importing: false, error: null, importResult: null });
@@ -201,18 +205,16 @@ test("library renders repeated Steam diagnostics and stays usable after refresh"
   document.body.append(target);
   let component;
   try {
-    const warning = "ignored a Steam app without verified game type";
+    const warning = { kind: "unverifiedGameType", appId: 1, name: "Steam Tool", detail: null };
     steamLibrary.set({ importing: false, error: null, importResult: { diagnostics: [warning, warning] } });
     component = mount(LibraryView, { target });
     await settle();
-    assert.equal(target.querySelectorAll('[aria-label="Diagnostica Steam"] li').length, 2);
+    assert.doesNotMatch(target.textContent, /Diagnostica Steam|Steam Tool/);
     assert.equal(get(titleBarContent), null, "the view controls wait for games");
     games.set({ data: [{ id: "portal", name: "Portal", steamAppId: 400, steamInstallPath: "C:\\Steam\\Portal" }], status: "ready", error: null });
     steamLibrary.set({ importing: false, error: null, importResult: { diagnostics: [warning, warning, warning] } });
     await settle();
-    target.querySelector('button[aria-expanded="false"]').click();
-    await settle();
-    assert.equal(target.querySelectorAll('[aria-label="Diagnostica Steam"] li').length, 3);
+    assert.doesNotMatch(target.textContent, /Diagnostica Steam|Steam Tool/);
     assert.ok(get(titleBarContent)?.start, "the view controls move into the title bar");
     assert.match(target.textContent, /Portal/);
     steamLibrary.set({ importing: false, error: null, importResult: { diagnostics: [] } });

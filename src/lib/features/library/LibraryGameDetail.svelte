@@ -16,7 +16,6 @@
   import { playtime } from "../../stores/playtime";
   import { steamDetails } from "../../stores/steam-details";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import GameDetailShell from "./GameDetailShell.svelte";
@@ -69,7 +68,6 @@
   let gameSettingsOpen = $state(false);
   let customBannerUrl = $state<string | null>(null);
   let customIconUrl = $state<string | null>(null);
-  let artworkError = $state<string | null>(null);
 
   onMount(() => {
     void loadModdableGames();
@@ -97,12 +95,11 @@
     let cancelled = false;
     customBannerUrl = banner.url;
     customIconUrl = icon.url;
-    artworkError = null;
     void Promise.all([banner.ready, icon.ready]).then(([bannerUrl, iconUrl]) => {
       if (cancelled) return;
       customBannerUrl = bannerUrl;
       customIconUrl = iconUrl;
-    }, (cause: unknown) => { if (!cancelled) artworkError = toMessage(cause); });
+    }, (cause: unknown) => { if (!cancelled) showToast(toMessage(cause), "error", { persistent: true }); });
     return () => { cancelled = true; banner.release(); icon.release(); };
   });
 
@@ -129,8 +126,7 @@
 {#if game === null}
   {#if $games.status === "idle" || $games.status === "loading"}
     <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" error={null} />
-  {:else if $games.status === "error"}
-    <StateBlock status="error" error={$games.error} onRetry={() => void games.load()} />
+
   {:else}
     <p class="legio-glass rounded-card p-6 text-legio-fg-muted">{t("Il gioco non è più disponibile.", $language)}</p>
   {/if}
@@ -189,9 +185,6 @@
     {/snippet}
 
     {#snippet notices()}
-      {#if artworkError !== null}
-        <ErrorBanner message={artworkError} />
-      {/if}
       <GameUpdateButton gameId={game.id} />
     {/snippet}
 

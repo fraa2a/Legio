@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { get, writable } from "svelte/store";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
@@ -64,4 +65,96 @@ test("an older save completing mid-drag does not discard the newer cover preview
   saves[1].resolve();
   await commit;
   assert.equal(get(libraryView).coverScale, 140);
+});
+
+
+async function loadSteamLibraryFixture() {
+  const calls = { scan: 0, games: 0, hidden: 0 };
+  const enabled = writable({ data: { syncSteamGames: true } });
+  const fixtures = { calls, enabled, diagnostics: [], failure: null, organizeFailure: null };
+  globalThis.steamLibraryFeedbackFixture = fixtures;
+  const ref = "globalThis.steamLibraryFeedbackFixture";
+  const catalog = await readFile(new URL("../src/lib/i18n/en.json", import.meta.url), "utf8");
+  const locale = await createModuleLoader({
+    "src/lib/i18n/en.json": dataModule("export default " + catalog),
+  }).load("src/lib/i18n/index.ts");
+  const { load } = createModuleLoader({
+    "src/lib/i18n": locale,
+    "src/lib/stores/settings.ts": dataModule(`export const settings = ${ref}.enabled;`),
+    "src/lib/stores/games.ts": dataModule(`export const games = { reload: async () => { ${ref}.calls.games++; } };
+      export const hiddenSteamGames = { reload: async () => { ${ref}.calls.hidden++; } };`),
+    "src/lib/services/steam.ts": dataModule(`export async function importSteamInstallations() {
+      const fixture = ${ref}; fixture.calls.scan++; if (fixture.failure) throw Error(fixture.failure);
+      return { detected: 1, inserted: 1, updated: 0, unchanged: 0, removed: 0, diagnostics: fixture.diagnostics };
+    }`),
+    "src/lib/services/library-organization.ts": dataModule(`
+      export const getLibraryOrganization = async () => {
+        if (${ref}.organizeFailure) throw Error(${ref}.organizeFailure);
+        return { games: [], collections: [] };
+      };
+      export const createCollection = () => {}, deleteCollection = () => {}, renameCollection = () => {},
+        reorderCollections = () => {}, setGamesCollections = () => {}, setGamesFavorite = () => {}, setGamesPlayStatus = () => {};
+    `),
+  });
+  const steam = await import(await load("src/lib/stores/steam-library.ts"));
+  const history = await import(await load("src/lib/stores/notifications.ts"));
+  const { libraryOrganization } = await import(await load("src/lib/stores/library-organization.ts"));
+  const { setLanguage } = await import(locale);
+  return { ...steam, ...history, fixtures, libraryOrganization, setLanguage };
+}
+
+test("Steam diagnostics are grouped and announced once per session", async () => {
+  const { fixtures, importSteamLibrary, notifications, steamLibrary } = await loadSteamLibraryFixture();
+  const kind = "unverifiedGameType";
+  await importSteamLibrary();
+  assert.equal(get(notifications).length, 0);
+  fixtures.diagnostics = [
+    { kind, appId: 10, name: "Runtime Tool", detail: null },
+    { kind, appId: 20, name: null, detail: null },
+    { kind, appId: 10, name: "Runtime Tool", detail: null },
+    { kind: "libraryAccess", appId: null, name: null, detail: "NotFound" },
+  ];
+  await Promise.all([importSteamLibrary(), importSteamLibrary()]);
+  await importSteamLibrary();
+  assert.deepEqual(fixtures.calls, { scan: 3, games: 3, hidden: 3 });
+  assert.equal(get(steamLibrary).importResult.inserted, 1);
+  const notices = get(notifications);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].tone, "warning");
+  assert.equal(notices[0].message, "2 Steam apps hidden: type unverified");
+  assert.equal(notices[0].detail, "Game type unverified (2)\nRuntime Tool\nSteam app 20\n\nSteam library inaccessible (1)\nNotFound");
+});
+
+test("Steam diagnostics use Italian copy and a singular count", async () => {
+  const { fixtures, importSteamLibrary, notifications, setLanguage } = await loadSteamLibraryFixture();
+  setLanguage("it");
+  fixtures.diagnostics = [{ kind: "unverifiedGameType", appId: 10, name: null, detail: null }];
+  await importSteamLibrary();
+  assert.equal(get(notifications)[0].message, "1 app Steam non mostrata: tipo non verificato");
+  assert.match(get(notifications)[0].detail, /App Steam 10/);
+});
+
+test("Steam sync and organization errors retain their retry actions", async () => {
+  const { fixtures, importSteamLibrary, libraryOrganization, notifications, retryNotification } = await loadSteamLibraryFixture();
+  fixtures.failure = "Steam disconnected";
+  await importSteamLibrary();
+  await importSteamLibrary();
+  assert.equal(get(notifications).length, 1);
+  const [steamError] = get(notifications);
+  assert.equal(steamError.detail, "Steam disconnected");
+  fixtures.failure = null;
+  assert.equal(retryNotification(steamError.id), true);
+  await importSteamLibrary();
+  assert.deepEqual(fixtures.calls, { scan: 3, games: 1, hidden: 1 });
+
+  fixtures.organizeFailure = "Database unavailable";
+  await libraryOrganization.load();
+  await libraryOrganization.load();
+  assert.equal(get(notifications).length, 2);
+  const [organizationError] = get(notifications);
+  assert.equal(organizationError.detail, "Database unavailable");
+  fixtures.organizeFailure = null;
+  assert.equal(retryNotification(organizationError.id), true);
+  await libraryOrganization.load();
+  assert.equal(get(libraryOrganization).status, "ready");
 });

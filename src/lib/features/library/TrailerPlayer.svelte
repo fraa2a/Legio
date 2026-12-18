@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
+  import { toMessage } from "../../utils/errors";
   import { onDestroy } from "svelte";
   import { language, t } from "../../i18n";
   import type { SteamMovie } from "../../services/steam-metadata";
   import { loadSteamTrailer } from "../../services/steam-trailer";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Slider from "../../components/ui/Slider.svelte";
   import Spinner from "../../components/ui/Spinner.svelte";
@@ -11,7 +12,6 @@
   let video: HTMLVideoElement | undefined = $state();
   let player: HTMLDivElement | undefined = $state();
   let error = $state<string | null>(null);
-  let actionError = $state<string | null>(null);
   let playing = $state(false);
   let starting = $state(false);
   let buffering = $state(false);
@@ -36,8 +36,9 @@
     if (!video) return;
     error = null;
     buffering = false;
-    return loadSteamTrailer(video, movie, () => {
+    return loadSteamTrailer(video, movie, (detail) => {
       error = t("Il trailer non è disponibile. Controlla la connessione e riprova.", $language);
+      showToast(error, "error", { detail, onRetry: retry });
       starting = false;
       buffering = false;
     });
@@ -61,7 +62,10 @@
     starting = true;
     try { await video.play(); }
     catch (cause) {
-      if (alive && !(cause instanceof Error && cause.name === "AbortError")) error = t("Impossibile avviare il trailer. Riprova.", $language);
+      if (alive && !(cause instanceof Error && cause.name === "AbortError")) {
+        error = t("Impossibile avviare il trailer. Riprova.", $language);
+        showToast(error, "error", { detail: toMessage(cause), onRetry: retry });
+      }
     } finally { if (alive) starting = false; }
   }
   function retry(): void {
@@ -96,7 +100,7 @@
     try {
       if (document.fullscreenElement === player) await document.exitFullscreen();
       else await player?.requestFullscreen();
-    } catch { actionError = t("Impossibile attivare lo schermo intero.", $language); }
+    } catch { showToast(t("Impossibile attivare lo schermo intero.", $language), "error"); }
   }
   function handleKey(event: KeyboardEvent): void {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -131,8 +135,6 @@
 
     {#if error !== null}
       <div class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 px-6 text-center">
-        <Icon name="warning" size="xl" class="text-zinc-300" />
-        <p class="max-w-md text-sm text-zinc-200" role="alert">{error}</p>
         <button type="button" class="flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-semibold text-black hover:bg-zinc-200" onclick={retry}><Icon name="reload" />{t("Riprova", $language)}</button>
       </div>
     {:else if buffering || starting}
@@ -159,7 +161,6 @@
       </div>
     </div>
   </div>
-  {#if actionError}<ErrorBanner message={actionError} />{/if}
 </div>
 <style>
   @media (max-width:639px) { .trailer-button.trailer-skip { display:none; } }

@@ -1,3 +1,9 @@
+<script module lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+
+  const coverFailures = new SvelteMap<number, string>();
+</script>
+
 <script lang="ts">
   import { t, language } from "../../i18n";
   import { onMount, untrack } from "svelte";
@@ -8,9 +14,9 @@
     chooseCandidate,
     importScannedGame,
     manualImport,
+    rescanCurrentDirectory,
     pickExecutable,
     resetManualImport,
-    rescanCurrentDirectory,
     setScanGameName,
   } from "../../stores/manual-import";
   import { ensureSteamDetails, steamDetails } from "../../stores/steam-details";
@@ -19,9 +25,7 @@
   import Button from "../../components/ui/Button.svelte";
   import RadioCard from "../../components/ui/RadioCard.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import TextField from "../../components/ui/TextField.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import SteamArtwork from "./SteamArtwork.svelte";
   import { showToast } from "../../stores/toast";
 
@@ -31,7 +35,6 @@
   let selectedSteamGame = $state<{ steamAppId: number; name: string } | null>(null);
   let preview = $state<SteamIdentificationPreview | null>(null);
   let previewPending = $state(false);
-  let previewError = $state<string | null>(null);
   let pending = $state(false);
   let previewRequest = 0;
 
@@ -53,6 +56,18 @@
     !duplicateName && !previewPending && !pending,
   );
 
+  $effect(() => {
+    const id = parsedAppId;
+    if (id === null || detailsState === null) return;
+    if (detailsState.status === "ready" || detailsState.status === "empty") {
+      coverFailures.delete(id);
+    } else if (detailsState.status === "error" && detailsState.error !== null) {
+      if (coverFailures.get(id) === detailsState.error) return;
+      coverFailures.set(id, detailsState.error);
+      showToast(t("Copertina non disponibile.", $language), "warning", { detail: detailsState.error });
+    }
+  });
+
   function fileStem(path: string): string {
     return path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "";
   }
@@ -70,7 +85,6 @@
     const path = selectedPath;
     const request = ++previewRequest;
     preview = null;
-    previewError = null;
     if (path === null) {
       previewPending = false;
       return;
@@ -86,13 +100,17 @@
       (result) => {
         if (request !== previewRequest) return;
         preview = result;
+        if (result.status === "unavailable") {
+          showToast(t("Rilevamento Steam non disponibile.", $language), "warning", { detail: result.message ?? undefined });
+        }
         if (result.status === "matched") {
+          showToast(t("Gioco Steam rilevato automaticamente. Puoi cambiarlo con la ricerca.", $language), "success");
           const candidate = result.candidates[0];
           if (candidate !== undefined && selectedSteamGame === null) selectSteamGame(candidate);
         }
       },
       (error: unknown) => {
-        if (request === previewRequest) previewError = toMessage(error);
+        if (request === previewRequest) showToast(t("Rilevamento Steam non disponibile.", $language), "warning", { detail: toMessage(error) });
       },
     ).finally(() => {
       if (request === previewRequest) previewPending = false;
@@ -121,7 +139,7 @@
             result.linkingError === null ? null : t("Gioco aggiunto. Collegamento Steam non riuscito: {0}", $language, [result.linkingError]),
             result.shortcutWarning === null ? null : t("Gioco aggiunto. Avviso sull'icona: {0}", $language, [result.shortcutWarning]),
           ].filter((message) => message !== null).join(" ");
-          showToast(warning, "error");
+          showToast(warning, "warning", { persistent: true });
         }
       } else if (parsedAppId !== null) {
         await addGame({ name, steamAppId: parsedAppId });
@@ -151,14 +169,8 @@
           onSelect={(game) => { selectSteamGame(game); return true; }} />
         {#if previewPending}
           <p class="text-xs text-legio-fg-muted" role="status">{t("Rilevamento del gioco su Steam...", $language)}</p>
-        {:else if previewError !== null}
-          <Callout tone="warning" variant="inline" message={t("Rilevamento non disponibile: {0}", $language, [previewError])} />
         {:else if preview?.status === "no_match"}
           <p class="text-xs text-legio-fg-subtle">{t("Nessuna corrispondenza esatta. Cerca il gioco per nome.", $language)}</p>
-        {:else if preview?.status === "unavailable"}
-          <Callout tone="warning" variant="inline" message={t("Rilevamento non disponibile: {0}.", $language, [preview.message ?? t("riprova più tardi", $language)])} />
-        {:else if preview?.status === "matched"}
-          <Callout tone="success" variant="inline" message={t("Gioco Steam rilevato automaticamente. Puoi cambiarlo con la ricerca.", $language)} />
         {/if}
         {#if preview?.status === "ambiguous"}
           <div class="flex flex-wrap gap-2" aria-label={t("Corrispondenze Steam", $language)}>
@@ -175,7 +187,6 @@
             <div class="min-w-0">
               <p class="truncate text-sm font-medium text-legio-fg">{details?.name ?? selectedSteamGame?.name ?? t("Gioco Steam", $language)}</p>
               <p class="text-xs text-legio-fg-subtle">{t("Gioco selezionato", $language)}</p>
-              {#if detailsState?.status === "error"}<Callout tone="warning" variant="inline" message={t("Copertina non disponibile.", $language)} />{/if}
             </div>
           </div>
         {/if}
@@ -187,9 +198,9 @@
       value={$manualImport.gameName}
       placeholder={t("Nome da mostrare in libreria", $language)}
       disabled={pending}
+      hint={duplicateName ? t("Il nome è già usato per questo gioco Steam. Scegli un nome diverso.", $language) : undefined}
       oninput={setScanGameName}
     />
-    {#if duplicateName}<Callout tone="warning" message={t("Il nome è già usato per questo gioco Steam. Scegli un nome diverso.", $language)} />{/if}
 
     <div class="flex flex-col gap-2 border-t border-legio-line-subtle pt-4">
       <span class="text-sm font-medium text-legio-fg">{t("Eseguibile del gioco", $language)}</span>
@@ -206,8 +217,6 @@
         <p class="text-sm text-legio-fg-muted" role="status">{t("Scansione degli eseguibili in corso...", $language)}</p>
       {:else if $manualImport.status === "empty"}
         <p class="text-sm text-legio-fg-muted">{t("Nessun eseguibile trovato nella cartella.", $language)}</p>
-      {:else if $manualImport.status === "error" && $manualImport.error !== null}
-        <ErrorBanner message={$manualImport.error} onRetry={() => void rescanCurrentDirectory()} />
       {/if}
       {#if $manualImport.candidates.length > 0}
         <fieldset class="max-h-40 space-y-1 overflow-y-auto rounded-control bg-legio-fill p-2" disabled={pending}>

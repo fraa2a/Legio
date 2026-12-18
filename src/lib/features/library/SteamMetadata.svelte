@@ -1,8 +1,7 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import { loadSteamDetails, steamDetails } from "../../stores/steam-details";
+  import { steamDetails } from "../../stores/steam-details";
   import Badge from "../../components/ui/Badge.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
   import ScreenshotGallery from "./ScreenshotGallery.svelte";
@@ -16,9 +15,6 @@
   const loading = $derived(detailsState?.status === "loading" && details === null);
   const description = $derived(details?.detailedDescription ?? details?.shortDescription ?? null);
 
-  function refresh(): void {
-    void loadSteamDetails(steamAppId, "force_refresh").catch(() => undefined);
-  }
 </script>
 
 <Panel title={t("Dettagli Steam", $language)} class="flex-1">
@@ -40,10 +36,6 @@
         <Skeleton class="h-4 w-2/3" />
       </div>
     </div>
-  {/if}
-
-  {#if detailsState !== null && detailsState.status === "error" && detailsState.error !== null}
-    <ErrorBanner message={detailsState.error} onRetry={refresh} />
   {/if}
 
   {#if details === null}

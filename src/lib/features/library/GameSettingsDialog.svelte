@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { fadeDuration } from "../../utils/motion";
@@ -11,13 +12,11 @@
   import LibraryPickerDialog from "./LibraryPickerDialog.svelte";
   import Button from "../../components/ui/Button.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import { toMessage } from "../../utils/errors";
   import SettingsNavigation from "../../components/ui/SettingsNavigation.svelte";
   import CloseButton from "../../components/ui/CloseButton.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
   import Panel from "../../components/ui/Panel.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import GameArtworkPanel from "./GameArtworkPanel.svelte";
   import PlaytimePanel from "./PlaytimePanel.svelte";
   import GameDetailsPanel from "./GameDetailsPanel.svelte";
@@ -59,17 +58,12 @@
     (category.id !== "compatibility" || !noCompatibility) && (category.id !== "profiles" || launchable)));
   let active = $state("general");
   const selectedCategory = $derived(categories.some(category => category.id === active) ? active : "general");
-  let shortcutWarning = $state<string | null>(null);
-  let shortcutError = $state<string | null>(null);
   let shortcutPath = $state<string | null>(null);
   let shortcutPending = $state(false);
   let steamExportOpen = $state(false);
   const running = $derived(($launchStateByGame.get(game.id)?.status ?? "idle") !== "idle");
   let transferPickerOpen = $state(false);
   let transferPending = $state(false);
-  let transferWarning = $state<string | null>(null);
-  let transferError = $state<string | null>(null);
-  let transferDone = $state(false);
 
   const currentLibrary = $derived($gameLibraries.data.find(library => library.games.some(entry => entry.id === game.id)) ?? null);
   onMount(() => { void gameLibraries.load(); });
@@ -77,28 +71,24 @@
   async function moveGame(library: GameLibrary): Promise<void> {
     transferPickerOpen = false;
     transferPending = true;
-    transferError = null;
-    transferWarning = null;
-    transferDone = false;
     try {
       const result = await transferGame(game.id, library.id);
       reconcileGame(result.game);
-      transferWarning = result.warning;
-      transferDone = true;
-    } catch (error) { transferError = toMessage(error); }
+      if (result.warning) showToast(result.warning, "warning", { persistent: true });
+      showToast(t("Gioco trasferito.", $language), "success");
+    } catch (error) { showToast(toMessage(error), "error", { persistent: true }); }
     finally { transferPending = false; void gameLibraries.reload(); }
   }
 
   async function addDesktopShortcut(): Promise<void> {
     shortcutPending = true;
-    shortcutError = null;
-    shortcutWarning = null;
     try {
       const result = await createDesktopShortcut(game.id);
       shortcutPath = result.path;
-      shortcutWarning = result.warning;
+      showToast(t("Collegamento creato: {0}", $language, [result.path]), "success");
+      if (result.warning) showToast(result.warning, "warning", { persistent: true });
     }
-    catch (error) { shortcutError = toMessage(error); }
+    catch (error) { showToast(toMessage(error), "error", { persistent: true }); }
     finally { shortcutPending = false; }
   }
 
@@ -125,9 +115,7 @@
                 <Button label={t("Aggiungi a Steam", $language)} variant="secondary" onClick={() => { steamExportOpen = true; }} />
               {/if}
             </div>
-            {#if shortcutPath}<Callout tone="success" variant="inline" class="mt-2 break-all" message={t("Collegamento creato: {0}", $language, [shortcutPath])} />{/if}
-            {#if shortcutWarning}<ErrorBanner message={shortcutWarning} tone="warning" />{/if}
-            {#if shortcutError}<ErrorBanner message={shortcutError} />{/if}
+
           </Panel>
           {#if steamManaged}
             {#key game.id}<SteamAccountPanel {game} />{/key}
@@ -161,9 +149,7 @@
                 <div><Button label={transferPending ? t("Trasferimento...", $language) : t("Sposta in un'altra libreria...", $language)}
                   disabled={running || transferPending} onClick={() => (transferPickerOpen = true)} /></div>
                 {#if running}<p class="text-sm text-legio-fg-muted">{t("Chiudi il gioco prima di trasferirlo.", $language)}</p>{/if}
-                {#if transferDone}<Callout tone="success" variant="inline" message={t("Gioco trasferito.", $language)} />{/if}
-                {#if transferWarning}<ErrorBanner message={transferWarning} tone="warning" />{/if}
-                {#if transferError}<ErrorBanner message={transferError} />{/if}
+
               </div>
             </Panel>
           {/if}

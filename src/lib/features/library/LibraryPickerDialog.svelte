@@ -11,8 +11,6 @@
   import Button from "../../components/ui/Button.svelte";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
 
   let { open, title, confirmLabel, excludeId = null, requiredBytes = null, onSelect, onClose }: {
     open: boolean;
@@ -40,6 +38,10 @@
     void gameLibraries.reload();
   });
 
+  $effect(() => {
+    if (open && short) showToast(t("Lo spazio libero potrebbe non bastare per questo gioco."), "warning");
+  });
+
   async function add(): Promise<void> {
     adding = true;
     try {
@@ -60,7 +62,6 @@
     {#if requiredBytes !== null}
       <p class="text-sm text-legio-fg-muted">{t("Spazio richiesto: {0}", $language, [formatBytes(requiredBytes, $language)])}</p>
     {/if}
-    {#if $gameLibraries.error !== null}<ErrorBanner message={$gameLibraries.error} onRetry={() => void gameLibraries.reload()} />{/if}
     <div role="radiogroup" aria-label={t("Librerie disponibili", $language)} class="flex max-h-72 flex-col gap-2 overflow-y-auto">
       {#each choices as library (library.id)}
         {@const checked = selected?.id === library.id}
@@ -86,7 +87,6 @@
       </Button>
       <Button label={t("Gestisci librerie", $language)} variant="link" size="sm" onClick={manage} />
     </div>
-    {#if short}<Callout tone="warning" variant="inline" message={t("Lo spazio libero potrebbe non bastare per questo gioco.", $language)} />{/if}
     <div class="flex justify-end gap-2">
       <Button label={t("Annulla", $language)} variant="secondary" onClick={close} />
       <Button label={confirmLabel} disabled={selected === null || adding} onClick={() => { if (selected !== null) onSelect(selected); }} />

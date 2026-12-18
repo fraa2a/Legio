@@ -9,7 +9,7 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputE
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");
-const { writable } = await import("svelte/store");
+const { get, writable } = await import("svelte/store");
 globalThis.matchMedia = () => ({ matches: false });
 dom.window.HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 dom.window.HTMLCanvasElement.prototype.getContext = () => null;
@@ -126,7 +126,7 @@ test("Steam game settings offer hide and block removal while sync is enabled", a
   const instance = mount(Panel, { target, props: { game, section: "danger", onRemoved: () => calls.push(["closed"]) } });
   try {
     await settle();
-    const button = label => [...target.querySelectorAll("button")].find(item => item.textContent.trim() === label);
+    const button = label => [...target.querySelectorAll("button")].find(item => item.textContent.trim().endsWith(label));
     assert.equal(button("Disinstalla gioco"), undefined);
     assert.equal(button("Rimuovi gioco").disabled, true);
     assert.equal(button("Nascondi dalla libreria").disabled, false);
@@ -273,9 +273,9 @@ test("Steam start setting loads, saves and reverts a failed change", async () =>
     "src/lib/services/game-settings": dataModule('export const usesCompatibilityRunner=(game,platform)=>platform===\"linux\"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(\".exe\")); export const getGameStartSteam=async id=>{globalThis.steamStartFixture.calls.push(["get",id]);return true;}; export const setGameStartSteam=async(...args)=>{globalThis.steamStartFixture.calls.push(["set",...args]);if(globalThis.steamStartFixture.fail)throw new Error("Save failed");};'),
     // Tooltips in these primitives need media globals this file does not install.
     "src/lib/components/ui/ResetSetting.svelte": await stub("<span></span>"),
-    "src/lib/components/ui/ErrorBanner.svelte": await stub("<script>let {message}=$props();</script><p>{message}</p>"),
   });
   const Component = (await import(await load("src/lib/features/library/SteamStartSetting.svelte"))).default;
+  const { notifications } = await import(await load("src/lib/stores/notifications.ts"));
   const target = document.createElement("div"); document.body.append(target);
   const instance = mount(Component, { target, props: { game: { id: "game", steamAppId: 400 } } });
   try {
@@ -288,6 +288,7 @@ test("Steam start setting loads, saves and reverts a failed change", async () =>
     globalThis.steamStartFixture.fail = true;
     toggle.click(); await settle();
     assert.equal(toggle.checked, false);
-    assert.ok(target.textContent.includes("Save failed"));
+    assert.doesNotMatch(target.textContent, /Save failed/);
+    assert.equal(get(notifications)[0].message, "Save failed");
   } finally { await unmount(instance); target.remove(); delete globalThis.steamStartFixture; }
 });

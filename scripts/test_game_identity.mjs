@@ -77,7 +77,8 @@ test("failed identity save retains the old ID and allows selecting the result ag
     globalThis.identityFixture.fail = true;
     choice().click(); await settle();
     assert.equal(get(f.game).steamAppId, 400);
-    assert.match(f.target.querySelector('[role="alert"]')?.textContent ?? "", /Could not save identity/);
+    assert.equal(f.target.querySelector('[role="alert"]'), null);
+    assert.deepEqual(f.errors, ["Could not save identity"]);
     globalThis.identityFixture.fail = false;
     choice().click(); await settle();
     assert.equal(get(f.game).steamAppId, 700);

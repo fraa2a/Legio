@@ -11,8 +11,10 @@ import {
   type UpdateGameInput,
 } from "../services/local-state";
 import { createResource } from "./resource";
+import { notifyLibraryLoad } from "./library-notices";
 
 export const games = createResource<Game[]>([], listGames, (value) => value.length === 0);
+notifyLibraryLoad(games, "Impossibile caricare i giochi della libreria.");
 export const hiddenSteamGames = createResource<Game[]>([], listHiddenSteamGames);
 
 export async function hideSteamGame(id: string): Promise<void> {

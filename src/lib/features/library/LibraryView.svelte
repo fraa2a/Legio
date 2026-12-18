@@ -4,10 +4,8 @@
   import { startVisibleRefresh } from "../../stores/visible-refresh";
   import Button from "../../components/ui/Button.svelte";
   import { playStatusLabel } from "./library-labels";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import type { LibraryViewPreferences } from "../../services/local-state";
@@ -19,7 +17,7 @@
   import { activeSection, openGame, selectedGameId } from "../../stores/navigation";
   import { showTitleBarContent } from "../../stores/title-bar";
   import { playtime } from "../../stores/playtime";
-  import { importSteamLibrary, steamLibrary } from "../../stores/steam-library";
+  import { steamLibrary } from "../../stores/steam-library";
   import { settings } from "../../stores/settings";
   import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
@@ -59,7 +57,9 @@
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
   const tileWidth = $derived(coverWidth($libraryView.coverScale, $libraryPortrait));
   const listStatus = $derived(
-    $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0) ? "loading" : $games.status,
+    $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0)
+      ? "loading"
+      : $games.status === "error" ? ($games.data.length === 0 ? "empty" : "ready") : $games.status,
   );
 
   $effect(() => {
@@ -87,18 +87,6 @@
 
 <div class="flex min-h-full flex-col gap-4">
 
-  {#if $settings.data.syncSteamGames && $steamLibrary.error !== null}
-    <ErrorBanner message={$steamLibrary.error} onRetry={() => void importSteamLibrary()} retryLabel={t("Riprova", $language)} />
-  {/if}
-
-  {#if $steamLibrary.importResult?.diagnostics.length}
-    <Callout tone="warning" title={t("Diagnostica Steam", $language)} items={$steamLibrary.importResult.diagnostics} />
-  {/if}
-
-  {#if $libraryOrganization.error !== null}
-    <ErrorBanner message={$libraryOrganization.error} onRetry={() => void libraryOrganization.reload()} retryLabel={t("Riprova", $language)} />
-  {/if}
-
   <StateBlock
     status={listStatus}
     hasData={$games.data.length > 0}
@@ -107,8 +95,7 @@
     emptyMessage={$settings.data.syncSteamGames
       ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
       : t("La libreria è vuota. La sincronizzazione con Steam è disattivata.", $language)}
-    error={$games.error}
-    onRetry={() => void games.load()}
+    error={null}
   />
 
   {#if listStatus === "empty"}
