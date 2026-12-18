@@ -59,7 +59,7 @@
   const listStatus = $derived(
     $games.status === "idle" || ($steamLibrary.importing && $games.data.length === 0)
       ? "loading"
-      : $games.status === "error" ? ($games.data.length === 0 ? "empty" : "ready") : $games.status,
+      : $games.status === "error" && $games.data.length > 0 ? "ready" : $games.status,
   );
 
   $effect(() => {
@@ -98,7 +98,11 @@
     error={null}
   />
 
-  {#if listStatus === "empty"}
+  {#if listStatus === "error"}
+    <div class="flex justify-center">
+      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
+    </div>
+  {:else if listStatus === "empty"}
     <div class="flex justify-center">
       <Button label={t("Aggiungi gioco", $language)} onClick={() => addGameDialogOpen.set(true)} />
     </div>

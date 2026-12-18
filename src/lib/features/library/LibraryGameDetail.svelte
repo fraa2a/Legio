@@ -126,7 +126,8 @@
 {#if game === null}
   {#if $games.status === "idle" || $games.status === "loading"}
     <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" error={null} />
-
+  {:else if $games.status === "error"}
+    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
   {:else}
     <p class="legio-glass rounded-card p-6 text-legio-fg-muted">{t("Il gioco non è più disponibile.", $language)}</p>
   {/if}

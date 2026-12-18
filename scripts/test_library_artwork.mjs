@@ -182,8 +182,9 @@ test("game icons prioritize custom artwork, fall back to Steam client icons and 
 });
 
 test("library stays usable without inline Steam diagnostics", async () => {
-  const games = writable({ data: [], status: "ready", error: null });
-  games.load = async () => {};
+  const games = writable({ data: [], status: "error", error: "Could not read the games list" });
+  let retries = 0;
+  games.load = async () => { retries++; };
   const steamLibrary = writable({ importing: false, error: null, importResult: null });
   globalThis.libraryCrashFixture = { games, steamLibrary };
   const storeImport = `import { writable } from "${import.meta.resolve("svelte/store")}";`;
@@ -211,6 +212,11 @@ test("library stays usable without inline Steam diagnostics", async () => {
     await settle();
     assert.doesNotMatch(target.textContent, /Diagnostica Steam|Steam Tool/);
     assert.equal(get(titleBarContent), null, "the view controls wait for games");
+    assert.doesNotMatch(target.textContent, /Could not read the games list/);
+    const retry = [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Riprova");
+    assert.ok(retry);
+    retry.click();
+    assert.equal(retries, 1);
     games.set({ data: [{ id: "portal", name: "Portal", steamAppId: 400, steamInstallPath: "C:\\Steam\\Portal" }], status: "ready", error: null });
     steamLibrary.set({ importing: false, error: null, importResult: { diagnostics: [warning, warning, warning] } });
     await settle();
