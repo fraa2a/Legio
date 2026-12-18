@@ -22,8 +22,13 @@ const { load } = createModuleLoader({
 });
 const backend = globalThis.dataTransferBackend = {};
 const transfer = await import(await load("src/lib/stores/data-transfer.ts"));
+const history = await import(await load("src/lib/stores/notifications.ts"));
+const toast = await import(await load("src/lib/stores/toast.ts"));
+const latestNotice = () => get(history.notifications)[0];
 
 function resetBackend() {
+  for (const notice of get(toast.toast)) toast.dismissToast(notice.id);
+  history.clearNotifications();
   Object.assign(backend, {
     restarts: 0,
     exported: [],
@@ -36,7 +41,7 @@ function resetBackend() {
     exportTo: async path => { backend.exported.push(path); },
     stage: async path => { backend.staged.push(path); backend.pendingOnDisk = path; },
   });
-  transfer.dataTransfer.set({ pending: null, importPath: null, error: null, discardRequired: false });
+  transfer.dataTransfer.set({ pending: null, importPath: null, discardRequired: false });
 }
 
 test("a rejected import shows the error without restarting", async () => {
@@ -46,9 +51,9 @@ test("a rejected import shows the error without restarting", async () => {
   await transfer.confirmImport();
   assert.equal(backend.restarts, 0);
   assert.equal(get(transfer.dataTransfer).pending, null);
-  assert.equal(get(transfer.dataTransfer).error, "This export uses a newer database version; update Legio first");
+  assert.equal(latestNotice().detail, "This export uses a newer database version; update Legio first");
   await transfer.cancelImport();
-  assert.deepEqual(get(transfer.dataTransfer), { pending: null, importPath: null, error: null, discardRequired: false });
+  assert.deepEqual(get(transfer.dataTransfer), { pending: null, importPath: null, discardRequired: false });
 });
 
 test("restart failure disarms the selected backup even when the dialog is dismissed", async () => {
@@ -57,7 +62,7 @@ test("restart failure disarms the selected backup even when the dialog is dismis
   await transfer.chooseImportFile();
   await transfer.confirmImport();
   assert.equal(backend.pendingOnDisk, null);
-  assert.equal(get(transfer.dataTransfer).error, "restart failed");
+  assert.equal(latestNotice().detail, "restart failed");
   await transfer.cancelImport();
   assert.equal(get(transfer.dataTransfer).importPath, null);
 });
@@ -69,7 +74,7 @@ test("cleanup failure is explicit; retry cancellation before accepting another b
   await transfer.chooseImportFile();
   await transfer.confirmImport();
   assert.equal(get(transfer.dataTransfer).discardRequired, true);
-  assert.match(get(transfer.dataTransfer).error, /disk denied/);
+  assert.match(latestNotice().detail, /disk denied/);
   await transfer.cancelImport();
   assert.equal(get(transfer.dataTransfer).importPath, "/exports/legio-dati.zip");
   await transfer.confirmImport();

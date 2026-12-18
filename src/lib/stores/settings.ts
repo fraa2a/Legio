@@ -1,6 +1,6 @@
 import { getSettings, saveSettings, type Settings } from "../services/local-state";
 import contract from "../services/settings-contract.json";
-import { get, writable } from "svelte/store";
+import { get } from "svelte/store";
 import { createResource } from "./resource";
 import { installedFolder } from "./downloads";
 import { setApplicationLoggingEnabled } from "../services/application-log";
@@ -11,8 +11,6 @@ export const settings = createResource<Settings>(defaultSettings, getSettings);
 settings.subscribe(state => {
   if (state.status === "ready") setApplicationLoggingEnabled(state.data.applicationLoggingEnabled);
 });
-
-export const settingsError = writable<string | null>(null);
 
 let saveQueue: Promise<void> = Promise.resolve();
 

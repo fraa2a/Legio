@@ -1,16 +1,21 @@
+<script lang="ts" module>
+  import { launchStates } from "../../stores/launch";
+  import { notifyResourceErrors } from "../../stores/resource-notifications";
+
+  notifyResourceErrors(launchStates, "Impossibile leggere lo stato dei giochi.");
+</script>
+
 <script lang="ts">
   import { coverWidth } from "../library/library-model";
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import { startVisibleRefresh } from "../../stores/visible-refresh";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
-  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
-  import { launchStateByGame, launchStates } from "../../stores/launch";
+  import { launchStateByGame } from "../../stores/launch";
   import { activeSection, openGame, openSettings, playtimeRecapOpen, selectSection } from "../../stores/navigation";
   import { appInfo } from "../../stores/app-info";
   import { addGameDialogOpen, libraryView } from "../../stores/library-ui";
@@ -46,11 +51,6 @@
 </script>
 
 <div class="@container flex h-full min-h-0 flex-col gap-2.5">
-  {#if $games.status === "error" && $games.data.length > 0}
-    <StateBlock status={$games.status} hasData={$games.data.length > 0} error={$games.error} onRetry={() => void games.load()} />
-  {/if}
-  {#if $playtime.error !== null}<ErrorBanner message={t("Tempo di gioco: {0}", $language, [$playtime.error])} onRetry={() => void playtime.load()} />{/if}
-  {#if $launchStates.error !== null}<ErrorBanner message={t("Stato dei giochi: {0}", $language, [$launchStates.error])} onRetry={() => void launchStates.load()} />{/if}
 
   <div class="grid min-h-max gap-2.5 @min-[42rem]:min-h-0 @min-[42rem]:flex-1 @min-[42rem]:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
     <div class="flex min-h-0 min-w-0 flex-col @max-[42rem]:min-h-max">
@@ -59,7 +59,7 @@
           <LastPlayedHero game={lastPlayed.game} summary={lastPlayed.summary} onSettings={() => settingsGameId = lastPlayed?.game.id ?? null} />
         {/key}
       {:else if $games.status === "error" && !$games.data.length}
-        <StateBlock status="error" error={$games.error} onRetry={() => void games.load()} />
+        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
       {:else if loading}
         <div class="legio-glass flex min-h-0 flex-1 flex-col justify-end gap-3 overflow-hidden rounded-panel p-inset-wide" role="status" aria-busy="true">
           <span class="sr-only">{t("Caricamento dell'ultima partita...", $language)}</span>
@@ -71,9 +71,7 @@
       {:else if $games.data.length === 0}
         <section class="legio-glass flex min-h-0 flex-1 flex-col items-start justify-center-safe gap-4 overflow-y-auto rounded-panel p-6">
           <h1 class="legio-page-title">{t("Inizia la tua libreria", $language)}</h1>
-          {#if $steamLibrary.error && $settings.data.syncSteamGames}
-            <ErrorBanner message={$steamLibrary.error} />
-          {:else if $steamLibrary.importResult && $settings.data.syncSteamGames}
+          {#if $steamLibrary.importResult && $settings.data.syncSteamGames && !$steamLibrary.error}
             <p class="text-sm text-legio-fg-muted" role="status">{t("Nessun gioco Steam visibile. Controlla le librerie o aggiungi un gioco manualmente.", $language)}</p>
           {/if}
           <div class="flex flex-wrap gap-3">

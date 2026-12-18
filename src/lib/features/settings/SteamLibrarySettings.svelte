@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
@@ -12,7 +12,7 @@
   import { games } from "../../stores/games";
   import { configureSteamScanInterval } from "../../stores/bootstrap";
   import { importSteamLibrary } from "../../stores/steam-library";
-  import { defaultSettings, settings, settingsError, updateSettings } from "../../stores/settings";
+  import { defaultSettings, settings, updateSettings } from "../../stores/settings";
   import contract from "../../services/settings-contract.json";
   import { toMessage } from "../../utils/errors";
   let exportOpen = $state(false);
@@ -23,29 +23,26 @@
   async function selectInterval(value: string): Promise<void> {
     const minutes = Number(value);
     if (!intervals.includes(minutes) || minutes === $settings.data.steamLibraryPollMinutes) return;
-    settingsError.set(null);
     try {
       const updated = await updateSettings({ steamLibraryPollMinutes: minutes });
       configureSteamScanInterval(updated.steamLibraryPollMinutes);
     } catch (error) {
-      settingsError.set(toMessage(error));
+      showToast(t("Impossibile salvare le impostazioni.", $language), "error", { detail: toMessage(error) });
     }
   }
 
 
   async function updateSync(enabled: boolean): Promise<void> {
-    settingsError.set(null);
     try {
       const updated = await updateSettings({ syncSteamGames: enabled });
       configureSteamScanInterval(updated.steamLibraryPollMinutes);
       if (updated.syncSteamGames) void importSteamLibrary();
     } catch (error) {
-      settingsError.set(toMessage(error));
+      showToast(t("Impossibile salvare le impostazioni.", $language), "error", { detail: toMessage(error) });
     }
   }
 </script>
 
-{#if $settingsError}<ErrorBanner message={t("Impossibile salvare le impostazioni.", $language)} detail={$settingsError} />{/if}
   <SettingsGroup
     icon="timer"
     title={t("Controllo Steam", $language)}

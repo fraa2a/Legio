@@ -1,31 +1,27 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { appInfo } from "../../stores/app-info";
   import { setModLinksEnabled } from "../../stores/mod-links";
   import { defaultSettings, settings } from "../../stores/settings";
   import { toMessage } from "../../utils/errors";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import { linkReleaseNote } from "../modding/mod-link-model";
 
   let saving = $state(false);
-  let error = $state<string | null>(null);
-  let note = $state<string | null>(null);
 
   // The scheme can only be claimed at runtime on Windows and Linux.
   const supported = $derived($appInfo.data.platform !== "macos");
 
   async function save(enabled: boolean): Promise<void> {
     saving = true;
-    error = null;
-    note = null;
     try {
       const handler = await setModLinksEnabled(enabled);
-      note = handler === null ? null : linkReleaseNote(handler, $language);
+      const note = handler === null ? null : linkReleaseNote(handler, $language);
+      if (note !== null) showToast(note, "warning", { persistent: true });
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(t("Impossibile modificare i collegamenti di Thunderstore.", $language), "error", { detail: toMessage(cause) });
     } finally {
       saving = false;
     }
@@ -42,6 +38,4 @@
   {#if !supported}
     <p class="text-xs text-legio-fg-subtle">{t("Non disponibile su macOS.", $language)}</p>
   {/if}
-  {#if note !== null}<Callout tone="warning" variant="inline" message={note} />{/if}
-  {#if error}<ErrorBanner message={error} />{/if}
 </SettingsGroup>

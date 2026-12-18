@@ -3,7 +3,6 @@
   import type { DownloadJob } from "../../services/downloads";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
@@ -85,9 +84,6 @@
         </div>
       </div>
 
-      {#if job.error !== null}
-        <div class="mt-4"><ErrorBanner message={t("Download non riuscito.", $language)} detail={job.error} /></div>
-      {/if}
 
       <div class="mt-4 flex flex-wrap gap-2">
         {#if job.actions.pause}

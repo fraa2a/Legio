@@ -16,6 +16,7 @@ const result = (id, { offset = 0, limit = 20 } = {}, total = 1, nextRemoteOffset
 function fixture(name, invoke) {
   globalThis[name] = invoke;
   return createModuleLoader({
+    "src/lib/i18n": dataModule("export const t = value => value;"),
     "@tauri-apps/api/core": dataModule(`export const invoke = (...args) => globalThis.${name}(...args);`),
     "src/lib/utils/errors": dataModule("export const toMessage = error => String(error);"),
     "src/lib/stores/source": dataModule(`import { writable } from ${JSON.stringify(import.meta.resolve("svelte/store"))}; export const source = writable({ data: { manifest: null, contentRevision: "none", availabilityRevision: "none", stale: false } });`),
@@ -113,8 +114,11 @@ test("retry preserves the remote cursor and filters", async () => {
   await store.runCatalogSearch("portal", filtered);
   await store.loadCatalogPage(2);
   assert.match(get(store.catalog).error, /Offline/);
+  const history = await import(await load("src/lib/stores/notifications.ts"));
+  const [notice] = get(history.notifications);
+  assert.match(notice.detail, /Offline/);
   offline = false;
-  store.retryCatalogSearch();
+  assert.equal(history.retryNotification(notice.id), true);
   await new Promise(setImmediate);
   const page = ["refresh_catalog", { query: "portal", skip: 50, offset: 20, limit: 20, options: filtered }];
   assert.deepEqual(calls.slice(-2), [page, page]);

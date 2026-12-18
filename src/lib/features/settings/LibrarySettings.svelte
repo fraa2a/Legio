@@ -1,10 +1,21 @@
+<script lang="ts" module>
+  import { SvelteMap } from "svelte/reactivity";
+
+  import { hiddenSteamGames } from "../../stores/games";
+  import { notifyResourceErrors } from "../../stores/resource-notifications";
+
+  notifyResourceErrors(hiddenSteamGames, "Impossibile leggere i giochi Steam nascosti.");
+  const warnings = new SvelteMap<string, string>();
+</script>
+
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { language, t } from "../../i18n";
   import { repairGameLibrary, type GameLibrary } from "../../services/game-libraries";
   import { diskUsageDialogOpen, libraryUsage, requestDiskUsage, watchDiskUsage } from "../../stores/disk-usage";
   import { gameLibraries, pickAndAddLibrary } from "../../stores/game-libraries";
-  import { hiddenSteamGames, restoreSteamGame } from "../../stores/games";
+  import { restoreSteamGame } from "../../stores/games";
   import { libraryView, previewLibraryView, updateLibraryView } from "../../stores/library-ui";
   import type { LibrarySortKey, LibraryViewPreferences } from "../../services/local-state";
   import contract from "../../services/settings-contract.json";
@@ -18,7 +29,6 @@
   import CopyButton from "../../components/ui/CopyButton.svelte";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import { formatLibraryDetails } from "../library/library-details";
   import { sortLabel } from "../library/library-labels";
   import { defaultDescending } from "../library/library-organize";
@@ -26,53 +36,60 @@
   import RemoveLibraryDialog from "./RemoveLibraryDialog.svelte";
 
   let pending = $state(false);
-  let error = $state<string | null>(null);
   let restoringId = $state<string | null>(null);
   let removing = $state<GameLibrary | null>(null);
-  let viewError = $state<string | null>(null);
   const coverScale = contract.limits.libraryCoverScale;
   const sortKeys: LibrarySortKey[] = ["name", "playtime", "lastPlayed", "added", "origin"];
   onMount(() => {
     void gameLibraries.reload();
     void hiddenSteamGames.load();
     const stop = watchDiskUsage(true);
-    requestDiskUsage().catch((cause: unknown) => { error = toMessage(cause); });
+    void requestDiskUsage();
     return stop;
   });
 
   async function restore(id: string): Promise<void> {
     restoringId = id;
-    error = null;
-    try { await restoreSteamGame(id); }
-    catch (cause) { error = toMessage(cause); }
+    try { await restoreSteamGame(id); showToast(t("Gioco Steam ripristinato.", $language), "success"); }
+    catch (cause) { showToast(t("Impossibile ripristinare il gioco Steam.", $language), "error", { detail: toMessage(cause) }); }
     finally { restoringId = null; }
   }
 
   async function addLibrary(): Promise<void> {
     pending = true;
-    error = null;
-    try { await pickAndAddLibrary(); }
-    catch (cause) { error = toMessage(cause); }
+    try { if (await pickAndAddLibrary() !== null) showToast(t("Libreria aggiunta.", $language), "success"); }
+    catch (cause) { showToast(t("Impossibile aggiungere la libreria.", $language), "error", { detail: toMessage(cause) }); }
     finally { pending = false; }
   }
 
   function changeView(changes: Partial<LibraryViewPreferences>): void {
-    viewError = null;
-    updateLibraryView(changes).catch((cause: unknown) => { viewError = toMessage(cause); });
+    updateLibraryView(changes).catch((cause: unknown) => { showToast(t("Impossibile salvare la vista della libreria.", $language), "error", { detail: toMessage(cause) }); });
   }
+
+  $effect(() => {
+    const { data, status } = $gameLibraries;
+    if (status !== "ready") return;
+    for (const id of warnings.keys()) {
+      if (!data.some((library) => library.id === id && library.warning)) warnings.delete(id);
+    }
+    for (const library of data) {
+      if (library.warning && warnings.get(library.id) !== library.warning) {
+        warnings.set(library.id, library.warning);
+        showToast(t("Catalogo della libreria: {0}", $language, [library.root]), "warning", { detail: library.warning });
+      }
+    }
+  });
 
   async function repair(library: GameLibrary): Promise<void> {
     pending = true;
-    error = null;
-    try { await repairGameLibrary(library.root); await gameLibraries.reload(); }
-    catch (cause) { error = toMessage(cause); }
+    try { await repairGameLibrary(library.root); await gameLibraries.reload(); showToast(t("Catalogo riparato.", $language), "success"); }
+    catch (cause) { showToast(t("Impossibile riparare il catalogo.", $language), "error", { detail: toMessage(cause) }); }
     finally { pending = false; }
   }
 </script>
 
 <SettingsGroup icon="library" title={t("Librerie dei giochi", $language)}>
   <p class="text-sm text-legio-fg-muted">{t("Le librerie sono le cartelle in cui Legio installa i giochi; a ogni download scegli quella da usare. Aggiungendo una cartella, Legio crea al suo interno la sottocartella Legio. Se la cartella contiene già un catalogo library.ldf, i suoi giochi vengono importati.", $language)}</p>
-  {#if $gameLibraries.error !== null}<ErrorBanner message={$gameLibraries.error} onRetry={() => void gameLibraries.reload()} />{/if}
   {#each $gameLibraries.data as library (library.id)}
     {@const usage = $libraryUsage.data.find(entry => entry.libraryId === library.id)}
     <div class="flex flex-col gap-2 rounded-control bg-legio-fill p-3">
@@ -91,7 +108,6 @@
       </div>
       {#if usage !== undefined}<LibraryUsageBar {usage} />{/if}
       {#if library.warning}
-        <ErrorBanner message={library.warning} tone="warning" />
         <p class="text-xs text-legio-fg-muted">{t("La riparazione conserva una copia del catalogo e lo ricostruisce dai dati locali.", $language)}</p>
         <div><Button label={t("Ripara catalogo", $language)} variant="secondary" disabled={pending} onClick={() => void repair(library)} /></div>
       {/if}
@@ -105,7 +121,6 @@
       <Icon name="folder" />
     </Button>
   </div>
-  {#if error}<ErrorBanner message={error} />{/if}
 </SettingsGroup>
 
 {#if removing !== null}
@@ -148,13 +163,9 @@
       onCommit={(coverScale) => changeView({ coverScale })}
     />
   </SettingsRow>
-  {#if viewError}<ErrorBanner message={viewError} />{/if}
 </SettingsGroup>
 
 <SettingsGroup icon="hidden" title={t("Giochi Steam nascosti", $language)}>
-  {#if $hiddenSteamGames.error !== null}
-    <ErrorBanner message={$hiddenSteamGames.error} onRetry={() => void hiddenSteamGames.reload()} />
-  {/if}
   {#if $hiddenSteamGames.data.length === 0}
     <p class="text-sm text-legio-fg-muted">{t("Nessun gioco Steam nascosto.", $language)}</p>
   {:else}
@@ -165,5 +176,4 @@
       </div>
     {/each}
   {/if}
-  {#if error}<ErrorBanner message={error} />{/if}
 </SettingsGroup>

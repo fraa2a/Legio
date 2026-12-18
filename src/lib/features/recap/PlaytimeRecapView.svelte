@@ -1,4 +1,9 @@
+<script lang="ts" module>
+  const loadFailureScope = {};
+</script>
+
 <script lang="ts">
+  import { notifyResourceErrors } from "../../stores/resource-notifications";
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
@@ -6,7 +11,6 @@
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
@@ -71,7 +75,13 @@
     if (selection === null && $recapYears.status === "ready") selection = defaultRecapSelection($recapYears.data, new Date());
   });
 
-  $effect(() => { void resource?.load(); });
+  $effect(() => {
+    const current = resource;
+    if (current === null) return;
+    const stop = notifyResourceErrors(current, "Impossibile caricare l’annata di gioco.", loadFailureScope);
+    void current.load();
+    return stop;
+  });
 
   $effect(() => {
     if (loaded !== null && selection !== null) kept = { period: selection, recap: loaded };
@@ -88,7 +98,7 @@
     try {
       if (await exportRecapCard(selection, loaded, $games.data, $language)) showToast(t("Scheda salvata", $language), "success");
     } catch (error) {
-      showToast(t("Impossibile salvare la scheda: {0}", $language, [toMessage(error)]), "error");
+      showToast(t("Impossibile salvare la scheda.", $language), "error", { detail: toMessage(error) });
     } finally {
       exporting = false;
     }
@@ -97,7 +107,7 @@
 
 <div class="@container flex min-h-full flex-col gap-4">
   {#if $recapYears.status === "error"}
-    <ErrorBanner message={$recapYears.error ?? ""} onRetry={() => void recapYears.load()} />
+    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void recapYears.load()} />
   {:else if $recapYears.status === "empty"}
     <EmptyState icon="calendar" title={t("Nessuna partita registrata", $language)} description={t("Quando avrai giocato, qui troverai il riepilogo del tuo anno.", $language)} />
   {:else if selection === null}
@@ -126,7 +136,7 @@
 
     {#if loading && kept}<p role="status" class="text-sm text-legio-fg-muted">{t("Aggiornamento in corso...", $language)}</p>{/if}
     {#if recap?.status === "error"}
-      <ErrorBanner message={recap.error ?? ""} onRetry={() => void resource?.load()} />
+      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void resource?.load()} />
     {:else if recap?.status === "empty"}
       <EmptyState icon="calendar" title={t("Nessuna partita in questo periodo", $language)} description={t("Non ci sono sessioni di gioco registrate. Scegli un altro periodo.", $language)} />
     {:else if data === null}

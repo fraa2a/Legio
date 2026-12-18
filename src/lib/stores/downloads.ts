@@ -1,3 +1,4 @@
+import { showToast } from "./toast";
 import { downloadState } from "../services/download-status";
 import { onDownloadListChanged, onDownloadProgress, type DownloadProgressDelta } from "../services/download-events";
 import { gameUpdates } from "./game-updates";
@@ -26,6 +27,7 @@ import {
   type InstalledFolderInfo,
 } from "../services/downloads";
 import { toMessage } from "../utils/errors";
+import { notifyResourceErrors } from "./resource-notifications";
 import { createResource } from "./resource";
 
 const emptySnapshot: DownloadQueueSnapshot = { jobs: [], hasUnfinishedWork: false };
@@ -241,9 +243,13 @@ export const installedFolder = createResource<InstalledFolderInfo | null>(
   (info) => info === null,
 );
 
+notifyResourceErrors(snapshot, "Impossibile caricare i download.");
+notifyResourceErrors(installedFolder, "Impossibile leggere lo spazio su disco.");
+notifyResourceErrors(bandwidthLimit, "Impossibile leggere il limite di banda.");
+
+
 export const bandwidthLimitError = writable<string | null>(null);
 
-export const installedFolderError = writable<string | null>(null);
 
 let progressTimer: ReturnType<typeof setInterval> | undefined;
 let progressPollingSubscribed = false;
@@ -321,18 +327,19 @@ export async function reorderJobs(ids: string[]): Promise<void> {
 }
 
 export async function browseInstalledFolder(): Promise<void> {
-  installedFolderError.set(null);
   try {
     await openInstalledFolder();
   } catch (error) {
-    installedFolderError.set(toMessage(error));
+    showToast(t("Impossibile aprire la cartella di installazione."), "error", { detail: toMessage(error) });
   }
 }
 
 export async function saveBandwidthLimit(bytesPerSecond: number): Promise<void> {
   bandwidthLimitError.set(null);
   if (!Number.isSafeInteger(bytesPerSecond) || bytesPerSecond < 0) {
-    bandwidthLimitError.set(t("Il limite di banda deve essere un numero intero di byte al secondo."));
+    const message = t("Il limite di banda deve essere un numero intero di byte al secondo.");
+    bandwidthLimitError.set(message);
+    showToast(message, "error");
     return;
   }
   try {
@@ -340,5 +347,6 @@ export async function saveBandwidthLimit(bytesPerSecond: number): Promise<void> 
     bandwidthLimit.set(bytesPerSecond);
   } catch (error) {
     bandwidthLimitError.set(toMessage(error));
+    showToast(t("Impossibile salvare il limite di banda."), "error", { detail: toMessage(error) });
   }
 }

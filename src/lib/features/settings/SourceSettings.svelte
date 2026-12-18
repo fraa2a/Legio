@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { observeSourceImportProgress, stopSourceIdentification, type SourceImportProgress } from "../../services/legio-source";
   import { t, language } from "../../i18n";
@@ -8,13 +9,10 @@
   import Dialog from "../../components/ui/Dialog.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
   import RefreshIcon from "../../components/ui/RefreshIcon.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
-  import { source, sourceBusy, sourceActionError, sourceRefreshError, addLocalSource, addSource, assignTitle, removeTitle, removeSource, refreshSource } from "../../stores/source";
+  import { source, sourceBusy, addLocalSource, addSource, assignTitle, removeTitle, removeSource, refreshSource } from "../../stores/source";
   import SteamGameSearch from "../library/SteamGameSearch.svelte";
   import { pickSourceFile } from "../../services/dialog";
   import { toMessage } from "../../utils/errors";
-  import { sourceLinkRegistrationError } from "../../stores/source-links";
 
   let url = $state("");
   let progress = $state<SourceImportProgress | null>(null);
@@ -30,14 +28,12 @@
     void observeSourceImportProgress(value => { progress = value; }).then(unlisten => {
       if (disposed) unlisten(); else stop = unlisten;
     }).catch((reason: unknown) => {
-      console.error("Could not observe source import progress", reason);
-      if (!disposed) progress = null;
+      if (!disposed) showToast(t("Impossibile seguire l’identificazione dei giochi.", $language), "warning", { detail: toMessage(reason) });
     });
     return () => { disposed = true; stop?.(); };
   });
 
   function openMatches(id: string): void {
-    sourceActionError.set(null);
     sourceTitle = "";
     steamQuery = "";
     sourceDialog = { id, view: "matches" };
@@ -57,7 +53,7 @@
       await stopSourceIdentification();
     } catch (error) {
       stopping = false;
-      sourceActionError.set(toMessage(error));
+      showToast(t("Impossibile interrompere l’identificazione.", $language), "error", { detail: toMessage(error) });
     }
   }
   $effect(() => { if (!$sourceBusy) stopping = false; });
@@ -66,7 +62,7 @@
       const path = await pickSourceFile();
       if (path) await addLocalSource(path);
     } catch (error) {
-      sourceActionError.set(toMessage(error));
+      showToast(t("Impossibile scegliere il file della sorgente.", $language), "error", { detail: toMessage(error) });
     }
   }
 </script>
@@ -88,8 +84,6 @@
         <Button label={t("Interrompi", $language)} variant="secondary" size="sm" disabled={stopping} onClick={() => { void stopIdentification(); }} />
       </div>
     {/if}
-    {#if $sourceActionError}<ErrorBanner message={t("Impossibile modificare le sorgenti.", $language)} detail={$sourceActionError} />{/if}
-    {#if $source.error}<ErrorBanner message={$source.error} onRetry={() => { void source.load(); }} />{/if}
   </SettingsGroup>
 
   <SettingsGroup title={t("Sorgenti installate", $language)}>
@@ -100,14 +94,6 @@
         {#each $source.data.sources as installed (installed.id)}
           <li class="flex flex-col gap-3 rounded-control bg-legio-fill p-3">
             <p class="text-sm font-medium text-legio-fg">{installed.name} {installed.format === "hydra" ? "(Hydra)" : ""} {installed.isLocal ? t("(file locale)", $language) : ""}</p>
-            {#if installed.diagnostics}
-              {@const problems = [
-                ...(installed.diagnostics.unresolved > 0 ? [`${installed.diagnostics.unresolved} ${t("titoli non identificati", $language)}`] : []),
-                ...(installed.diagnostics.rejected > 0 ? [`${installed.diagnostics.rejected} ${t("voci non valide", $language)}`] : []),
-              ]}
-              {#if problems.length > 0}<Callout tone="warning" variant="inline" items={problems} />{/if}
-              {#if installed.diagnostics.unsupported > 0}<Callout tone="info" variant="inline" message="{installed.diagnostics.unsupported} {t("link non supportati", $language)}" />{/if}
-            {/if}
             <div class="flex items-start gap-2"><p class="min-w-0 flex-1 select-text break-all text-sm text-legio-fg" data-selectable>{installed.url}</p><CopyButton text={installed.url} size="inline-sm" label={t("Copia l'indirizzo", $language)} /></div>
             <div class="flex flex-wrap items-center justify-between gap-3">
               <p class="text-xs text-legio-fg-muted">{installed.gameCount} {t("giochi", $language)} · {t(installed.stale ? "Cache da aggiornare" : "Aggiornata", $language)}</p>
@@ -122,7 +108,6 @@
                 <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={$sourceBusy} onClick={() => { void removeSource(installed.id); }} />
               </div>
             </div>
-            {#if installed.warning}<ErrorBanner message={installed.warning} tone="warning" />{/if}
           </li>
         {/each}
       </ul>
@@ -130,11 +115,8 @@
         <Button label={t("Aggiorna sorgenti", $language)} variant="secondary" disabled={$sourceBusy} onClick={() => { void refreshSources(); }}><RefreshIcon spinning={refreshing} /></Button>
       </div>
     {/if}
-    {#if $sourceRefreshError}<ErrorBanner message={t("Impossibile aggiornare le sorgenti.", $language)} detail={$sourceRefreshError} />{/if}
-    {#if $source.data.warning}<ErrorBanner message={$source.data.warning} tone="warning" />{/if}
   </SettingsGroup>
   <p class="text-xs text-legio-fg-subtle">{t("Puoi aggiungere una sorgente anche aprendo un collegamento legio://add-source?url=... dopo il primo avvio di Legio.", $language)}</p>
-  {#if $sourceLinkRegistrationError}<ErrorBanner message={$sourceLinkRegistrationError} />{/if}
 </div>
 
 <Dialog
@@ -189,7 +171,6 @@
           {/each}
         </ul>
       {/if}
-      {#if $sourceActionError}<ErrorBanner message={t("Impossibile modificare le sorgenti.", $language)} detail={$sourceActionError} />{/if}
     </div>
   {/if}
   {#snippet actions(close)}

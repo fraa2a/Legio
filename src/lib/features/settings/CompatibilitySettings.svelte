@@ -1,15 +1,20 @@
+<script lang="ts" module>
+  let lastLoadError = "";
+  let lastDiagnostics = "";
+</script>
+
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
+  import Button from "../../components/ui/Button.svelte";
   import { mapToText, parseMap } from "../../services/launch-fields";
   import { compatibilityRunnerLabel, isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
   import ResetSetting from "../../components/ui/ResetSetting.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import {
     emptyCompatibilityDefaults,
     getCompatibilityDefaults,
@@ -29,13 +34,10 @@
   let environmentText = $state("");
   let dllOverridesText = $state("");
   let runners = $state<CompatibilityRunner[]>([]);
-  let runnerDiagnostics = $state<string[]>([]);
   let ntsyncAvailable = $state(false);
   let logsDirectory = $state<string | null>(null);
   let loading = $state(true);
   let saving = $state(false);
-  let loadError = $state<string | null>(null);
-  let saveError = $state<string | null>(null);
   let baseline = $state<string | null>(null);
   let failedSnapshot: string | null = null;
   const serialized = $derived(JSON.stringify({ defaults, argumentsBefore, argumentsAfter, environmentText, dllOverridesText }));
@@ -65,10 +67,9 @@
 
   async function load(): Promise<void> {
     loading = true;
-    loadError = null;
-    if ($appInfo.status === "idle" || $appInfo.status === "loading") await appInfo.load();
+    if ($appInfo.status !== "ready") await appInfo.load();
     if ($appInfo.status === "error") {
-      loadError = $appInfo.error;
+      showToast(t("Impossibile rilevare la piattaforma.", $language), "error", { detail: $appInfo.error ?? undefined, onRetry: () => void load() });
       loading = false;
       return;
     }
@@ -88,18 +89,22 @@
       environmentText = mapToText(defaults.environment);
       dllOverridesText = mapToText(defaults.dllOverrides);
       baseline = serialized;
-    } else {
-      loadError = toMessage(defaultsResult.reason);
     }
     if (runnersResult.status === "fulfilled") {
       runners = runnersResult.value.runners;
-      runnerDiagnostics = runnersResult.value.diagnostics;
       ntsyncAvailable = Boolean(runnersResult.value.ntsyncAvailable);
-    } else if (loadError === null) {
-      loadError = toMessage(runnersResult.reason);
     }
     if (logsResult.status === "fulfilled") logsDirectory = logsResult.value;
-    else console.warn("Could not read compatibility logs directory", logsResult.reason);
+    const failures = [defaultsResult, runnersResult, logsResult].flatMap((result) =>
+      result.status === "rejected" ? [toMessage(result.reason)] : []);
+    const diagnostics = runnersResult.status === "fulfilled" ? runnersResult.value.diagnostics.join("\n") : "";
+    const detail = failures.join("\n");
+    if (detail && detail !== lastLoadError) {
+      showToast(t("Impossibile caricare le impostazioni di compatibilità.", $language), "error", { detail, onRetry: () => { lastLoadError = ""; void load(); } });
+    }
+    if (diagnostics && diagnostics !== lastDiagnostics) showToast(t("Rilevamento runner", $language), "warning", { detail: diagnostics });
+    lastLoadError = detail;
+    lastDiagnostics = diagnostics;
     loading = false;
   }
 
@@ -126,7 +131,6 @@
     dll: string,
   ): Promise<void> {
     saving = true;
-    saveError = null;
     try {
       const updated = await saveCompatibilityDefaults({
         ...draft,
@@ -147,7 +151,7 @@
       failedSnapshot = null;
     } catch (error) {
       failedSnapshot = snapshot;
-      saveError = toMessage(error);
+      showToast(t("Impossibile salvare le impostazioni di compatibilità.", $language), "error", { detail: toMessage(error) });
     } finally {
       saving = false;
     }
@@ -177,21 +181,15 @@
   {#if loading}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Caricamento dei runner e dei default...", $language)}</p>
   {:else if $appInfo.status === "error"}
-    <ErrorBanner message={$appInfo.error ?? t("Impossibile rilevare la piattaforma.", $language)} onRetry={() => void load()} />
+    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void load()} />
   {:else if $appInfo.data.platform !== "linux"}
     <p class="rounded-card bg-legio-fill p-4 text-sm text-legio-fg-muted">{t("I runner e i default di compatibilità sono disponibili su Linux. Le impostazioni di avvio native si configurano nella pagina di ogni gioco Windows.", $language)}</p>
   {:else}
-    {#if loadError !== null}
-      <ErrorBanner message={loadError} onRetry={() => void load()} />
-    {/if}
 
     <p class="text-xs text-legio-fg-subtle">{t(ntsyncAvailable
     ? "NTSync disponibile sul sistema. L'attivazione è gestita dal runner."
     : "NTSync non disponibile sul sistema. Legio usa la sincronizzazione predefinita del runner.", $language)}</p>
   <SettingsGroup icon="wrench" title="Runner">
-      {#if runnerDiagnostics.length > 0}
-        <Callout tone="warning" title={t("Rilevamento runner", $language)} items={runnerDiagnostics} />
-      {/if}
       {#if runners.length === 0}
         <p class="text-sm text-legio-fg-muted">{t("Nessun runner compatibile rilevato.", $language)}</p>
       {/if}
@@ -256,8 +254,5 @@
       </div>
     </SettingsGroup>
 
-    {#if saveError !== null}
-      <ErrorBanner message={saveError} />
-    {/if}
   {/if}
 </section>

@@ -56,10 +56,11 @@ test("failed additions preserve installed sources and allow retry", async () => 
   store.source.set(installed);
   assert.equal(await store.addSource("https://example.invalid/games.json"), false);
   assert.equal(get(store.source).data.sources.length, 1);
-  assert.equal(get(store.sourceActionError), "Invalid manifest");
+  const history = await import(await load("src/lib/stores/notifications.ts"));
+  assert.equal(get(history.notifications)[0].detail, "Invalid manifest");
   fail = false;
   assert.equal(await store.addSource("https://example.invalid/games.json"), true);
-  assert.equal(get(store.sourceActionError), null);
+  assert.equal(get(history.notifications)[0].tone, "success");
 });
 
 test("source links wait for confirmation and are queued once", async () => {

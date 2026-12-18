@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import { clearSteamGridDbKey, hasSteamGridDbKey, setSteamGridDbKey } from "../../services/steamgriddb";
@@ -6,7 +7,6 @@
   import { openGameLink } from "../library/open-link";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import TextField from "../../components/ui/TextField.svelte";
 
@@ -16,7 +16,6 @@
   let replacing = $state(false);
   let input = $state("");
   let busy = $state(false);
-  let error = $state<string | null>(null);
   let destroyed = false;
 
   const editing = $derived(isSet === false || replacing);
@@ -31,17 +30,19 @@
       const value = await hasSteamGridDbKey();
       if (!destroyed) isSet = value;
     } catch (cause) {
-      if (!destroyed) { isSet = false; error = toMessage(cause); }
+      if (!destroyed) {
+        isSet = false;
+        showToast(t("Impossibile leggere lo stato della chiave SteamGridDB.", $language), "error", { detail: toMessage(cause), onRetry: () => void refresh() });
+      }
     }
   }
 
   async function run(action: () => Promise<void>): Promise<void> {
     busy = true;
-    error = null;
     try {
       await action();
     } catch (cause) {
-      if (!destroyed) error = toMessage(cause);
+      showToast(t("Impossibile modificare la chiave SteamGridDB.", $language), "error", { detail: toMessage(cause) });
     } finally {
       if (!destroyed) busy = false;
     }
@@ -49,6 +50,7 @@
 
   const save = () => run(async () => {
     await setSteamGridDbKey(input);
+    showToast(t("Chiave SteamGridDB salvata.", $language), "success");
     input = "";
     replacing = false;
     isSet = true;
@@ -56,6 +58,7 @@
 
   const remove = () => run(async () => {
     await clearSteamGridDbKey();
+    showToast(t("Chiave SteamGridDB rimossa.", $language), "success");
     isSet = false;
     replacing = false;
   });
@@ -79,5 +82,4 @@
       <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={busy} onClick={() => void remove()} />
     </div>
   {/if}
-  {#if error !== null}<ErrorBanner message={error} />{/if}
 </SettingsGroup>

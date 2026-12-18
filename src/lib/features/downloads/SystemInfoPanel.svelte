@@ -1,9 +1,13 @@
+<script lang="ts" module>
+  let notifiedLowSpace = false;
+</script>
+
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import type { LoadStatus } from "../../stores/resource";
   import Button from "../../components/ui/Button.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import Spinner from "../../components/ui/Spinner.svelte";
@@ -12,7 +16,6 @@
   let {
     folder,
     status,
-    error,
     downloadBytes,
     speedBps,
     bandwidthLimit,
@@ -21,7 +24,6 @@
   }: {
     folder: { directory: string; freeBytes: number; totalBytes: number } | null;
     status: LoadStatus;
-    error: string | null;
     downloadBytes: number;
     speedBps: number;
     bandwidthLimit: number;
@@ -34,6 +36,15 @@
     return Math.min(100, ((folder.totalBytes - folder.freeBytes) / folder.totalBytes) * 100);
   });
   const insufficient = $derived(folder !== null && downloadBytes > folder.freeBytes);
+  $effect(() => {
+    if (folder === null) return;
+    if (insufficient && !notifiedLowSpace) {
+      showToast(t("La coda richiede più spazio di quello disponibile.", $language), "warning", {
+        detail: t("{0} richiesti, {1} disponibili.", $language, [formatBytes(downloadBytes, $language), formatBytes(folder.freeBytes, $language)]),
+      });
+    }
+    notifiedLowSpace = insufficient;
+  });
 </script>
 
 <Panel title={t("Sistema", $language)}>
@@ -41,8 +52,8 @@
     {#if status === "idle" || status === "loading"}
       <div class="flex items-center gap-2.5 text-sm text-legio-fg-muted" role="status">
         <Spinner size="sm" />{t("Lettura dello spazio su disco...", $language)}</div>
-    {:else if status === "error" && error !== null}
-      <ErrorBanner message={error} onRetry={onRetry} />
+    {:else if status === "error" && folder === null}
+      <Button label={t("Riprova", $language)} variant="secondary" onClick={onRetry} />
     {/if}
 
     {#if folder !== null}
@@ -67,9 +78,6 @@
         class="text-sm font-medium tabular-nums {insufficient ? 'text-legio-error' : 'text-legio-fg'}"
       >
         {formatBytes(downloadBytes, $language)}
-        {#if insufficient}
-          <span class="font-normal">{t("· dimensione maggiore dello spazio disponibile", $language)}</span>
-        {/if}
       </p>
     </div>
 

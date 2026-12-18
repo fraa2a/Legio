@@ -1,5 +1,10 @@
+<script lang="ts" module>
+  const loadFailureScope = {};
+</script>
+
 <script lang="ts">
   import { t, language } from "../../i18n";
+  import { notifyResourceErrors } from "../../stores/resource-notifications";
   import { onMount } from "svelte";
   import { startVisibleRefresh } from "../../stores/visible-refresh";
   import Button from "../../components/ui/Button.svelte";
@@ -25,7 +30,12 @@
   });
   const monthLabel = $derived(formatDate(calendar.first, $language, { month: "long", year: "numeric" }));
 
-  $effect(() => { void activity.load(); });
+  $effect(() => {
+    const current = activity;
+    const stop = notifyResourceErrors(current, "Impossibile caricare l’attività di gioco.", loadFailureScope);
+    void current.load();
+    return stop;
+  });
   onMount(() => startVisibleRefresh(() => {
     now = new Date();
     if (monthOffset === 0) void activity.load();
@@ -41,7 +51,11 @@
     </div>
   {/snippet}
 
-  <StateBlock status={$activity.status} hasData={$activity.data !== null} error={$activity.error} onRetry={() => void activity.load()} loadingMessage={t("Caricamento attività...", $language)} />
+  <StateBlock status={$activity.status} hasData={$activity.data !== null} error={null} loadingMessage={t("Caricamento attività...", $language)} />
+
+  {#if $activity.status === "error" && $activity.data === null}
+    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void activity.load()} />
+  {/if}
 
   {#if $activity.data !== null}
     <div class="flex shrink-0 items-center gap-3 text-xs text-legio-fg-muted" role="img" aria-label={t("Intensità proporzionale alle ore giocate, da 0 a 8 ore o più", $language)}>

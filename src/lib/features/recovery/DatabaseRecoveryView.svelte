@@ -2,9 +2,8 @@
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
-  import CopyButton from "../../components/ui/CopyButton.svelte";
+  import { announceDatabaseFailure } from "../../stores/database-recovery";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Logo from "../../components/ui/Logo.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
@@ -20,7 +19,7 @@
     label: t("{0} - schema {1}", $language, [formatDateTime(backup.createdAt / 1000, $language), backup.schemaVersion]),
   })));
 
-  onMount(() => { void loadDatabaseBackups(); });
+  onMount(() => { announceDatabaseFailure(failure); void loadDatabaseBackups(); });
 </script>
 
 <main class="legio-content min-h-0 flex-1 overflow-auto rounded-card bg-black p-6 light:bg-zinc-50" aria-labelledby="database-recovery-title">
@@ -34,16 +33,15 @@
         <h1 id="database-recovery-title" class="text-xl font-semibold text-white light:text-zinc-900">{t("Impossibile aprire il database locale", $language)}</h1>
         <p class="mt-2 text-sm text-zinc-400 light:text-zinc-600">{t("Legio non riesce ad aprire o aggiornare il database della libreria. Nessun file è stato eliminato.", $language)}</p>
       </header>
-      <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-control bg-legio-fill p-3 font-mono text-xs text-zinc-200 select-text light:text-zinc-800">{failure}</pre>
       <div class="flex flex-wrap gap-2">
-        <CopyButton text={failure} label={t("Copia l'errore", $language)} />
         <Button label={t("Apri cartella dati", $language)} variant="secondary" size="sm" onClick={() => void openDatabaseFolder()} />
       </div>
-      {#if $databaseRecovery.error}<ErrorBanner message={$databaseRecovery.error} />{/if}
     </section>
     <Panel title={t("Ripristina un backup", $language)} description={t("Legio salva una copia del database prima di ogni aggiornamento. Il database attuale viene conservato con un nuovo nome e Legio si riavvia.", $language)}>
       {#if !$databaseRecovery.backupsLoaded}
         <p class="text-sm text-zinc-400 light:text-zinc-600" role="status">{t("Caricamento...", $language)}</p>
+      {:else if $databaseRecovery.backupsUnavailable}
+        <Button label={t("Riprova", $language)} variant="secondary" disabled={busy} onClick={() => void loadDatabaseBackups()} />
       {:else if backupOptions.length === 0}
         <p class="text-sm text-zinc-400 light:text-zinc-600">{t("Nessun backup disponibile.", $language)}</p>
       {:else}

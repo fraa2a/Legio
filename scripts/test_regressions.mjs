@@ -247,6 +247,7 @@ test("catalog requests the next remote page after local pages", async () => {
   };
   globalThis.legioSourceFixture = writable({ data: { manifest: null, stale: false } });
   const { load } = createModuleLoader({
+    "src/lib/i18n": dataModule("export const t = value => value;"),
     "src/lib/services/invoke": dataModule("export const invoke = (...args) => globalThis.legioCatalogMock(...args);"),
     "src/lib/utils/errors": errors,
     "src/lib/stores/source": dataModule("export const source = globalThis.legioSourceFixture;"),

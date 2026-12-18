@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  import { SvelteSet } from "svelte/reactivity";
+
+  const reportedPanels = new SvelteSet<string>();
+</script>
+
 <script lang="ts">
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
@@ -9,6 +15,7 @@
   import { settingsCategories } from "./settings-categories";
   import { loadSettingsPanel } from "./settings-panels";
   import { appInfo } from "../../stores/app-info";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import logo from "../../../assets/logo.png";
 
@@ -21,7 +28,21 @@
 
   let panelAttempt = $state(0);
 
+  function loadPanel(category: string) {
+    return loadSettingsPanel(category).catch((error: unknown) => {
+      if (active === category && !reportedPanels.has(category)) {
+        reportedPanels.add(category);
+        showToast(t("Impossibile caricare la sezione delle impostazioni.", $language), "error", {
+          detail: toMessage(error),
+          onRetry: () => { if (active === category) retryPanel(); },
+        });
+      }
+      throw error;
+    });
+  }
+
   function retryPanel(): void {
+    reportedPanels.delete(active);
     panelAttempt += 1;
   }
 
@@ -52,7 +73,7 @@
           <GeneralSettings />
         {:else}
           {#key panelAttempt}
-            {#await loadSettingsPanel(active)}
+            {#await loadPanel(active)}
               <div
                 class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
                 role="status"
@@ -75,12 +96,10 @@
                 {@const Panel = loaded.component}
                 <Panel />
               {/if}
-            {:catch error}
+            {:catch}
               <div
                 class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
-                role="alert"
               >
-                <p class="text-sm text-legio-fg-muted">{toMessage(error)}</p>
                 <Button variant="secondary" label={t("Riprova", $language)} onClick={retryPanel} />
               </div>
             {/await}

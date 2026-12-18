@@ -4,7 +4,6 @@
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
   import { progressOf, statusBadge, statusTone } from "./downloads-model";
@@ -48,9 +47,6 @@
             label={t("Avanzamento di {0}", $language, [job.name])}
             class="mt-2 h-1.5"
           />
-        {/if}
-        {#if job.error !== null}
-          <Callout tone="danger" variant="inline" class="mt-2" message={t("Download non riuscito.", $language)} detail={job.error} copyable />
         {/if}
       </div>
 
