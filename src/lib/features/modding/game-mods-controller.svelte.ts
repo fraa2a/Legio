@@ -20,8 +20,8 @@ import {
 import { setLeaveGuard } from "../../stores/navigation";
 import { showToast } from "../../stores/toast";
 import { toMessage } from "../../utils/errors";
-import { describeModdingError } from "../../utils/modding-errors";
-import { classifyModdingError, installNotice } from "./modding-model";
+import { showModdingFailure, showModdingResult } from "./modding-feedback";
+import { installNotice } from "./modding-model";
 import { emptyModTabs, type ModTabs } from "./mod-panel-model";
 
 export type ModTab = "installed" | "browse" | "config";
@@ -38,7 +38,7 @@ export interface GameModsContext {
 export class GameModsController {
   tab = $state<ModTab>("installed");
   visitedTabs = $state<ModTab[]>(["installed"]);
-  actionError = $state<string | null>(null);
+  autoBindFailed = $state(false);
   bindingOpen = $state(false);
   nameDialog = $state<NameDialog | null>(null);
   deleteOpen = $state(false);
@@ -101,7 +101,8 @@ export class GameModsController {
     if (this.#autoBindAttemptedFor === gameId) return;
     this.#autoBindAttemptedFor = gameId;
     bindGame(gameId, ecosystemGameId).catch((error: unknown) => {
-      this.actionError = toMessage(error);
+      this.autoBindFailed = true;
+      showToast(toMessage(error), "error", { persistent: true });
     });
   };
 
@@ -130,13 +131,10 @@ export class GameModsController {
   };
 
   run = async (action: () => Promise<void>): Promise<void> => {
-    this.actionError = null;
     try {
       await action();
     } catch (error) {
-      const failure = classifyModdingError(error, this.#ctx.language());
-      if (failure.kind === "cancelled") showToast(failure.message, "info");
-      else this.actionError = failure.message;
+      showModdingFailure(error, this.#ctx.language());
     }
   };
 
@@ -175,7 +173,6 @@ export class GameModsController {
     if (profile === null) return;
     const lang = this.#ctx.language();
     this.deleting = true;
-    this.actionError = null;
     try {
       const outcome = await deleteProfile(this.#ctx.gameId(), profile.id);
       this.deleteOpen = false;
@@ -184,7 +181,7 @@ export class GameModsController {
       }
     } catch (error) {
       this.deleteOpen = false;
-      this.actionError = describeModdingError(toMessage(error), lang);
+      showModdingFailure(error, lang);
     } finally {
       this.deleting = false;
     }
@@ -198,7 +195,7 @@ export class GameModsController {
   installBepInEx = (profileId: string): Promise<void> => this.run(async () => {
     if (this.#ctx.running() || this.#ctx.isProfileBusy(profileId)) return;
     const result = installNotice(await installLoader(this.#ctx.gameId(), profileId), this.#ctx.language());
-    showToast(result.message, result.tone === "warning" ? "warning" : "success");
+    showModdingResult(result);
   });
 
   cancel = async (): Promise<void> => {
@@ -208,7 +205,7 @@ export class GameModsController {
     try {
       await cancelInstall(profile.id);
     } catch (error) {
-      this.actionError = toMessage(error);
+      showModdingFailure(error, this.#ctx.language());
     } finally {
       this.cancelling = false;
     }

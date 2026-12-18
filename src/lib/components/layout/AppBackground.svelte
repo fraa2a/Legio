@@ -10,6 +10,7 @@
   import GrainOverlay from "./GrainOverlay.svelte";
   import { createSeasonalRenderer } from "./seasonal";
   import { createStarfieldRenderer } from "./starfield";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
 
   let { id, animation, animationOpacity, accent, dither, palette, season = "snow", starDensity = "medium", grain = 0, active = true }: {
@@ -26,7 +27,6 @@
   } = $props();
   const selectedId = $derived(id);
   let url = $state<string | null>(null);
-  let error = $state<string | null>(null);
   let currentLease: BackgroundLease | null = null;
 
   function clearBackground(): void {
@@ -37,7 +37,6 @@
 
   $effect(() => {
     const selected = selectedId;
-    error = null;
     if (selected === null) {
       clearBackground();
       return;
@@ -53,7 +52,7 @@
     }, (reason: unknown) => {
       lease.release();
       if (!cancelled) {
-        error = toMessage(reason);
+        showToast(t("Impossibile visualizzare lo sfondo salvato."), "error", { detail: toMessage(reason) });
         clearBackground();
       }
     });
@@ -71,7 +70,7 @@
 
   function imageFailed(event: Event & { currentTarget: Element }): void {
     if (url === null || event.currentTarget.getAttribute("src") !== url) return;
-    error = t("Impossibile visualizzare lo sfondo salvato.");
+    showToast(t("Impossibile visualizzare lo sfondo salvato."), "error", { persistent: true });
     currentLease?.retire();
     currentLease = null;
     url = null;
@@ -100,6 +99,3 @@
   {/if}
   {#if grain > 0}<GrainOverlay intensity={grain} />{/if}
 </div>
-{#if error}
-  <p class="fixed bottom-3 left-3 z-50 max-w-sm select-text rounded-control bg-zinc-900 p-3 text-sm text-legio-error light:bg-zinc-50" data-selectable role="alert">{error}</p>
-{/if}

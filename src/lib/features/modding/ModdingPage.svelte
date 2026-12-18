@@ -4,7 +4,6 @@
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import type { ModdableGame } from "../../services/modding";
   import { bindGame, moddableGames } from "../../stores/modding";
@@ -34,18 +33,13 @@
 </script>
 
 <div class="flex min-h-full flex-col gap-4" style:--library-tile-width={coverWidth($libraryView.coverScale)}>
-  {#if $moddableGames.error !== null && $moddableGames.data.length > 0}
-    <ErrorBanner message={$moddableGames.error} onRetry={() => void moddableGames.reload()} retryLabel={t("Riprova", $language)} />
-  {/if}
-
   <StateBlock
     status={$moddableGames.status}
     hasData={$moddableGames.data.length > 0}
     loadingMessage={t("Caricamento dei giochi...", $language)}
     skeletonRows={2}
     skeletonClass="h-36"
-    error={$moddableGames.error}
-    onRetry={() => void moddableGames.reload()}
+    error={null}
   />
 
   {#if $moddableGames.status === "empty"}

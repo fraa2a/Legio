@@ -292,12 +292,16 @@ test("retry repeats the first page with a valid offset", async () => {
   const target = document.createElement("div");
   document.body.append(target);
   const instance = mount(Component, { target });
-  const retry = () => [...target.querySelectorAll("button")].find((item) => item.textContent.trim() === "Riprova");
+  const { get } = await import("svelte/store");
+  const { notifications, retryNotification } = await import(await loader.load("src/lib/stores/notifications.ts"));
   try {
     await new Promise((resolve) => setTimeout(resolve, 350)); await settle();
     assert.deepEqual(offsets, [0]);
     failing = false;
-    retry().click(); await settle();
+    const entry = get(notifications).find((notice) => notice.message === "offline");
+    assert.ok(entry?.retry);
+    assert.ok(!target.textContent.includes("offline"));
+    retryNotification(entry.id); await settle();
     assert.deepEqual(offsets, [0, 0]);
     assert.equal(target.querySelectorAll('button[aria-label^="Dettagli di "]').length, 1);
   } finally { await unmount(instance); target.remove(); }

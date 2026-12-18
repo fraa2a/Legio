@@ -14,7 +14,7 @@
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import OnboardingView from "./lib/features/onboarding/OnboardingView.svelte";
   import DatabaseRecoveryView from "./lib/features/recovery/DatabaseRecoveryView.svelte";
-  import ErrorBanner from "./lib/components/ui/ErrorBanner.svelte";
+  import Button from "./lib/components/ui/Button.svelte";
   import MainContainer from "./lib/components/layout/MainContainer.svelte";
   import TitleBar from "./lib/components/layout/TitleBar.svelte";
   import SettingsDialog from "./lib/features/settings/SettingsDialog.svelte";
@@ -56,14 +56,24 @@
   const gameAccent = $derived(appearance.gameAccent && $gameArtColor !== null ? adjustAccent($gameArtColor.color, palette.palette, palette.scheme) : null);
   const accent = $derived(gameAccent ?? resolvedAccent(palette, appearance));
 
+  let hydrating = $state(false);
+
   function startHydration(): void {
+    if (hydrating) return;
+    hydrating = true;
     void hydrateApp().then(() => {
+      const errors = [get(settings).error, get(appInfo).error].filter((error) => error !== null);
+      if (get(databaseFailure).data === null && errors.length > 0) {
+        showToast(t("Impossibile caricare la configurazione."), "error", { detail: errors.join("\n"), onRetry: startHydration });
+        return;
+      }
       logApplicationEvent("info", "renderer_ready", "Application resources loaded");
     }).catch(reason => {
       logApplicationEvent("error", "bootstrap_error", describeApplicationError(reason), applicationErrorStack(reason));
       console.error("Application resource initialization failed", reason);
-      showToast(toMessage(reason), "error", { persistent: true, onRetry: startHydration });
-    });
+      const detail = [get(settings).error, get(appInfo).error, toMessage(reason)].filter((error) => error !== null);
+      showToast(t("Impossibile caricare la configurazione."), "error", { detail: [...new Set(detail)].join("\n"), onRetry: startHydration });
+    }).finally(() => { hydrating = false; });
   }
 
   onMount(() => {
@@ -125,7 +135,7 @@
     {#if $databaseFailure.data !== null}
       <DatabaseRecoveryView failure={$databaseFailure.data} />
     {:else if $settings.status === "error" || $appInfo.status === "error"}
-      <ErrorBanner message={t("Impossibile caricare la configurazione.", $language)} detail={$settings.error ?? $appInfo.error} onRetry={startHydration} />
+      <div class="p-6"><Button label={t("Riprova", $language)} disabled={hydrating} onClick={startHydration} /></div>
     {:else if $settings.status !== "ready" || $appInfo.status !== "ready"}
       <p class="p-6" role="status">{t("Caricamento...", $language)}</p>
     {:else if !$settings.data.onboardingCompleted}

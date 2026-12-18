@@ -1,8 +1,8 @@
 import { get, writable } from "svelte/store";
-import { recordNotification, retryNotification, type NotificationTone } from "./notifications";
+import { notifications, recordNotification, retryNotification, type NotificationTone } from "./notifications";
 
 export type ToastTone = NotificationTone;
-export interface Toast { id: number; message: string; tone: ToastTone; detail?: string; onRetry?: () => void; retryLabel?: string }
+export interface Toast { id: number; entryId: number; message: string; tone: ToastTone; detail?: string; onRetry?: () => void; retryLabel?: string }
 export const toast = writable<Toast[]>([]);
 
 let nextId = 0;
@@ -15,14 +15,19 @@ export function dismissToast(id: number): void {
 }
 
 // Every shown toast is also kept in the notification history, with its technical detail.
-export function showToast(message: string, tone: ToastTone = "info", action?: { onRetry?: () => void; retryLabel?: string; persistent?: boolean; detail?: string }): void {
-  if (get(toast).some((notice) => notice.message === message && notice.tone === tone)) return;
+export function showToast(message: string, tone: ToastTone = "info", action?: { onRetry?: () => void; retryLabel?: string; persistent?: boolean; detail?: string }): number {
+  if (action?.onRetry === undefined) {
+    const history = get(notifications);
+    const existing = get(toast).find((notice) => notice.onRetry === undefined && notice.message === message
+      && notice.tone === tone && notice.detail === action?.detail && history.some((entry) => entry.id === notice.entryId));
+    if (existing !== undefined) return existing.entryId;
+  }
   const id = ++nextId;
   const retry = action?.onRetry;
-  const entryId = recordNotification(message, tone, retry === undefined ? undefined : { run: retry, label: action?.retryLabel }, Date.now(), action?.detail);
+  const entryId = recordNotification(message, tone, retry === undefined ? undefined : { run: () => { dismissToast(id); retry(); }, label: action?.retryLabel }, Date.now(), action?.detail);
   const onRetry = retry === undefined ? undefined : () => void retryNotification(entryId);
-  toast.update((notices) => [...notices, { id, message, tone, detail: action?.detail, onRetry, retryLabel: action?.retryLabel }]);
+  toast.update((notices) => [...notices, { id, entryId, message, tone, detail: action?.detail, onRetry, retryLabel: action?.retryLabel }]);
   // A technical detail stays until dismissed so it can be read and copied.
-  if (action?.persistent || action?.detail !== undefined) return;
-  timers.set(id, setTimeout(() => dismissToast(id), 5000));
+  if (!action?.persistent && action?.detail === undefined) timers.set(id, setTimeout(() => dismissToast(id), 5000));
+  return entryId;
 }

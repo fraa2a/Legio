@@ -5,11 +5,11 @@
   import { exportModProfileFile, shareModProfileCode } from "../../services/mod-profile-exchange";
   import type { ModProfile } from "../../services/modding";
   import { copyToClipboard } from "../../services/clipboard";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Spinner from "../../components/ui/Spinner.svelte";
   import TextField from "../../components/ui/TextField.svelte";
@@ -25,13 +25,9 @@
   const copiedDuration = 2000;
 
   let exporting = $state(false);
-  let exportedPath = $state<string | null>(null);
-  let exportError = $state<string | null>(null);
   let generating = $state(false);
   let code = $state<string | null>(null);
-  let codeError = $state<string | null>(null);
   let copied = $state(false);
-  let copyError = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(exporting || generating);
@@ -45,27 +41,21 @@
   function reset(): void {
     clearTimeout(copiedTimer);
     exporting = false;
-    exportedPath = null;
-    exportError = null;
     generating = false;
     code = null;
-    codeError = null;
     copied = false;
-    copyError = null;
   }
 
   async function exportFile(): Promise<void> {
     if (busy) return;
-    exportError = null;
-    exportedPath = null;
     exporting = true;
     try {
       const destination = await pickModProfileExportPath(exportFileName(profile.name));
       if (destination === null) return;
       await exportModProfileFile(gameId, profile.id, destination);
-      exportedPath = destination;
+      showToast(t("Profilo esportato in {0}", $language, [fileNameOf(destination)]), "success");
     } catch (reason) {
-      exportError = toMessage(reason);
+      showToast(toMessage(reason), "error", { persistent: true });
     } finally {
       exporting = false;
     }
@@ -73,15 +63,14 @@
 
   async function generateCode(): Promise<void> {
     if (busy) return;
-    codeError = null;
     code = null;
     copied = false;
-    copyError = null;
     generating = true;
     try {
       code = await shareModProfileCode(gameId, profile.id);
+      showToast(t("Codice di condivisione generato.", $language), "success");
     } catch (reason) {
-      codeError = toMessage(reason);
+      showToast(toMessage(reason), "error", { persistent: true });
     } finally {
       generating = false;
     }
@@ -89,14 +78,14 @@
 
   async function copyCode(): Promise<void> {
     if (code === null) return;
-    copyError = null;
     try {
       await copyToClipboard(code);
+      showToast(t("Codice copiato.", $language), "success");
       copied = true;
       clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => (copied = false), copiedDuration);
-    } catch {
-      copyError = t("Impossibile copiare negli appunti. Seleziona il codice e copialo a mano.", $language);
+    } catch (reason) {
+      showToast(t("Impossibile copiare negli appunti. Seleziona il codice e copialo a mano.", $language), "error", { detail: toMessage(reason) });
     }
   }
 </script>
@@ -113,10 +102,6 @@
         <h3 class="text-sm font-semibold text-legio-fg">{t("Esporta in un file", $language)}</h3>
         <p class="mt-0.5 text-xs text-legio-fg-muted">{t("Crea un file .r2z compatibile con r2modman.", $language)}</p>
       </div>
-      {#if exportError !== null}<ErrorBanner message={exportError} />{/if}
-      {#if exportedPath !== null}
-        <Callout tone="success" variant="inline" message={t("Profilo esportato in {0}", $language, [fileNameOf(exportedPath)])} />
-      {/if}
       <div>
         <Button label={exporting ? t("Esportazione...", $language) : t("Esporta file...", $language)} variant="secondary" disabled={busy} onClick={() => void exportFile()}>
           {#if exporting}<Spinner size="sm" />{/if}
@@ -130,7 +115,6 @@
         <p class="mt-0.5 text-xs text-legio-fg-muted">{t("Carica il profilo su Thunderstore e genera un codice da incollare. Il codice scade dopo un po' di tempo.", $language)}</p>
       </div>
       <Callout tone="warning" variant="inline" message={t("Il profilo e tutti i suoi file di configurazione vengono caricati su Thunderstore in modo pubblico: chiunque abbia il codice può scaricarli. Non condividere configurazioni con dati personali.", $language)} />
-      {#if codeError !== null}<ErrorBanner message={codeError} />{/if}
       {#if code !== null}
         <div class="flex items-center gap-2">
           <div class="min-w-0 flex-1">
@@ -140,7 +124,6 @@
             {#if copied}<Icon name="check" class="text-legio-success" />{/if}
           </Button>
         </div>
-        {#if copyError !== null}<ErrorBanner message={copyError} />{/if}
       {/if}
       <div>
         <Button label={generating ? t("Generazione...", $language) : code === null ? t("Genera codice", $language) : t("Genera un nuovo codice", $language)} variant="secondary" disabled={busy} onClick={() => void generateCode()}>

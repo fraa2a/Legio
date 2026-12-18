@@ -925,7 +925,6 @@
   "Cambiare gioco Thunderstore?": "Change the Thunderstore game?",
   "I profili di {0} restano collegati al gioco e conservano le mod già installate, ma aggiornamenti, dipendenze e regole di installazione useranno il catalogo di {1}. Le mod installate potrebbero non essere compatibili: in quel caso crea un nuovo profilo.": "The profiles of {0} stay attached to the game and keep the mods already installed, but updates, dependencies and install rules will use the {1} catalog. The installed mods may not be compatible: in that case create a new profile.",
   "Cambia gioco": "Change game",
-  "Questo profilo non ha BepInEx: il gioco non si avvierà finché non lo installi o scegli Vanilla.": "This profile has no BepInEx: the game will not start until you install it or choose Vanilla.",
   "Cambia gioco Thunderstore": "Change Thunderstore game",
   "BepInEx non è installato in questo profilo": "BepInEx is not installed in this profile",
   "Senza BepInEx il gioco non si avvia con questo profilo. Installalo, oppure scegli Vanilla per giocare senza mod.": "Without BepInEx the game does not start with this profile. Install it, or choose Vanilla to play without mods.",
@@ -1418,5 +1417,9 @@
   "Vale per la griglia.": "Applies to the grid.",
   "Più tardi": "Later",
   "Aggiorna ora": "Update now",
-  "Dettagli": "Details"
+  "Dettagli": "Details",
+  "Impossibile avviare Legio. Riavvia l'applicazione e controlla il log, se attivo.": "Legio could not start. Restart the application and check the application log if enabled.",
+  "Impossibile aprire la pagina.": "Could not open the page.",
+  "Codice di condivisione generato.": "Share code generated.",
+  "Catalogo mod aggiornato.": "Mod catalog updated."
 }

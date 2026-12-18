@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
+  import { showToast } from "../../stores/toast";
   import type { ConfigEntry } from "../../services/mod-config";
   import Badge from "../../components/ui/Badge.svelte";
   import Icon from "../../components/ui/Icon.svelte";
@@ -20,6 +21,9 @@
   const changed = $derived(value !== entry.value);
   const canReset = $derived(entry.defaultValue !== null && value !== entry.defaultValue);
   const range = $derived(rangeHint(entry, $language));
+  function reportValidation(): void {
+    if (error !== null) showToast(error, "error");
+  }
 </script>
 
 <div class="flex flex-col gap-2 rounded-control bg-legio-fill p-3 [contain-intrinsic-size:auto_6rem] [content-visibility:auto]">
@@ -51,9 +55,9 @@
   {#if entry.kind === "choice"}
     <SelectField {id} label={entry.key} labelHidden value={value} options={choiceOptions(entry, value)} onChange={onChange} />
   {:else if isNumberEntry(entry)}
-    <TextField {id} label={entry.key} labelHidden type="number" inputmode={entry.kind === "integer" ? "numeric" : "text"} {value} {error} oninput={onChange} />
+    <TextField {id} label={entry.key} labelHidden type="number" inputmode={entry.kind === "integer" ? "numeric" : "text"} {value} aria-invalid={error !== null} onblur={reportValidation} oninput={onChange} />
   {:else if entry.kind === "text"}
-    <TextField {id} label={entry.key} labelHidden {value} {error} oninput={onChange} />
+    <TextField {id} label={entry.key} labelHidden {value} aria-invalid={error !== null} onblur={reportValidation} oninput={onChange} />
   {/if}
   {#if entry.defaultValue !== null || range}
     <p class="text-xs text-legio-fg-subtle">

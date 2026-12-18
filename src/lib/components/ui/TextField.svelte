@@ -16,6 +16,7 @@
     placeholder = "",
     hint = "",
     error = null,
+    "aria-invalid": ariaInvalid,
     disabled = false,
     readonly = false,
     monospace = false,
@@ -67,7 +68,7 @@
   <label for={id} class={labelHidden ? "sr-only" : "text-sm font-medium text-legio-fg"}>{label}</label>
   {#if type === "textarea"}
     <textarea {...attributes} bind:this={element} {id} {rows} {placeholder} {disabled} {readonly} {value} oninput={changed}
-      aria-invalid={error ? true : undefined} aria-describedby={describedBy}
+      aria-invalid={error ? true : ariaInvalid} aria-describedby={describedBy}
       class="{controlClass} py-2 font-mono {fill ? 'min-h-0 flex-1 resize-none' : ''}"></textarea>
   {:else}
     <div class="relative">
@@ -85,7 +86,7 @@
         {inputmode}
         value={value}
         oninput={changed}
-        aria-invalid={error ? true : undefined}
+        aria-invalid={error ? true : ariaInvalid}
         aria-describedby={describedBy}
         class="h-control-md {controlClass} {type === 'search' ? 'pl-9' : ''} {trailing ? 'pr-11' : ''} {monospace ? 'font-mono' : ''}"
       />

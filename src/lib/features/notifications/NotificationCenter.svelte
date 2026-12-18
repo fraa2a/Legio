@@ -118,7 +118,7 @@
             <li class="flex items-start gap-3 rounded-control px-2 py-2 text-sm {entry.id > seenUpTo ? 'bg-legio-fill' : ''}">
               <span class="mt-0.5 shrink-0 {tone.text}"><Icon name={tone.icon} /></span>
               <div class="flex min-w-0 flex-1 flex-col gap-1">
-                <p class="break-words select-text">
+                <p class="[overflow-wrap:anywhere] select-text">
                   {#if entry.id > seenUpTo}<span class="sr-only">{t("Nuova", $language)}:</span>{/if}
                   {entry.message}
                 </p>
@@ -131,9 +131,9 @@
                     <pre class="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-legio-fg-muted select-text">{technical}</pre>
                   </details>
                 {/if}
-                <div class="flex items-center gap-3 text-xs text-legio-fg-subtle">
+                <div class="flex flex-wrap items-center gap-3 text-xs text-legio-fg-subtle">
                   <time datetime={new Date(entry.time).toISOString()} title={formatDateTime(entry.time / 1000, $language)}>{formatRelativeTime(entry.time, now, $language)}</time>
-                  {#if technical !== null}<CopyButton text={failureReport(entry.message, entry.detail)} size="inline-sm" label={t("Copia l'errore", $language)} />{/if}
+                  {#if technical !== null || entry.tone === "error"}<CopyButton text={failureReport(entry.message, entry.detail)} size="inline-sm" label={t("Copia l'errore", $language)} />{/if}
                   {#if entry.retry !== null}
                     <Button label={entry.retry.label ?? t("Riprova", $language)} variant="link" size="sm" onClick={() => void retryNotification(entry.id)} />
                   {/if}
