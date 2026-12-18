@@ -121,7 +121,7 @@ test("Steam diagnostics are grouped and announced once per session", async () =>
   const notices = get(notifications);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].tone, "warning");
-  assert.equal(notices[0].message, "2 Steam apps hidden: type unverified");
+  assert.equal(notices[0].message, "2 Steam apps not shown: type unverified");
   assert.equal(notices[0].detail, "Game type unverified (2)\nRuntime Tool\nSteam app 20\n\nSteam library inaccessible (1)\nNotFound");
 });
 
