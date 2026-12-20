@@ -44,7 +44,7 @@
     "test:modding-links": "node --conditions=browser --test scripts/test_modding_links.mjs"
   },
   "dependencies": {
-    "@lucide/svelte": "1.89.0",
+    "@lucide/svelte": "1.94.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.4.0",
