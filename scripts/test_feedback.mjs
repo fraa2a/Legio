@@ -99,8 +99,14 @@ test("notifications remain dismissible while a modal is open and return outside 
   const query = document.querySelectorAll.bind(document);
   const matches = Element.prototype.matches;
   document.querySelectorAll = (selector) => query(selector === "dialog:modal" ? "dialog[open]" : selector);
-  Element.prototype.matches = function (selector) { return selector === ":popover-open" ? popovers.has(this) : matches.call(this, selector); };
-  HTMLElement.prototype.showPopover = function () { popovers.add(this); };
+  Element.prototype.matches = function (selector) {
+    if (selector === ":popover-open") return popovers.has(this) && this.isConnected;
+    return matches.call(this, selector === ":modal" ? "dialog[open]" : selector);
+  };
+  HTMLElement.prototype.showPopover = function () {
+    assert.ok(this.isConnected, "showPopover requires a connected element");
+    popovers.add(this);
+  };
   HTMLElement.prototype.hidePopover = function () { popovers.delete(this); };
   const dialog = document.createElement("dialog");
   dialog.setAttribute("open", "");
@@ -125,6 +131,14 @@ test("notifications remain dismissible while a modal is open and return outside 
     notice.querySelector("button").click();
     await settle();
     assert.equal(get(notices.toast).length, 0);
+
+    dialog.setAttribute("open", "");
+    await settle();
+    assert.equal(notice.parentNode, dialog);
+    dialog.remove();
+    flushSync(() => notices.showToast("Saved during dialog removal", "success"));
+    assert.equal(notice.parentNode, target);
+    assert.ok(popovers.has(notice));
   } finally {
     await unmount(instance);
     clearNotices();
