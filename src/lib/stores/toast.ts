@@ -1,5 +1,5 @@
 import { get, writable } from "svelte/store";
-import { notifications, recordNotification, retryNotification, type NotificationTone } from "./notifications";
+import { notifications, recordNotification, retryNotification, updateNotification, type NotificationTone } from "./notifications";
 
 export type ToastTone = NotificationTone;
 export interface Toast { id: number; entryId: number; message: string; tone: ToastTone; detail?: string; onRetry?: () => void; retryLabel?: string }
@@ -12,6 +12,11 @@ export function dismissToast(id: number): void {
   clearTimeout(timers.get(id));
   timers.delete(id);
   toast.update((notices) => notices.filter((notice) => notice.id !== id));
+}
+
+export function updateToast(entryId: number, message: string, detail: string): void {
+  updateNotification(entryId, message, detail);
+  toast.update((notices) => notices.map((notice) => notice.entryId === entryId ? { ...notice, message, detail } : notice));
 }
 
 // Every shown toast is also kept in the notification history, with its technical detail.

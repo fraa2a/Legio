@@ -9,7 +9,7 @@ import { toMessage } from "../utils/errors";
 import { games, hiddenSteamGames } from "./games";
 import { settings } from "./settings";
 import { t } from "../i18n";
-import { showToast } from "./toast";
+import { showToast, updateToast } from "./toast";
 import { libraryLoadFailure } from "./library-notices";
 import type { LoadStatus } from "./resource";
 
@@ -47,11 +47,10 @@ const diagnosticLabels: Record<SteamDiagnosticKind, string> = {
   unverifiedGameType: "Tipo di gioco non verificato",
 };
 
-let diagnosticsPublished = false;
+let diagnosticId: number | null = null;
 
 function publishDiagnostics(diagnostics: SteamDiagnostic[]): void {
-  if (diagnosticsPublished || diagnostics.length === 0) return;
-  diagnosticsPublished = true;
+  if (diagnostics.length === 0) return;
   const groups = new Map<SteamDiagnosticKind, SteamDiagnostic[]>();
   for (const diagnostic of diagnostics) {
     const group = groups.get(diagnostic.kind);
@@ -77,9 +76,9 @@ function publishDiagnostics(diagnostics: SteamDiagnostic[]): void {
       ? t("1 app Steam non mostrata: tipo non verificato")
       : t("{0} app Steam non mostrate: tipo non verificato", undefined, [unverified.count])
     : t("Diagnostica Steam");
-  showToast(title, "warning", {
-    detail: descriptions.map(({ label, details }) => [label, ...details].join("\n")).join("\n\n"),
-  });
+  const detail = descriptions.map(({ label, details }) => [label, ...details].join("\n")).join("\n\n");
+  if (diagnosticId === null) diagnosticId = showToast(title, "warning", { detail });
+  else updateToast(diagnosticId, title, detail);
 }
 
 const reportSyncFailure = libraryLoadFailure("Impossibile sincronizzare i giochi Steam.", importSteamLibrary);

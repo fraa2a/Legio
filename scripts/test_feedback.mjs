@@ -167,6 +167,69 @@ test("each retry belongs to one history entry", async () => {
   } finally { clearNotices(); }
 });
 
+test("a persisted failed download exposes copyable details without a toast", async () => {
+  const copied = [];
+  globalThis.feedbackClipboard = (text) => copied.push(text);
+  const { load } = createModuleLoader({
+    ...mocks,
+    "src/lib/features/downloads/DownloadCover.svelte": dataModule("export default () => {};"),
+    "src/lib/services/clipboard": dataModule("export const copyToClipboard = (text) => globalThis.feedbackClipboard(text);"),
+  });
+  const { notifications } = await import(await load("src/lib/stores/notifications.ts"));
+  const { default: DownloadList } = await import(await load("src/lib/features/downloads/DownloadList.svelte"));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const noop = () => {};
+  const instance = mount(DownloadList, { target, props: {
+    jobs: [{ id: "failed", name: "Game", status: "failed", error: "Mirror unavailable", releaseVersion: "1", sizeBytes: 0, downloadedBytes: 0, actions: {} }],
+    onPause: noop, onResume: noop, onRetry: noop, onCancel: noop, onRemove: noop,
+  } });
+  try {
+    await settle();
+    assert.deepEqual(get(notifications), []);
+    assert.doesNotMatch(target.textContent, /Mirror unavailable/);
+    [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Dettagli").click();
+    await settle();
+    assert.equal(target.querySelector("dialog[open] pre").textContent, "Mirror unavailable");
+    target.querySelector('button[aria-label="Copia l\'errore"]').click();
+    await settle();
+    assert.deepEqual(copied, ["Mirror unavailable"]);
+  } finally { await unmount(instance); target.remove(); delete globalThis.feedbackClipboard; }
+});
+
+test("closing the artwork panel invalidates its retry", async () => {
+  const acquisitions = [];
+  globalThis.feedbackArtwork = acquisitions;
+  const { load } = createModuleLoader({
+    ...mocks,
+    "src/lib/services/game-artwork": dataModule(storeImport + `
+      export const gameArtworkRevision = writable({});
+      export const acquireGameArtwork = (id, kind) => {
+        globalThis.feedbackArtwork.push([id, kind]);
+        return { ready: kind === "icon" ? Promise.reject(Error("Artwork unavailable")) : Promise.resolve(null), release() {} };
+      };
+      export const resetGameBanner = null, resetGameIcon = null, setGameBanner = null, setGameIcon = null;
+    `),
+    "src/lib/services/dialog": dataModule("export const pickGameArtworkFile = null;"),
+    "src/lib/services/steam-details": dataModule("export const refreshSteamImages = null;"),
+    "src/lib/stores/steam-details": dataModule("export const loadSteamDetails = null;"),
+    "src/lib/features/library/SteamGridDbPicker.svelte": dataModule("export default () => {};"),
+  });
+  const { notifications, retryNotification } = await import(await load("src/lib/stores/notifications.ts"));
+  const { default: GameArtworkPanel } = await import(await load("src/lib/features/library/GameArtworkPanel.svelte"));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(GameArtworkPanel, { target, props: { game: { id: "game", name: "Game", steamAppId: null } } });
+  await settle();
+  const [failure] = get(notifications);
+  await unmount(instance);
+  try {
+    assert.equal(failure.message, "Artwork unavailable");
+    assert.equal(retryNotification(failure.id), false);
+    assert.deepEqual(acquisitions, [["game", "icon"], ["game", "banner"]]);
+  } finally { target.remove(); delete globalThis.feedbackArtwork; }
+});
+
 test("icon button titles appear as a tooltip after a delay and hide on leave or Escape", async () => {
   const shown = [];
   HTMLElement.prototype.showPopover = function () { shown.push(this); };

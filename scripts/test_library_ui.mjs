@@ -98,16 +98,21 @@ async function loadSteamLibraryFixture() {
   });
   const steam = await import(await load("src/lib/stores/steam-library.ts"));
   const history = await import(await load("src/lib/stores/notifications.ts"));
+  const toast = await import(await load("src/lib/stores/toast.ts"));
   const { libraryOrganization } = await import(await load("src/lib/stores/library-organization.ts"));
   const { setLanguage } = await import(locale);
-  return { ...steam, ...history, fixtures, libraryOrganization, setLanguage };
+  return { ...steam, ...history, ...toast, fixtures, libraryOrganization, setLanguage };
 }
 
 test("Steam diagnostics are grouped and announced once per session", async () => {
-  const { fixtures, importSteamLibrary, notifications, steamLibrary } = await loadSteamLibraryFixture();
+  const { fixtures, importSteamLibrary, notifications, steamLibrary, toast, dismissToast } = await loadSteamLibraryFixture();
   const kind = "unverifiedGameType";
   await importSteamLibrary();
   assert.equal(get(notifications).length, 0);
+  fixtures.diagnostics = [{ kind: "missingRoots", appId: null, name: null, detail: null }];
+  await importSteamLibrary();
+  const firstId = get(notifications)[0].id;
+  dismissToast(get(toast)[0].id);
   fixtures.diagnostics = [
     { kind, appId: 10, name: "Runtime Tool", detail: null },
     { kind, appId: 20, name: null, detail: null },
@@ -116,10 +121,12 @@ test("Steam diagnostics are grouped and announced once per session", async () =>
   ];
   await Promise.all([importSteamLibrary(), importSteamLibrary()]);
   await importSteamLibrary();
-  assert.deepEqual(fixtures.calls, { scan: 3, games: 3, hidden: 3 });
+  assert.deepEqual(fixtures.calls, { scan: 4, games: 4, hidden: 4 });
   assert.equal(get(steamLibrary).importResult.inserted, 1);
   const notices = get(notifications);
   assert.equal(notices.length, 1);
+  assert.equal(notices[0].id, firstId);
+  assert.deepEqual(get(toast), []);
   assert.equal(notices[0].tone, "warning");
   assert.equal(notices[0].message, "2 Steam apps not shown: type unverified");
   assert.equal(notices[0].detail, "Game type unverified (2)\nRuntime Tool\nSteam app 20\n\nSteam library inaccessible (1)\nNotFound");

@@ -19,6 +19,7 @@
   import { refreshSteamImages } from "../../services/steam-details";
   import { loadSteamDetails } from "../../stores/steam-details";
   import { showToast } from "../../stores/toast";
+  import { dropNotificationRetry } from "../../stores/notifications";
 
   let { game }: { game: Game } = $props();
   let iconUrl = $state<string | null>(null);
@@ -31,8 +32,13 @@
   let destroyed = false;
   let requestId = 0;
   let releaseArtwork = () => {};
+  let retryId: number | null = null;
   const artworkGameId = $derived(game.id);
-  onDestroy(() => { destroyed = true; requestId++; releaseArtwork(); });
+  onDestroy(() => {
+    destroyed = true;
+    invalidateRetry();
+    releaseArtwork();
+  });
   $effect(() => {
     const id = artworkGameId;
     void $gameArtworkRevision[`${id}:icon`];
@@ -40,7 +46,14 @@
     void load(id);
   });
 
+  function invalidateRetry(): void {
+    if (retryId !== null) dropNotificationRetry(retryId);
+    retryId = null;
+  }
+
   async function load(id = artworkGameId): Promise<void> {
+    if (destroyed || id !== artworkGameId) return;
+    invalidateRetry();
     const request = ++requestId;
     releaseArtwork();
     const icon = acquireGameArtwork(id, "icon");
@@ -53,7 +66,9 @@
       iconUrl = iconResult;
       bannerUrl = bannerResult;
     } catch (cause) {
-      if (!destroyed && request === requestId) showToast(toMessage(cause), "error", { persistent: true, onRetry: () => void load(id) });
+      if (!destroyed && id === artworkGameId && request === requestId) {
+        retryId = showToast(toMessage(cause), "error", { persistent: true, onRetry: () => void load(id) });
+      }
     } finally {
       if (!destroyed && request === requestId) loading = false;
     }

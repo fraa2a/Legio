@@ -56,6 +56,13 @@ export function recordNotification(
   return id;
 }
 
+export function updateNotification(id: number, message: string, detail: string): void {
+  history.update(({ entries, readUpTo }) => ({
+    readUpTo,
+    entries: entries.map((entry) => entry.id === id ? { ...entry, message, detail } : entry),
+  }));
+}
+
 // Runs the retry of an entry once; later calls and evicted entries do nothing.
 export function retryNotification(id: number): boolean {
   let retry = null as NotificationEntry["retry"];

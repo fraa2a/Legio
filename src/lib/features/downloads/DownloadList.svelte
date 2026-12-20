@@ -3,6 +3,8 @@
   import type { DownloadJob } from "../../services/downloads";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
+  import CopyButton from "../../components/ui/CopyButton.svelte";
+  import Dialog from "../../components/ui/Dialog.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
@@ -38,6 +40,7 @@
 
   let fromIndex = $state<number | null>(null);
   let overIndex = $state<number | null>(null);
+  let failure = $state<{ name: string; detail: string } | null>(null);
 
   function reset(): void {
     fromIndex = null;
@@ -116,6 +119,10 @@
         <div class="flex flex-wrap items-center gap-2">
           <p class="min-w-0 truncate font-medium text-legio-fg">{job.name}</p>
           <Badge tone={statusTone(job.status)} title={statusBadge(job.status, $language)} />
+          {#if job.status === "failed" && job.error}
+            {@const detail = job.error}
+            <Button label={t("Dettagli", $language)} variant="link" size="sm" onClick={() => failure = { name: job.name, detail }} />
+          {/if}
         </div>
         <p class="mt-0.5 truncate text-xs text-legio-fg-muted">
           {t("Versione {0}", $language, [job.releaseVersion])} · {job.sizeBytes > 0 ? formatBytes(job.sizeBytes, $language) : t("Dimensione sconosciuta", $language)}{#if phase !== null} · {phase}{/if}
@@ -206,3 +213,16 @@
     </li>
   {/each}
 </ul>
+
+{#if failure !== null}
+  {@const selected = failure}
+  <Dialog open title={t("Download di {0} non riuscito.", $language, [selected.name])} onClose={() => failure = null}>
+    {#snippet children(close)}
+      <pre class="whitespace-pre-wrap select-text [overflow-wrap:anywhere] text-sm" data-selectable>{selected.detail}</pre>
+      <div class="flex justify-end gap-2">
+        <CopyButton text={selected.detail} label={t("Copia l'errore", $language)} />
+        <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
+      </div>
+    {/snippet}
+  </Dialog>
+{/if}
