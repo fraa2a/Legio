@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import type { DownloadJob } from "../../services/downloads";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
@@ -39,7 +39,6 @@
     splitDownloads,
   } from "./downloads-model";
 
-  let actionError = $state<string | null>(null);
   let pendingJob = $state<string | null>(null);
   let cancelTarget = $state<DownloadJob | null>(null);
   let removeTarget = $state<DownloadJob | null>(null);
@@ -59,12 +58,12 @@
   const gamesById = $derived(new Map($games.data.map((game) => [game.id, game])));
 
   async function run(action: (id: string) => Promise<void>, job: DownloadJob): Promise<void> {
-    actionError = null;
     pendingJob = job.id;
     try {
       await action(job.id);
+      if (action === removeJob) showToast(t("Download di {0} rimosso.", $language, [job.name]), "success");
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(t("Operazione sul download di {0} non riuscita.", $language, [job.name]), "error", { detail: toMessage(error) });
     } finally {
       pendingJob = null;
     }
@@ -78,23 +77,22 @@
   }
 
   async function clearFinished(): Promise<void> {
-    actionError = null;
     clearingFinished = true;
     try {
-      await removeFinishedJobs();
+      const count = await removeFinishedJobs();
+      if (count > 0) showToast(t("Download completati rimossi: {0}.", $language, [count]), "success");
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(t("Impossibile rimuovere i download completati.", $language), "error", { detail: toMessage(error) });
     } finally {
       clearingFinished = false;
     }
   }
 
   async function applyReorder(ids: string[]): Promise<void> {
-    actionError = null;
     try {
       await reorderJobs(ids);
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(t("Impossibile riordinare i download.", $language), "error", { detail: toMessage(error) });
       await downloads.reload();
     }
   }
@@ -112,10 +110,9 @@
   function play(job: DownloadJob): void {
     const game = gameFor(job);
     if (game === undefined) {
-      actionError = t("{0} non è presente in libreria.", $language, [job.name]);
+      showToast(t("{0} non è presente in libreria.", $language, [job.name]), "error");
       return;
     }
-    actionError = null;
     void playGame(game);
   }
 
@@ -128,21 +125,19 @@
 </script>
 
 <div class="flex min-h-full flex-col gap-4">
-  {#if actionError !== null}
-    <ErrorBanner message={actionError} />
-  {/if}
 
   <StateBlock
-    status={$downloads.status}
+    status={$downloads.status === "error" ? "idle" : $downloads.status}
     hasData={$downloads.data.length > 0}
     loadingMessage={t("Caricamento dei download...", $language)}
-    error={$downloads.error}
-    onRetry={() => void downloads.load()}
+    error={null}
   />
 
   <div class="grid flex-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
     <div class={["flex min-w-0 flex-col gap-4", $downloads.status === "empty" && "h-full items-center justify-center"]}>
-      {#if $downloads.status === "empty"}
+      {#if $downloads.status === "error" && $downloads.data.length === 0}
+        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void downloads.load()} />
+      {:else if $downloads.status === "empty"}
         <EmptyState icon="downloads" title={t("Nessun download", $language)}>
           <Button label={t("Sfoglia lo store", $language)} variant="primary" onClick={() => selectSection("store")} />
         </EmptyState>
@@ -228,7 +223,6 @@
         <SystemInfoPanel
           folder={$installedFolder.data}
           status={$installedFolder.status}
-          error={$installedFolder.error}
           downloadBytes={required}
           speedBps={networkSpeed}
           bandwidthLimit={$bandwidthLimit.data}

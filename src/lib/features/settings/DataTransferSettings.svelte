@@ -2,7 +2,6 @@
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import { cancelImport, chooseImportFile, confirmImport, dataTransfer, exportData } from "../../stores/data-transfer";
@@ -22,7 +21,6 @@
   <SettingsRow label={t("Importa i dati", $language)} description={t("Sostituisce i dati attuali con quelli di un file esportato da Legio.", $language)}>
     <Button label={t("Importa", $language)} variant="secondary" disabled={busy} onClick={() => void chooseImportFile()} />
   </SettingsRow>
-  {#if $dataTransfer.error !== null && $dataTransfer.importPath === null}<ErrorBanner message={$dataTransfer.error} />{/if}
 </SettingsGroup>
 
 <ConfirmDialog
@@ -32,14 +30,12 @@
   confirmLabel={t("Importa e riavvia", $language)}
   tone="danger"
   pending={$dataTransfer.pending === "import"}
-  error={$dataTransfer.error}
   confirmDisabled={$dataTransfer.discardRequired}
   dismissible={!$dataTransfer.discardRequired}
   onConfirm={() => void confirmImport()}
   onClose={() => void cancelImport()}
 >
   {#if $dataTransfer.discardRequired}
-    <p class="text-sm text-legio-fg">{t("L’importazione è ancora in sospeso. Non riavviare prima di averla annullata.", $language)}</p>
     <Button label={t("Riprova ad annullare l’importazione", $language)} variant="secondary" disabled={busy} onClick={() => void cancelImport()} />
   {/if}
   <p class="text-xs text-legio-fg-muted">{t("Le cartelle di installazione di un altro PC potrebbero non esistere qui: i giochi interessati andranno reinstallati o ricollegati.", $language)}</p>

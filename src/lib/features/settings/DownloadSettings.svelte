@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { createAutosave } from "../../services/autosave.svelte.js";
   import { t, language } from "../../i18n";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import Slider from "../../components/ui/Slider.svelte";
   import ResetSetting from "../../components/ui/ResetSetting.svelte";
@@ -61,22 +61,17 @@
     typedLimit = null;
   }
 
-  let settingsError = $state<string | null>(null);
 
   async function updateSettings(changes: Partial<typeof $settings.data>): Promise<void> {
-    settingsError = null;
     try {
       await saveChanges(changes);
     } catch (error) {
-      settingsError = toMessage(error);
+      showToast(t("Impossibile salvare le impostazioni.", $language), "error", { detail: toMessage(error) });
     }
   }
 </script>
 
 <section class="flex flex-col gap-rhythm-group">
-  {#if settingsError !== null}<ErrorBanner message={t("Impossibile salvare le impostazioni.", $language)} detail={settingsError} />{/if}
-  {#if $bandwidthLimit.status === "error"}<ErrorBanner message={t("Impossibile leggere il limite di banda: {0}", $language, [$bandwidthLimit.error])} onRetry={() => void bandwidthLimit.load()} />{/if}
-  {#if $bandwidthLimitError}<ErrorBanner message={$bandwidthLimitError} />{/if}
 
 
 

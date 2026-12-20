@@ -1,12 +1,12 @@
+import { showToast } from "./toast";
+import { t } from "../i18n";
 import { derived, writable } from "svelte/store";
 import type { AppearanceProfile } from "../services/appearance";
 import { observeSourceLinks, takeSourceLinks } from "../services/legio-source";
 import { toMessage } from "../utils/errors";
 import { createLinkQueue } from "./link-queue";
 import { openSettings } from "./navigation";
-import { sourceActionError } from "./source";
 
-export const sourceLinkRegistrationError = writable<string | null>(null);
 
 const queue = writable<readonly string[]>([]);
 
@@ -26,11 +26,20 @@ export function dismissThemeLink(): void {
   themeQueue.update((profiles) => profiles.slice(1));
 }
 
+let lastRegistrationError: string | null = null;
+
+function reportRegistrationError(detail: string | null): void {
+  if (detail !== null && detail !== lastRegistrationError) {
+    showToast(t("Impossibile registrare i collegamenti di Legio."), "error", { detail });
+  }
+  lastRegistrationError = detail;
+}
+
 export const startSourceLinks = createLinkQueue({
   observe: observeSourceLinks,
   async drain() {
     const pending = await takeSourceLinks();
-    sourceLinkRegistrationError.set(pending.registrationError);
+    reportRegistrationError(pending.registrationError);
     for (const request of pending.requests) {
       if (request.theme) {
         const theme = request.theme;
@@ -38,7 +47,7 @@ export const startSourceLinks = createLinkQueue({
         continue;
       }
       openSettings("sources");
-      if (request.error !== null) sourceActionError.set(request.error);
+      if (request.error !== null) showToast(t("Collegamento Legio non valido."), "error", { detail: request.error });
       else if (request.url !== null) {
         const url = request.url;
         queue.update((urls) => (urls.includes(url) ? urls : [...urls, url]));
@@ -47,9 +56,9 @@ export const startSourceLinks = createLinkQueue({
   },
   onDrainError(error) {
     openSettings("sources");
-    sourceActionError.set(toMessage(error));
+    showToast(t("Impossibile leggere il collegamento Legio."), "error", { detail: toMessage(error) });
   },
   onStartError(error) {
-    sourceLinkRegistrationError.set(toMessage(error));
+    reportRegistrationError(toMessage(error));
   },
 });

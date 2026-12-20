@@ -1,20 +1,18 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
   import { isImportable, launcherImport, launcherSelection, runLauncherImport, toggleGame, toggleLauncher } from "../../stores/launcher-import";
   import type { ImportItem, Launcher } from "../../services/launcher-import";
 
   const names: Record<Launcher, string> = { heroic: "Heroic Games Launcher", lutris: "Lutris", itch: "itch", bottles: "Bottles" };
   const resultFor = (key: string): ImportItem | undefined => $launcherImport.results.find((item) => item.key === key);
-  const resultText = (item: ImportItem): string => item.status === "imported" ? (item.warning ? `${t("Importato", $language)}. ${item.warning}` : t("Importato", $language))
+  const resultText = (item: ImportItem): string => item.status === "imported" ? t("Importato", $language)
     : item.status === "duplicate" ? t("Già nella libreria, saltato", $language)
-    : t("Non importato: {0}", $language, [item.reason]);
+    : t("Non importato", $language);
 </script>
 
 <p class="text-sm text-legio-fg">{t("Legio ha trovato giochi installati con altri launcher. Scegli quali aggiungere alla libreria: i file originali non vengono modificati.", $language)}</p>
-{#if $launcherImport.error}<ErrorBanner message={$launcherImport.error} />{/if}
 {#each $launcherImport.groups as group (group.launcher)}
   {@const selection = launcherSelection(group, $launcherImport.selected)}
   <section class="flex flex-col gap-2" aria-label={names[group.launcher]}>
@@ -33,7 +31,7 @@
           <p class="mt-1 break-all text-xs text-legio-fg-muted">{game.installDir}</p>
           {#if game.runnerHint}<p class="text-xs text-legio-fg-muted">{t("Runner: {0}", $language, [game.runnerHint])}</p>{/if}
           {#if !isImportable(game)}<p class="text-xs text-legio-warning">{t("Non importabile: il launcher non indica l'eseguibile.", $language)}</p>{/if}
-          {#if result}<p class="text-xs {result.status === 'failed' ? 'text-legio-error' : 'text-legio-fg-muted'}" role="status">{resultText(result)}</p>{/if}
+          {#if result}<p class="text-xs {result.status === 'failed' ? 'text-legio-error' : 'text-legio-fg-muted'}">{resultText(result)}</p>{/if}
         </li>
       {/each}
     </ul>

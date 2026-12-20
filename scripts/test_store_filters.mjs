@@ -110,8 +110,12 @@ test("store controls combine filters and reset pagination when either choice cha
     assert.deepEqual(calls.slice(before), [["portal", { sort: "name_desc", availability: "available" }]]);
     catalog.update(state => ({ ...state, error: "Offline" }));
     await settle();
-    assert.match(target.querySelector('[role="alert"]')?.textContent ?? "", /Offline/, "a failed refresh must offer retry while retaining cached games");
-    target.querySelector('[role="alert"] button').click();
+    assert.equal(target.querySelector('[role="alert"]'), null, "cached results do not get an inline error");
+    catalog.update(state => ({ ...state, status: "error", results: [] }));
+    await settle();
+    const retry = [...target.querySelectorAll("button")].find(button => button.textContent.trim() === "Riprova");
+    assert.ok(retry);
+    retry.click();
     assert.equal(retries, 1);
     catalog.set({ ...showPage(1), results: results.slice(0, 15), total: 15 });
     await settle();

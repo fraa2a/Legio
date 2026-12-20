@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { toMessage } from "../../utils/errors";
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { language, t } from "../../i18n";
   import { cancelDiskUsage, openGameFolder } from "../../services/disk-usage";
@@ -7,12 +9,10 @@
   import { gameLibraries } from "../../stores/game-libraries";
   import { games } from "../../stores/games";
   import { playtime } from "../../stores/playtime";
-  import { toMessage } from "../../utils/errors";
   import { formatBytes, formatDate } from "../../utils/format";
   import Badge from "../../components/ui/Badge.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
@@ -23,7 +23,6 @@
   let { onClose }: { onClose: () => void } = $props();
 
   let uninstalling = $state<Game | null>(null);
-  let error = $state<string | null>(null);
   const rows = $derived(buildSizeRows($games.data, $diskUsage.data.games, $gameLibraries.data, $playtime.data));
   const loading = $derived($games.status === "idle" || $games.status === "loading" && $games.data.length === 0);
   const computing = $derived($diskUsage.data.computing);
@@ -31,17 +30,16 @@
   onMount(() => {
     void Promise.all([games.load(), gameLibraries.load(), playtime.load()]);
     const stop = watchDiskUsage(false);
-    requestDiskUsage().catch((cause: unknown) => { error = toMessage(cause); });
+    void requestDiskUsage();
     return () => {
       stop();
-      void cancelDiskUsage();
+      void cancelDiskUsage().catch((cause: unknown) => showToast(t("Impossibile interrompere il calcolo dello spazio.", $language), "error", { detail: toMessage(cause) }));
     };
   });
 
   async function openFolder(game: Game): Promise<void> {
-    error = null;
     try { await openGameFolder(game.id); }
-    catch (cause) { error = toMessage(cause); }
+    catch (cause) { showToast(t("Impossibile aprire la cartella del gioco.", $language), "error", { detail: toMessage(cause) }); }
   }
 
   function libraryLabel(library: string | null, game: Game): string {
@@ -59,8 +57,6 @@
         {t("Spazio occupato dai giochi installati: {0}.", $language, [formatBytes(totalBytes(rows), $language)])}
       {/if}
     </p>
-    {#if error !== null}<ErrorBanner message={error} />{/if}
-    {#if $diskUsage.error !== null}<ErrorBanner message={$diskUsage.error} onRetry={() => void diskUsage.reload()} />{/if}
     {#if loading}
       <div class="flex flex-col gap-2" role="status" aria-label={t("Caricamento...", $language)}>
         {#each [0, 1, 2] as key (key)}<Skeleton class="h-16 w-full" />{/each}

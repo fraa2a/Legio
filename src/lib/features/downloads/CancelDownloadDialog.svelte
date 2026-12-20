@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import { cancelJob } from "../../stores/downloads";
@@ -16,18 +17,17 @@
     onClose: () => void;
   } = $props();
 
-  let actionError = $state<string | null>(null);
   let pending = $state(false);
 
   async function confirm(): Promise<void> {
     if (pending) return;
-    actionError = null;
     pending = true;
     try {
       await cancelJob(jobId);
+      showToast(t("Download di {0} annullato.", $language, [gameName]), "success");
       onClose();
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(t("Impossibile annullare il download di {0}.", $language, [gameName]), "error", { detail: toMessage(error) });
     } finally {
       pending = false;
     }
@@ -42,7 +42,6 @@
   confirmLabel={t("Annulla", $language)}
   tone="danger"
   {pending}
-  error={actionError}
   onConfirm={() => void confirm()}
   {onClose}
 />

@@ -1,7 +1,10 @@
+import { showToast } from "./toast";
+import { t } from "../i18n";
 import { gameUpdates } from "./game-updates";
 import { addLocalDownloadSource, addDownloadSource, assignSourceTitle, getLegioSource, refreshLegioSource, removeDownloadSource, removeSourceTitle, type SourceSnapshot } from "../services/legio-source";
 import { toMessage } from "../utils/errors";
 import { writable } from "svelte/store";
+import { notifyResourceErrors } from "./resource-notifications";
 import { createResource } from "./resource";
 import { invalidateCatalogAvailability } from "../services/catalog";
 
@@ -21,9 +24,38 @@ export const source = createResource<SourceSnapshot>(
   (snapshot) => snapshot.sources.length === 0,
 );
 
-export const sourceRefreshError = writable<string | null>(null);
-export const sourceActionError = writable<string | null>(null);
 export const sourceBusy = writable(false);
+
+notifyResourceErrors(source, "Impossibile leggere le sorgenti.");
+
+let previousWarning: string | null = null;
+const previousSourceWarnings = new Map<string, string>();
+
+function notifySourceWarnings(snapshot: SourceSnapshot): void {
+  if (snapshot.warning && snapshot.warning !== previousWarning) showToast(snapshot.warning, "warning", { persistent: true });
+  previousWarning = snapshot.warning;
+  const installedIds = new Set(snapshot.sources.map((installed) => installed.id));
+  for (const id of previousSourceWarnings.keys()) {
+    if (!installedIds.has(id)) previousSourceWarnings.delete(id);
+  }
+  for (const installed of snapshot.sources) {
+    const { diagnostics, warning } = installed;
+    const problems = [
+      ...(diagnostics?.unresolved ? [`${diagnostics.unresolved} ${t("titoli non identificati")}`] : []),
+      ...(diagnostics?.rejected ? [`${diagnostics.rejected} ${t("voci non valide")}`] : []),
+      ...(diagnostics?.unsupported ? [`${diagnostics.unsupported} ${t("link non supportati")}`] : []),
+      ...(warning && warning !== snapshot.warning ? [warning] : []),
+    ];
+    const detail = problems.join("\n");
+    if (detail && detail !== previousSourceWarnings.get(installed.id)) {
+      const reasons = diagnostics?.reasons ?? [];
+      showToast(t("Diagnostica sorgente: {0}", undefined, [installed.name]), warning || diagnostics?.unresolved || diagnostics?.rejected ? "warning" : "info", {
+        detail: [...problems, ...reasons].join("\n"),
+      });
+    }
+    previousSourceWarnings.set(installed.id, detail);
+  }
+}
 
 function availabilityKey(snapshot: SourceSnapshot): string | SourceSnapshot["manifest"] {
   return snapshot.availabilityRevision ?? (snapshot.manifest === null ? noSourceRevision : snapshot.manifest);
@@ -31,6 +63,7 @@ function availabilityKey(snapshot: SourceSnapshot): string | SourceSnapshot["man
 
 let previousAvailability: string | SourceSnapshot["manifest"] = noSourceRevision;
 source.subscribe((snapshot) => {
+  if (snapshot.status === "ready" || snapshot.status === "empty") notifySourceWarnings(snapshot.data);
   const nextAvailability = availabilityKey(snapshot.data);
   if (nextAvailability !== previousAvailability) {
     previousAvailability = nextAvailability;
@@ -40,17 +73,20 @@ source.subscribe((snapshot) => {
 
 let pending: Promise<unknown> = Promise.resolve();
 
-function changeSource(action: () => Promise<SourceSnapshot>, errorStore: typeof sourceActionError): Promise<boolean> {
+function changeSource(
+  action: () => Promise<SourceSnapshot>,
+  successMessage: string,
+  onRetry?: () => void,
+): Promise<boolean> {
   const result = pending.then(async () => {
     sourceBusy.set(true);
-    errorStore.set(null);
     try {
       source.set(await action());
       await gameUpdates.reload();
-      sourceRefreshError.set(null);
+      showToast(t(successMessage), "success");
       return true;
     } catch (error) {
-      errorStore.set(toMessage(error));
+      showToast(t(onRetry ? "Impossibile aggiornare le sorgenti." : "Impossibile modificare le sorgenti."), "error", { detail: toMessage(error), onRetry });
       return false;
     } finally {
       sourceBusy.set(false);
@@ -61,25 +97,25 @@ function changeSource(action: () => Promise<SourceSnapshot>, errorStore: typeof 
 }
 
 export function addSource(url: string): Promise<boolean> {
-  return changeSource(() => addDownloadSource(url), sourceActionError);
+  return changeSource(() => addDownloadSource(url), "Sorgente aggiunta.");
 }
 
 export function addLocalSource(path: string): Promise<boolean> {
-  return changeSource(() => addLocalDownloadSource(path), sourceActionError);
+  return changeSource(() => addLocalDownloadSource(path), "Sorgente aggiunta.");
 }
 
 export function assignTitle(sourceId: string, title: string, steamAppId: number): Promise<boolean> {
-  return changeSource(() => assignSourceTitle(sourceId, title, steamAppId), sourceActionError);
+  return changeSource(() => assignSourceTitle(sourceId, title, steamAppId), "Associazione salvata.");
 }
 
 export function removeTitle(sourceId: string, title: string): Promise<boolean> {
-  return changeSource(() => removeSourceTitle(sourceId, title), sourceActionError);
+  return changeSource(() => removeSourceTitle(sourceId, title), "Associazione rimossa.");
 }
 
 export function removeSource(id: string): Promise<boolean> {
-  return changeSource(() => removeDownloadSource(id), sourceActionError);
+  return changeSource(() => removeDownloadSource(id), "Sorgente rimossa.");
 }
 
 export async function refreshSource(sourceId?: string): Promise<void> {
-  await changeSource(() => refreshLegioSource(sourceId), sourceRefreshError);
+  await changeSource(() => refreshLegioSource(sourceId), "Sorgenti aggiornate.", () => void refreshSource(sourceId));
 }

@@ -10,7 +10,6 @@
   import { toMessage } from "../../utils/errors";
 
   let pending = $state(false);
-  let error = $state<string | null>(null);
 
   const profile = $derived($currentThemeLink);
   // Wallpapers stay local, so the shared look keeps the current background.
@@ -21,7 +20,6 @@
   $effect(() => {
     if (applied === null) return;
     const previous = get(appearancePreview);
-    error = null;
     appearancePreview.set(applied);
     return () => appearancePreview.set(previous);
   });
@@ -29,13 +27,12 @@
   async function confirm(value: NonNullable<typeof applied>): Promise<void> {
     if (pending) return;
     pending = true;
-    error = null;
     try {
       await updateSettings(value);
       showToast(t("Aspetto applicato.", get(language)), "success");
       dismissThemeLink();
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(t("Impossibile applicare l’aspetto.", $language), "error", { detail: toMessage(reason) });
     } finally {
       pending = false;
     }
@@ -48,7 +45,6 @@
     message={t("Un collegamento propone un aspetto per Legio. È già in anteprima: annulla per tornare al tuo.", $language)}
     confirmLabel={t("Applica tema", $language)}
     {pending}
-    {error}
     onConfirm={() => void confirm(applied)}
     onClose={dismissThemeLink}
   >

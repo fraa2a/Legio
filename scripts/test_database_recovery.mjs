@@ -17,8 +17,13 @@ const { load } = createModuleLoader({
 });
 const backend = globalThis.databaseRecoveryBackend = { failure: null, restarts: 0 };
 const recovery = await import(await load("src/lib/stores/database-recovery.ts"));
+const history = await import(await load("src/lib/stores/notifications.ts"));
+const toast = await import(await load("src/lib/stores/toast.ts"));
+const latestNotice = () => get(history.notifications)[0];
 
 function resetBackend() {
+  for (const notice of get(toast.toast)) toast.dismissToast(notice.id);
+  history.clearNotifications();
   Object.assign(backend, {
     failure: "local database error: file is not a database",
     restarts: 0,
@@ -30,13 +35,18 @@ function resetBackend() {
     restore: async () => {},
     reset: async () => {},
   });
-  recovery.databaseRecovery.set({ backups: [], backupsLoaded: false, selected: "", pending: null, error: null });
+  recovery.databaseRecovery.set({ backups: [], backupsLoaded: false, backupsUnavailable: false, selected: "", pending: null });
 }
 
 test("the failure is exposed and the newest backup is selected", async () => {
   resetBackend();
   await recovery.databaseFailure.load();
   assert.equal(get(recovery.databaseFailure).data, "local database error: file is not a database");
+  recovery.announceDatabaseFailure(backend.failure);
+  const notice = latestNotice();
+  recovery.announceDatabaseFailure(backend.failure);
+  assert.equal(latestNotice().id, notice.id);
+  assert.equal(notice.detail, backend.failure);
   await recovery.loadDatabaseBackups();
   assert.equal(get(recovery.databaseRecovery).selected, "legio-v38-20.sqlite3");
   assert.equal(get(recovery.databaseRecovery).backupsLoaded, true);
@@ -48,11 +58,11 @@ test("a failed reset shows the error, keeps the app running and allows a retry",
   await recovery.startWithNewDatabase();
   assert.equal(backend.restarts, 0);
   assert.equal(get(recovery.databaseRecovery).pending, null);
-  assert.equal(get(recovery.databaseRecovery).error, "there is no local database file to set aside");
+  assert.equal(latestNotice().detail, "there is no local database file to set aside");
   backend.reset = async () => {};
   await recovery.startWithNewDatabase();
   assert.equal(backend.restarts, 1);
-  assert.equal(get(recovery.databaseRecovery).error, null);
+  assert.equal(latestNotice().tone, "success");
 });
 
 test("a second action is ignored while one is running", async () => {

@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  let lastRefreshError: string | null = null;
+  let lastNetworkWarning: string | null = null;
+  let lastApplicationWarning: string | null = null;
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
@@ -5,10 +11,8 @@
   import { getApplicationLogStatus, type ApplicationLogStatus } from "../../services/application-log";
   import { settings, defaultSettings, updateSettings } from "../../stores/settings";
   import { toMessage } from "../../utils/errors";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import { appInfo } from "../../stores/app-info";
   import { getCompatibilityLogsDirectory } from "../../services/game-settings";
   import DataTransferSettings from "./DataTransferSettings.svelte";
@@ -19,7 +23,6 @@
 
   let status = $state<NetworkLogStatus | null>(null);
   let applicationStatus = $state<ApplicationLogStatus | null>(null);
-  let error = $state<string | null>(null);
   let saving = $state(false);
   let launchDirectory = $state<string | null>(null);
   let creatingBundle = $state(false);
@@ -29,21 +32,31 @@
   async function refresh(): Promise<void> {
     try {
       [status, applicationStatus] = await Promise.all([getNetworkLogStatus(), getApplicationLogStatus()]);
+      if (status.lastError && status.lastError !== lastNetworkWarning) {
+        showToast(t("Errore nel log di rete.", $language), "warning", { detail: status.lastError });
+      }
+      if (applicationStatus.lastError && applicationStatus.lastError !== lastApplicationWarning) {
+        showToast(t("Errore nel log applicativo.", $language), "warning", { detail: applicationStatus.lastError });
+      }
+      lastNetworkWarning = status.lastError;
+      lastApplicationWarning = applicationStatus.lastError;
       if ($appInfo.data.platform === "linux") launchDirectory = await getCompatibilityLogsDirectory();
-      error = null;
+      lastRefreshError = null;
     } catch (cause) {
-      error = toMessage(cause);
+      const detail = toMessage(cause);
+      if (detail === lastRefreshError) return;
+      lastRefreshError = detail;
+      showToast(t("Impossibile leggere lo stato dei log.", $language), "error", { detail, onRetry: () => { lastRefreshError = null; void refresh(); } });
     }
   }
 
   async function setLogging(kind: "network" | "application", enabled: boolean): Promise<void> {
     saving = true;
-    error = null;
     try {
       await updateSettings(kind === "network" ? { diagnosticsEnabled: enabled } : { applicationLoggingEnabled: enabled });
       await refresh();
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(t("Impossibile salvare le impostazioni.", $language), "error", { detail: toMessage(cause) });
     } finally {
       saving = false;
     }
@@ -62,7 +75,6 @@
 </script>
 
 <section class="flex flex-col gap-rhythm-group">
-  {#if error !== null}<ErrorBanner message={error} onRetry={() => void refresh()} />{/if}
   <SettingsGroup icon="logs" title={t("Log e diagnostica", $language)}>
     <ToggleSetting label={t("Salva log applicativi", $language)} defaultValue={defaultSettings.applicationLoggingEnabled} checked={$settings.data.applicationLoggingEnabled} disabled={saving} onChange={(enabled) => void setLogging("application", enabled)} />
     <p class="text-xs text-legio-fg-muted">{t("Registra avvio, navigazione, errori e panic in app.txt. Per diagnosticare un crash, attiva i log e riavvia Legio prima di riprodurlo.", $language)}</p>
@@ -82,8 +94,6 @@
     <SettingsRow label={t("Crea pacchetto di supporto", $language)} description={t("Salva uno zip con versione, sistema, impostazioni non sensibili e log redatti da allegare a una segnalazione. Il contenuto è elencato in README.txt.", $language)}>
       <Button label={t("Crea pacchetto", $language)} variant="secondary" disabled={creatingBundle} onClick={() => void createBundle()} />
     </SettingsRow>
-    {#if status?.lastError}<Callout tone="warning" message={status.lastError} />{/if}
-    {#if applicationStatus?.lastError}<Callout tone="warning" message={applicationStatus.lastError} />{/if}
   </SettingsGroup>
   <DataTransferSettings />
 </section>

@@ -4,6 +4,7 @@ import { get } from "svelte/store";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const loader = createModuleLoader({
+  "src/lib/i18n": dataModule("export const t = value => value;"),
   "@tauri-apps/plugin-updater": dataModule("export class Update { constructor(metadata) { Object.assign(this, metadata); }}"),
   "@tauri-apps/plugin-process": dataModule("export const relaunch = async () => {};"),
   "src/lib/services/invoke": dataModule("export const invoke = async command => command === 'check_app_update' ? globalThis.updaterReview.check() : false;"),

@@ -7,7 +7,6 @@
   import Dialog from "../../components/ui/Dialog.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Callout from "../../components/ui/Callout.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import LibraryPickerDialog from "../library/LibraryPickerDialog.svelte";
@@ -17,7 +16,6 @@
   let mode = $state<"move" | "uninstall">("move");
   let pickerOpen = $state(false);
   let pending = $state(false);
-  let error = $state<string | null>(null);
   let done = $state(0);
   let current = $state<string | null>(null);
   // Follows the refreshed list so games already moved or uninstalled drop out after a partial failure.
@@ -27,17 +25,16 @@
   async function run(removal: LibraryRemoval): Promise<void> {
     pickerOpen = false;
     pending = true;
-    error = null;
     try {
       const outcome = await removeLibrary(shown, removal, (count, name) => { done = count; current = name; });
       for (const warning of outcome.warnings) showToast(warning, "warning");
       if (outcome.failure !== null) {
-        error = t("Interrotto su {0}: {1}. La libreria resta nell'elenco e i giochi successivi non sono stati modificati.", $language, [outcome.failure.game, outcome.failure.message]);
+        showToast(t("Interrotto su {0}. La libreria resta nell’elenco e i giochi successivi non sono stati modificati.", $language, [outcome.failure.game]), "error", { detail: outcome.failure.message });
         return;
       }
       showToast(t("Libreria rimossa.", $language), "success");
       onClose();
-    } catch (cause) { error = toMessage(cause); }
+    } catch (cause) { showToast(t("Impossibile rimuovere la libreria.", $language), "error", { detail: toMessage(cause) }); }
     finally { pending = false; current = null; }
   }
 
@@ -70,7 +67,6 @@
         <ProgressBar value={(done / total) * 100} label={t("Avanzamento rimozione libreria", $language)} tone="accent" />
       </div>
     {/if}
-    {#if error !== null}<ErrorBanner message={error} />{/if}
     <div class="flex justify-end gap-2">
       <Button label={t("Annulla", $language)} variant="secondary" disabled={pending} onClick={close} />
       <Button

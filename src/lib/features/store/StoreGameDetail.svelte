@@ -1,18 +1,22 @@
+<script lang="ts" module>
+  import { SvelteMap } from "svelte/reactivity";
+
+  const unavailableLinks = new SvelteMap<string, { detail: string; retry: () => void }>();
+</script>
+
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { formatBytes, formatDate, formatDateTime } from "../../utils/format";
   import { selectSection, type StoreGameSelection } from "../../stores/navigation";
   import { downloads } from "../../stores/downloads";
   import { checkGameLinks, type ReleaseLinks } from "../../services/legio-source";
   import { describeDownloadStatus, downloadProgressPercent } from "../../services/downloads";
-  import { refreshSource, source, sourceRefreshError } from "../../stores/source";
+  import { source } from "../../stores/source";
   import { steamDetails } from "../../stores/steam-details";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
-  import Dialog from "../../components/ui/Dialog.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import DownloadProgressButton from "../downloads/DownloadProgressButton.svelte";
@@ -33,7 +37,6 @@
   let linkError = $state<string | null>(null);
   let checkingLinks = $state(false);
   let linkRequest = 0;
-  let linkDetailsOpen = $state(false);
   let selectedReleaseId = $state<string | null>(null);
   const release = $derived(knownReleases.find((candidate) => sourceReleaseId(candidate.entry) === selectedReleaseId)
     ?? knownReleases.find((candidate) => (releaseLinksFor(candidate.entry, releaseLinks ?? [])?.uris.length ?? 0) > 0)
@@ -43,7 +46,6 @@
   const checkedRelease = $derived(entry === null ? undefined : releaseLinksFor(entry, releaseLinks ?? []));
   const mirrorUris = $derived(checkedRelease?.uris ?? []);
   const unavailable = $derived(mirrorUris.length === 0 && (checkedRelease !== undefined || linkError !== null));
-  const linkDetails = $derived(linkError === null ? (checkedRelease?.errors ?? []) : [linkError]);
   const job = $derived(entry === null ? null : activeReleaseJob($downloads.data, steamAppId, entry));
   const versionOptions = $derived(storeReleaseOptions(knownReleases, releaseLinks, $source.data.sources, (version) => t("Versione {0}", $language, [version])));
   const selectedVersionId = $derived(entry === null ? "" : sourceReleaseId(entry));
@@ -80,7 +82,35 @@
     return () => { linkRequest++; };
   });
 
+  $effect(() => {
+    if (checkingLinks || entry === null) return;
+    const id = steamAppId;
+    const key = `${id}:${sourceReleaseId(entry)}`;
+    if (!unavailable) {
+      if (mirrorUris.length > 0) unavailableLinks.delete(key);
+      return;
+    }
+    const detail = linkError ?? checkedRelease?.errors?.join("\n") ?? "";
+    const retry = () => {
+      if (id !== steamAppId || checkingLinks) return;
+      unavailableLinks.delete(key);
+      startLinkCheck(id, true);
+    };
+    const previous = unavailableLinks.get(key);
+    if (previous?.detail === detail) {
+      previous.retry = retry;
+      return;
+    }
+    const failure = { detail, retry };
+    unavailableLinks.set(key, failure);
+    showToast(t("Nessun link di download raggiungibile per questo gioco.", $language), "warning", {
+      detail: detail || undefined,
+      onRetry: () => { if (unavailableLinks.get(key) === failure) failure.retry(); },
+    });
+  });
+
   function retryLinks(): void {
+    if (entry !== null) unavailableLinks.delete(`${steamAppId}:${sourceReleaseId(entry)}`);
     if (!checkingLinks) startLinkCheck(steamAppId, true);
   }
 
@@ -100,15 +130,7 @@
         onClick={() => selectSection("downloads")}
       />
     {:else if unavailable}
-      <Callout tone="warning" variant="inline" class="legio-popover max-w-md"
-        message={t("Nessun link di download raggiungibile per questo gioco.", $language)}>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <Button label={t("Riprova", $language)} variant="secondary" size="sm" disabled={checkingLinks} onClick={retryLinks} />
-          {#if linkDetails.length > 0}
-            <Button label={t("Dettagli", $language)} variant="secondary" size="sm" onClick={() => { linkDetailsOpen = true; }} />
-          {/if}
-        </div>
-      </Callout>
+      <Button label={t("Riprova", $language)} variant="secondary" disabled={checkingLinks} onClick={retryLinks} />
     {:else if release !== null}
       <Button label={checkingLinks && mirrorUris.length === 0 ? t("Verifica dei link di download...", $language) : t("SCARICA", $language)} variant="download" size="hero" class="w-60" disabled={download.queueing || download.choosingLibrary || (checkingLinks && mirrorUris.length === 0)} onClick={() => void download.request()}>
         <Icon name="download" size="xl" />
@@ -128,14 +150,6 @@
     {/if}
   {/snippet}
 
-  {#snippet notices()}
-    {#if download.error !== null}
-      <ErrorBanner message={download.error} />
-    {/if}
-    {#if $sourceRefreshError !== null}
-      <ErrorBanner message={t("Impossibile aggiornare le sorgenti.", $language)} detail={$sourceRefreshError} onRetry={() => void refreshSource()} retryLabel={t("Riprova", $language)} />
-    {/if}
-  {/snippet}
 
   {#snippet sidebar()}
     <Panel title={t("Info gioco", $language)}>
@@ -161,22 +175,11 @@
             </dd>
           </div>
         </dl>
-        {#if $source.data.warning !== null}
-          <Callout tone="warning" variant="inline" message={$source.data.warning} />
-        {/if}
       </div>
     </Panel>
   {/snippet}
 </GameDetailShell>
 
-<Dialog open={linkDetailsOpen} title={t("Dettagli download", $language)} onClose={() => { linkDetailsOpen = false; }}>
-  <ul class="list-disc space-y-1 break-words pl-5 text-sm text-legio-fg-muted">
-    {#each linkDetails as detail (detail)}<li>{detail}</li>{/each}
-  </ul>
-  {#snippet actions(close)}
-    <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
-  {/snippet}
-</Dialog>
 <LibraryPickerDialog
   open={download.libraryPickerOpen}
   title={t("Installa {0}", $language, [name])}
@@ -194,13 +197,8 @@
   confirmDisabled={download.queueing}
   onConfirm={download.acceptSpace}
   onClose={() => (download.spaceCheck = null)}
->
-  {#if download.spaceCheck !== null && download.spaceCheck.details.length > 0}
-    <ul class="flex flex-col gap-1 text-xs text-legio-fg-muted">
-      {#each download.spaceCheck.details as line (line)}<li class="break-words">{line}</li>{/each}
-    </ul>
-  {/if}
-</ConfirmDialog>
+/>
+
 <ConfirmDialog
   open={download.pendingTrust !== null}
   title={t("Rilascio non verificato", $language)}
