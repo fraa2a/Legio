@@ -202,7 +202,6 @@
     skeletonClass="h-20"
     emptyIcon="search"
     {emptyMessage}
-    error={null}
   />
 
   {#if items.length > 0}

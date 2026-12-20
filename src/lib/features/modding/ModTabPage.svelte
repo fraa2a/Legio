@@ -288,7 +288,6 @@
           skeletonClass="h-12"
           emptyIcon="file-code"
           emptyMessage={view === "readme" ? t("Nessun readme", $language) : t("Nessun changelog", $language)}
-          error={null}
         />
         {#if documentStatus === "ready"}
           <Markdown class="rounded-control bg-legio-fill p-4" html={documentHtml} onError={(message) => showModdingFailure(message, $language)} />

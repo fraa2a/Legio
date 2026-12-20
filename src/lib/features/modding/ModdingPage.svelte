@@ -39,7 +39,6 @@
     loadingMessage={t("Caricamento dei giochi...", $language)}
     skeletonRows={2}
     skeletonClass="h-36"
-    error={null}
   />
 
   {#if $moddableGames.status === "empty"}

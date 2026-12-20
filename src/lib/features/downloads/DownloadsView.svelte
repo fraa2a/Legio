@@ -130,7 +130,6 @@
     status={$downloads.status === "error" ? "idle" : $downloads.status}
     hasData={$downloads.data.length > 0}
     loadingMessage={t("Caricamento dei download...", $language)}
-    error={null}
   />
 
   <div class="grid flex-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">

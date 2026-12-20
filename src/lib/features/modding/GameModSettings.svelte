@@ -73,7 +73,6 @@
     status={$moddableGames.status === "ready" || $moddableGames.status === "empty" ? "ready" : $moddableGames.status}
     hasData={modding !== null}
     loadingMessage={t("Caricamento...", $language)}
-    error={null}
   />
   {#if modding === null && ($moddableGames.status === "ready" || $moddableGames.status === "empty")}
     <p class="text-sm text-legio-fg-muted">{t("Questo gioco non è disponibile per le mod.", $language)}</p>

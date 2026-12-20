@@ -221,7 +221,6 @@
       loadingMessage={t("Caricamento delle mod...", $language)}
       skeletonRows={3}
       skeletonClass="h-18"
-      error={null}
     />
 
     {#if $mods.status === "empty"}

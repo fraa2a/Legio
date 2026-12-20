@@ -51,7 +51,7 @@
     </div>
   {/snippet}
 
-  <StateBlock status={$activity.status} hasData={$activity.data !== null} error={null} loadingMessage={t("Caricamento attività...", $language)} />
+  <StateBlock status={$activity.status} hasData={$activity.data !== null} loadingMessage={t("Caricamento attività...", $language)} />
 
   {#if $activity.status === "error" && $activity.data === null}
     <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void activity.load()} />

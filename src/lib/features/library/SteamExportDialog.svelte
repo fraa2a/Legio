@@ -127,7 +127,6 @@
       hasData={accounts !== null && accounts.accounts.length > 0}
       loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
       emptyMessage={t("Nessun account Steam con dati locali trovato su questo dispositivo.", $language)}
-      error={null}
     />
 
     {#if accounts !== null && accounts.accounts.length > 0}

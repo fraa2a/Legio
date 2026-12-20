@@ -79,8 +79,6 @@
     hasData={accounts.length > 0}
     loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
     emptyMessage={t("Nessun account Steam salvato trovato su questo dispositivo.", $language)}
-    error={null}
-    onRetry={refresh}
   />
 
   <p class="text-sm text-legio-fg-muted">{t("L'account scelto viene applicato al prossimo avvio. Steam viene chiuso e riavviato quando serve per passare all'account salvato.", $language)}</p>

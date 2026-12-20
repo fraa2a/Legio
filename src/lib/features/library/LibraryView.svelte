@@ -95,7 +95,6 @@
     emptyMessage={$settings.data.syncSteamGames
       ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
       : t("La libreria è vuota. La sincronizzazione con Steam è disattivata.", $language)}
-    error={null}
   />
 
   {#if listStatus === "error"}

@@ -82,7 +82,6 @@
         status={$ecosystemGames.status}
         hasData={$ecosystemGames.data.length > 0}
         loadingMessage={t("Caricamento dei giochi Thunderstore...", $language)}
-        error={null}
       />
       {#if $ecosystemGames.data.length > 0}
         {#if matches.length === 0}

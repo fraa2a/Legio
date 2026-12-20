@@ -51,7 +51,7 @@
     {:else if !enabled}
       <EmptyState icon="globe" title={t("Changelog disattivato", $language)} description={t("Si aggiorna insieme al controllo automatico degli aggiornamenti in Impostazioni, Privacy e rete.", $language)} />
     {:else if $changelog.status === "idle" || $changelog.status === "loading" || refreshing}
-      <StateBlock status="loading" error={null} loadingMessage={t("Caricamento del changelog...", $language)} />
+      <StateBlock status="loading" loadingMessage={t("Caricamento del changelog...", $language)} />
     {:else if $changelog.data.warning || $changelog.error}
       <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void refresh()} />
     {:else}

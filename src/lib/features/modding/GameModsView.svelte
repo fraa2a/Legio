@@ -169,7 +169,7 @@
 {#if game === null}
   <div class="flex h-full flex-col gap-4 overflow-y-auto">
     {#if $moddableGames.status === "loading" || $moddableGames.status === "idle"}
-      <StateBlock status="loading" loadingMessage={t("Caricamento...", $language)} error={null} />
+      <StateBlock status="loading" loadingMessage={t("Caricamento...", $language)} />
     {:else}
       <EmptyState icon="mods" title={t("Il gioco non è più disponibile.", $language)} />
     {/if}
@@ -192,7 +192,7 @@
       </EmptyState>
     {:else if game.binding === null}
       {#if !controller.autoBindFailed}
-        <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} error={null} />
+        <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} />
       {/if}
     {:else}
 
@@ -245,7 +245,7 @@
       </div>
 
       {#if profile === null}
-        <StateBlock status={$profiles.status} loadingMessage={t("Caricamento dei profili...", $language)} error={null} />
+        <StateBlock status={$profiles.status} loadingMessage={t("Caricamento dei profili...", $language)} />
         {#if $profiles.status !== "loading" && $profiles.status !== "idle"}
           <EmptyState
             icon="mods"

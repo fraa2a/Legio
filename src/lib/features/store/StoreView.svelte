@@ -127,7 +127,6 @@
 
     <StateBlock
       status={$catalog.status}
-      error={null}
       hasData={$catalog.results.length > 0}
       loadingMessage={t("Ricerca in corso...", $language)}
       skeletonRows={4}

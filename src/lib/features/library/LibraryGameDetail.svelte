@@ -125,7 +125,7 @@
 
 {#if game === null}
   {#if $games.status === "idle" || $games.status === "loading"}
-    <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" error={null} />
+    <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" />
   {:else if $games.status === "error"}
     <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
   {:else}
