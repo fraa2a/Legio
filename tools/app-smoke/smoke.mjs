@@ -299,8 +299,14 @@ async function addFixtureGame(driver, executable) {
   await driver.waitFor("the dialog to close", "return openDialog() === null;");
   await driver.run("window.__legioSmokeDialogPath = undefined;");
   await driver.waitFor("the game in the library", "return findButton(arguments[0], 'main') !== null;", { args: [`Details for ${GAME_NAME}`] });
-  await driver.clickButton("Dismiss notification", { scope: "body" });
-  await driver.waitFor("the notification to close", "return findButton('Dismiss notification', 'body') === null;");
+  const addedNotice = `const notice = [...document.querySelectorAll('.legio-toast [role="status"]')]
+    .find((item) => item.querySelector('p')?.textContent === arguments[0]);`;
+  const message = "Game added to the library.";
+  const dismiss = await driver.waitFor("the game added notification",
+    `${addedNotice} return notice?.querySelector('button[aria-label="Dismiss notification"]') ?? null;`,
+    { args: [message] });
+  await driver.session.click(dismiss);
+  await driver.waitFor("the game added notification to close", `${addedNotice} return notice === undefined;`, { args: [message] });
 }
 
 async function checkSettings(driver) {

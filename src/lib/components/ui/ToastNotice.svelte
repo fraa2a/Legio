@@ -29,7 +29,7 @@
   function placeNotice(): void {
     if (!notice) return;
     if (home === null) { home = notice.parentNode; sibling = notice.nextSibling; }
-    const target = dialogs.at(-1) ?? home;
+    const target = dialogs.filter((dialog) => dialog.isConnected && dialog.matches(":modal")).at(-1) ?? home;
     if (target && notice.parentNode !== target) {
       if (supportsPopover(notice) && notice.matches(":popover-open")) notice.hidePopover();
       target.insertBefore(notice, target === home && sibling?.parentNode === home ? sibling : null);
@@ -37,6 +37,7 @@
   }
 
   function showNotice(element: HTMLElement): void {
+    if (!element.isConnected) return;
     if (!supportsPopover(element)) element.removeAttribute("popover");
     else if (!element.matches(":popover-open")) element.showPopover();
     active = true;
