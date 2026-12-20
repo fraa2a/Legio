@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import { get } from "svelte/store";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
@@ -156,7 +157,7 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
   } finally { await unmount(instance); target.remove(); document.startViewTransition = previousStart; animations.clear(); }
 });
 
-test("lazy route shows accessible loading state and error retry when module import fails", async () => {
+test("lazy route shows loading and reports import failures through notifications", async () => {
   const mocks = {
     "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {}; export const logNavigationCheckpoint = () => {};"),
     "src/lib/i18n": dataModule("export const t = (v) => v;"),
@@ -180,6 +181,7 @@ test("lazy route shows accessible loading state and error retry when module impo
   );
   const { load } = createModuleLoader(mocks);
   const navigation = await import(await load("src/lib/stores/navigation.ts"));
+  const { notifications, retryNotification } = await import(await load("src/lib/stores/notifications.ts"));
   navigation.selectedGameId.set(null);
   navigation.activeSection.set("store");
   const MainContainer = (await import(await load("src/lib/components/layout/MainContainer.svelte"))).default;
@@ -189,12 +191,12 @@ test("lazy route shows accessible loading state and error retry when module impo
   const settle = async () => { flushSync(); await new Promise(resolve => setImmediate(resolve)); flushSync(); };
   try {
     await settle();
-    const alert = target.querySelector('[role="alert"]');
-    assert.ok(alert, "failed lazy route renders accessible alert");
-    assert.match(alert.textContent, /Chunk load failed/);
-    const retryButton = alert.querySelector("button");
-    assert.ok(retryButton, "failed lazy route provides retry button");
-    retryButton.click();
+    assert.equal(target.querySelector('[role="alert"]'), null);
+    assert.equal(target.querySelector("button")?.textContent.trim(), "Riprova");
+    const [failure] = get(notifications);
+    assert.equal(failure.tone, "error");
+    assert.match(failure.detail, /Chunk load failed/);
+    assert.equal(retryNotification(failure.id), true);
     await settle();
 
     navigation.activeSection.set("mods");

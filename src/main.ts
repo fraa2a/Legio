@@ -1,5 +1,5 @@
 import { mount } from "svelte";
-import { t } from "./lib/i18n";
+import { setLanguage, setSystemLanguage, t } from "./lib/i18n";
 import { get } from "svelte/store";
 import "./app.css";
 import { applicationErrorStack, describeApplicationError, installApplicationLogging, logApplicationEvent } from "./lib/services/application-log";
@@ -17,8 +17,8 @@ if (!target) {
 }
 
 async function start(mountTarget: HTMLElement): Promise<void> {
-  const [{ default: App }, { settings }, { appInfo }, { setLanguage, setSystemLanguage }, { selectSection, openGame }] = await Promise.all([
-    import("./App.svelte"), import("./lib/stores/settings"), import("./lib/stores/app-info"), import("./lib/i18n"), import("./lib/stores/navigation"),
+  const [{ default: App }, { settings }, { appInfo }, { selectSection, openGame }] = await Promise.all([
+    import("./App.svelte"), import("./lib/stores/settings"), import("./lib/stores/app-info"), import("./lib/stores/navigation"),
   ]);
   await Promise.all([settings.load(), appInfo.load()]);
   markStartup("bootstrap-info");
