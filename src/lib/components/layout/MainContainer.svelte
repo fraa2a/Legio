@@ -10,6 +10,7 @@
 
   import { animateForeground, type ForegroundAnimation } from "../../utils/foreground-transition";
   import { t } from "../../i18n";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import type { Component } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
@@ -154,8 +155,26 @@
     await loadLazyRoute(routeKind(routeTarget)).catch(() => undefined);
   }
 
-  function retryLazyRoute(): void {
-    routeAttempt += 1;
+  const reportedRouteErrors: Partial<Record<RouteKind, string>> = {};
+
+  function loadDisplayedRoute(kind: RouteKind, retry = false): Promise<RouteComponent> {
+    return loadLazyRoute(kind).then((component) => {
+      delete reportedRouteErrors[kind];
+      return component;
+    }).catch((error: unknown) => {
+      const detail = toMessage(error);
+      if ((retry || displayedKind === kind) && reportedRouteErrors[kind] !== detail) {
+        reportedRouteErrors[kind] = detail;
+        showToast(t("Impossibile aprire la pagina."), "error", { detail, onRetry: () => retryLazyRoute(kind) });
+      }
+      throw error;
+    });
+  }
+
+  function retryLazyRoute(kind: RouteKind): void {
+    delete reportedRouteErrors[kind];
+    if (displayedKind === kind) routeAttempt += 1;
+    else void loadDisplayedRoute(kind, true).catch(() => undefined);
   }
 
 </script>
@@ -179,7 +198,7 @@
           <LoadedComponent {...displayedProps} />
         {:else}
           {#key routeAttempt}
-            {#await loadLazyRoute(displayedKind)}
+            {#await loadDisplayedRoute(displayedKind)}
               <div
                 class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-text-secondary"
                 role="status"
@@ -189,16 +208,14 @@
               </div>
             {:then LoadedComponent}
               <LoadedComponent {...displayedProps} />
-            {:catch error}
+            {:catch}
               <div
                 class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
-                role="alert"
               >
-                <p class="text-sm text-text-secondary">{toMessage(error)}</p>
                 <button
                   type="button"
                   class="rounded-control border border-border-default bg-surface-elevated px-4 py-2 text-sm font-medium text-text-primary transition-colors hover:bg-surface-hover"
-                  onclick={retryLazyRoute}
+                  onclick={() => retryLazyRoute(displayedKind)}
                 >
                   {t("Riprova")}
                 </button>

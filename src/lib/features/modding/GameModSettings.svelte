@@ -3,7 +3,6 @@
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import Callout from "../../components/ui/Callout.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import type { Game } from "../../services/local-state";
@@ -30,8 +29,6 @@
 
   let pickerOpen = $state(false);
   let restoring = $state(false);
-  let restored = $state(false);
-  let restoreError = $state<string | null>(null);
 
   const bindingText = $derived.by(() => {
     if (modding === null) return "";
@@ -41,15 +38,13 @@
   });
 
   let diagnosing = $state(false);
-  let diagnosticsError = $state<string | null>(null);
 
   async function diagnose(work: () => Promise<void>): Promise<void> {
     diagnosing = true;
-    diagnosticsError = null;
     try {
       await work();
     } catch (error) {
-      diagnosticsError = describeToolsError(toMessage(error), $language);
+      showToast(describeToolsError(toMessage(error), $language), "error", { detail: toMessage(error) });
     } finally {
       diagnosing = false;
     }
@@ -62,13 +57,11 @@
 
   async function restore(): Promise<void> {
     restoring = true;
-    restored = false;
-    restoreError = null;
     try {
       await restoreGameFolder(game.id);
-      restored = true;
+      showToast(t("Cartella del gioco ripristinata.", $language), "success");
     } catch (error) {
-      restoreError = describeModdingError(toMessage(error), $language);
+      showToast(describeModdingError(toMessage(error), $language), "error", { detail: toMessage(error) });
     } finally {
       restoring = false;
     }
@@ -80,8 +73,7 @@
     status={$moddableGames.status === "ready" || $moddableGames.status === "empty" ? "ready" : $moddableGames.status}
     hasData={modding !== null}
     loadingMessage={t("Caricamento...", $language)}
-    error={$moddableGames.error}
-    onRetry={() => void moddableGames.reload()}
+    error={null}
   />
   {#if modding === null && ($moddableGames.status === "ready" || $moddableGames.status === "empty")}
     <p class="text-sm text-legio-fg-muted">{t("Questo gioco non è disponibile per le mod.", $language)}</p>
@@ -112,8 +104,6 @@
           <div>
             <Button label={restoring ? t("Ripristino...", $language) : t("Ripristina cartella del gioco", $language)} variant="secondary" disabled={running || restoring} onClick={() => void restore()} />
           </div>
-          {#if restored}<Callout tone="success" variant="inline" message={t("Cartella del gioco ripristinata.", $language)} />{/if}
-          {#if restoreError !== null}<ErrorBanner message={restoreError} />{/if}
         </div>
       </Panel>
       <Panel title={t("Diagnostica", $language)} description={t("Copia il log di BepInEx o le informazioni sul setup da condividere quando chiedi supporto. La cartella utente viene sostituita da ~.", $language)}>
@@ -123,7 +113,6 @@
             <Button label={t("Apri log", $language)} variant="secondary" disabled={diagnosing} onClick={() => void diagnose(() => openModLog(game.id))} />
             <Button label={t("Copia info per supporto", $language)} variant="secondary" disabled={diagnosing} onClick={() => void diagnose(() => copyText(() => buildModSupportReport(game.id), t("Informazioni copiate negli appunti.", $language)))} />
           </div>
-          {#if diagnosticsError !== null}<ErrorBanner message={diagnosticsError} />{/if}
         </div>
       </Panel>
     {/if}

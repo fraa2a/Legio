@@ -8,13 +8,11 @@
     type ConfigFileEntry, type ModConfigFile,
   } from "../../services/mod-config";
   import { showToast } from "../../stores/toast";
-  import { toMessage } from "../../utils/errors";
   import { formatBytes, formatDateTime } from "../../utils/format";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
@@ -22,7 +20,7 @@
   import Spinner from "../../components/ui/Spinner.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ModConfigEntry from "./ModConfigEntry.svelte";
-  import { describeModdingError } from "../../utils/modding-errors";
+  import { showModdingFailure } from "./modding-feedback";
   import {
     collectEdits, configSortOptions, currentValue, fileListPageSize, filterConfigFiles, filterSections, findInvalidEntries,
     initialOpenSections, sectionChangeCount, setChange, splitConfigPath, type ConfigChanges, type ConfigSort,
@@ -38,26 +36,26 @@
 
   let files = $state<ConfigFileEntry[]>([]);
   let listLoading = $state(true);
-  let listError = $state<string | null>(null);
+  let listFailed = $state(false);
   let query = $state("");
   let sort = $state<ConfigSort>("name-asc");
   let visibleFiles = $state(fileListPageSize);
   let selectedPath = $state<string | null>(null);
   let file = $state<ModConfigFile | null>(null);
   let fileLoading = $state(false);
-  let fileError = $state<string | null>(null);
+
   let mode = $state<Mode>("form");
   let changes = $state<ConfigChanges>({});
   let rawText = $state("");
   let entryQuery = $state("");
   let openSections = $state<string[]>([]);
   let saving = $state(false);
-  let saveError = $state<string | null>(null);
+
   let guarded = $state<(() => void) | null>(null);
   let deleteOpen = $state(false);
   let deleting = $state(false);
-  let deleteError = $state<string | null>(null);
-  let actionError = $state<string | null>(null);
+
+
   let fileRequest = 0;
   let listRequest = 0;
   let disposed = false;
@@ -87,12 +85,12 @@
       files = [];
       selectedPath = null;
       file = null;
-      fileError = null;
-      saveError = null;
+
+
       guarded = null;
       query = "";
       changes = {};
-      actionError = null;
+
       void loadFiles(true);
     });
   });
@@ -114,7 +112,7 @@
   async function loadFiles(selectFirst: boolean): Promise<void> {
     const request = ++listRequest;
     listLoading = true;
-    listError = null;
+    listFailed = false;
     try {
       const result = await listModConfigFiles(gameId, profileId);
       if (request !== listRequest) return;
@@ -122,7 +120,10 @@
       const first = filterConfigFiles(result, "")[0];
       if (selectFirst && first !== undefined) void openFile(first.file.relativePath);
     } catch (reason) {
-      if (request === listRequest) listError = describeModdingError(toMessage(reason), $language);
+      if (!disposed && request === listRequest) {
+        listFailed = true;
+        showModdingFailure(reason, $language, () => { if (!disposed && request === listRequest) void loadFiles(selectedPath === null); });
+      }
     } finally {
       if (request === listRequest) listLoading = false;
     }
@@ -132,8 +133,8 @@
     const request = ++fileRequest;
     selectedPath = path;
     fileLoading = true;
-    fileError = null;
-    saveError = null;
+
+
     try {
       const result = await readModConfigFile(gameId, profileId, path);
       if (request !== fileRequest) return;
@@ -145,7 +146,7 @@
     } catch (reason) {
       if (request !== fileRequest) return;
       file = null;
-      fileError = describeModdingError(toMessage(reason), $language);
+      if (!disposed) showModdingFailure(reason, $language, () => { if (!disposed && request === fileRequest) void openFile(path); });
     } finally {
       if (request === fileRequest) fileLoading = false;
     }
@@ -173,7 +174,7 @@
   function discard(): void {
     changes = {};
     if (file !== null) rawText = file.text;
-    saveError = null;
+
   }
 
   function toggleSection(id: string): void {
@@ -184,7 +185,7 @@
     if (file === null || selectedPath === null || !dirty || saving || invalid) return;
     const path = selectedPath;
     saving = true;
-    saveError = null;
+
     try {
       if (effectiveMode === "raw") await saveModConfigText(gameId, profileId, path, rawText);
       else if (config !== null) await saveModConfigEntries(gameId, profileId, path, collectEdits(config, changes));
@@ -192,7 +193,7 @@
       showToast(t("Configurazione salvata.", $language), "success");
       await Promise.all([openFile(path), refreshFiles()]);
     } catch (reason) {
-      if (!disposed) saveError = describeModdingError(toMessage(reason), $language);
+      if (!disposed) showModdingFailure(reason, $language);
     } finally {
       saving = false;
     }
@@ -200,18 +201,18 @@
 
   async function openExternally(): Promise<void> {
     if (selectedPath === null) return;
-    actionError = null;
+
     try {
       await openModConfigFile(gameId, profileId, selectedPath);
     } catch (reason) {
-      actionError = describeModdingError(toMessage(reason), $language);
+      showModdingFailure(reason, $language);
     }
   }
 
   async function deleteSelected(): Promise<void> {
     if (selectedPath === null || deleting) return;
     deleting = true;
-    deleteError = null;
+
     try {
       await deleteModConfigFile(gameId, profileId, selectedPath);
       if (disposed) return;
@@ -223,7 +224,7 @@
       showToast(t("File eliminato.", $language), "success");
       await loadFiles(false);
     } catch (reason) {
-      if (!disposed) deleteError = describeModdingError(toMessage(reason), $language);
+      if (!disposed) showModdingFailure(reason, $language);
     } finally {
       deleting = false;
     }
@@ -234,7 +235,7 @@
       const result = await listModConfigFiles(gameId, profileId);
       if (!disposed) files = result;
     } catch (reason) {
-      console.warn("Could not refresh mod config file list", reason);
+      if (!disposed) showModdingFailure(reason, $language, () => { if (!disposed) void refreshFiles(); });
     }
   }
 </script>
@@ -245,9 +246,7 @@
     <SelectField id="mod-config-sort" label={t("Ordina file", $language)} labelHidden value={sort} options={configSortOptions($language)} onChange={(value) => (sort = value)} />
     {#if listLoading && files.length === 0}
       <div class="flex items-center gap-3 p-3 text-sm text-legio-fg" role="status"><Spinner />{t("Caricamento...", $language)}</div>
-    {:else if listError !== null}
-      <ErrorBanner message={listError} onRetry={() => void loadFiles(selectedPath === null)} />
-    {:else if files.length === 0}
+    {:else if !listFailed && files.length === 0}
       <p class="p-3 text-sm text-legio-fg-muted">{t("Nessun file di configurazione.", $language)}</p>
     {:else if filtered.length === 0}
       <p class="p-3 text-sm text-legio-fg-muted">{t("Nessun file corrisponde al filtro.", $language)}</p>
@@ -279,7 +278,7 @@
   <section class="flex min-h-80 min-w-0 flex-1 flex-col overflow-hidden rounded-panel legio-glass lg:min-h-0" aria-label={t("Editor di configurazione", $language)}>
     {#if listLoading && files.length === 0}
       <div class="flex flex-1 items-center justify-center gap-3 text-sm text-legio-fg" role="status"><Spinner />{t("Caricamento...", $language)}</div>
-    {:else if !listLoading && listError === null && files.length === 0}
+    {:else if !listLoading && !listFailed && files.length === 0}
       <div class="flex flex-1 items-center justify-center p-6">
         <EmptyState
           icon="file-code"
@@ -309,20 +308,16 @@
         >
           <Icon name="folder-open" />
         </IconButton>
-        <IconButton variant="danger" label={t("Elimina file", $language)} title={t("Elimina file", $language)} disabled={saving} onClick={() => { deleteError = null; deleteOpen = true; }}>
+        <IconButton variant="danger" label={t("Elimina file", $language)} title={t("Elimina file", $language)} disabled={saving} onClick={() => { deleteOpen = true; }}>
           <Icon name="trash" />
         </IconButton>
         <Button label={t("Annulla modifiche", $language)} variant="secondary" size="sm" disabled={!dirty || saving} onClick={discard} />
         <Button label={saving ? t("Salvataggio...", $language) : t("Salva", $language)} size="sm" disabled={!dirty || saving || invalid} onClick={() => void save()} />
       </header>
 
-      {#if actionError !== null}<div class="px-4 pt-4"><ErrorBanner message={actionError} /></div>{/if}
-      {#if fileError !== null}
-        <div class="p-4"><ErrorBanner message={fileError} onRetry={() => void openFile(selectedPath ?? "")} /></div>
-      {:else if file === null || fileLoading}
+      {#if fileLoading}
         <div class="flex flex-1 items-center justify-center gap-3 text-sm text-legio-fg" role="status"><Spinner />{t("Caricamento...", $language)}</div>
-      {:else}
-        {#if saveError !== null}<div class="px-4 pt-4"><ErrorBanner message={saveError} /></div>{/if}
+      {:else if file !== null}
         {#if effectiveMode === "raw"}
           <div class="flex min-h-0 flex-1 p-4">
             <TextField
@@ -403,7 +398,6 @@
   confirmLabel={deleting ? t("Eliminazione...", $language) : t("Elimina", $language)}
   tone="danger"
   pending={deleting}
-  error={deleteError}
   onConfirm={() => void deleteSelected()}
   onClose={() => (deleteOpen = false)}
 />

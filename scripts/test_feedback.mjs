@@ -22,6 +22,7 @@ const mocks = {
 };
 const { load } = createModuleLoader(mocks);
 const notices = await import(await load("src/lib/stores/toast.ts"));
+const history = await import(await load("src/lib/stores/notifications.ts"));
 const settle = async () => {
   for (let index = 0; index < 6; index++) { await new Promise(resolve => setImmediate(resolve)); flushSync(); }
 };
@@ -93,6 +94,8 @@ test("an imported game with an icon warning closes the add dialog and reports su
 
 test("notifications remain dismissible while a modal is open and return outside after it closes", async () => {
   const popovers = new WeakSet();
+  const originalCss = globalThis.CSS;
+  globalThis.CSS = { supports: () => true };
   const query = document.querySelectorAll.bind(document);
   const matches = Element.prototype.matches;
   document.querySelectorAll = (selector) => query(selector === "dialog:modal" ? "dialog[open]" : selector);
@@ -111,7 +114,7 @@ test("notifications remain dismissible while a modal is open and return outside 
     const notice = document.querySelector(".legio-toast");
     assert.equal(notice.parentNode, dialog);
     assert.ok(popovers.has(notice));
-    notice.querySelector("button").click();
+    notice.querySelector('button[aria-label="Chiudi notifica"]').click();
     await settle();
     assert.equal(get(notices.toast).length, 0);
     notices.showToast("Saved", "success");
@@ -130,7 +133,24 @@ test("notifications remain dismissible while a modal is open and return outside 
     Element.prototype.matches = matches;
     delete HTMLElement.prototype.showPopover;
     delete HTMLElement.prototype.hidePopover;
+    globalThis.CSS = originalCss;
   }
+});
+
+test("each retry belongs to one history entry", async () => {
+  const calls = [];
+  const first = notices.showToast("Download failed", "error", { detail: "Offline", onRetry: () => calls.push(1) });
+  const second = notices.showToast("Download failed", "error", { detail: "Offline", onRetry: () => calls.push(2) });
+  try {
+    assert.notEqual(first, second);
+    assert.equal(history.retryNotification(first), true);
+    assert.deepEqual(get(notices.toast).map(notice => notice.entryId), [second]);
+    assert.equal(history.retryNotification(first), false);
+    get(notices.toast)[0].onRetry();
+    assert.deepEqual(calls, [1, 2]);
+    assert.equal(get(notices.toast).length, 0);
+    assert.equal(get(history.notifications).filter(entry => entry.id === first || entry.id === second).length, 2);
+  } finally { clearNotices(); }
 });
 
 test("icon button titles appear as a tooltip after a delay and hide on leave or Escape", async () => {

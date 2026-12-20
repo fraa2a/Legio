@@ -44,12 +44,32 @@ import {
   type ToggleOutcome,
   type UninstallOutcome,
 } from "../services/modding";
+import { language, t } from "../i18n";
+import { installNotice, launchNotice } from "../features/modding/modding-model";
+import { showModdingFailure, showModdingResult } from "../features/modding/modding-feedback";
+import { showToast } from "./toast";
 import { toMessage } from "../utils/errors";
 import { createResource } from "./resource";
 
 type Resource<T> = ReturnType<typeof createResource<T>>;
 
-export const moddableGames = createResource<ModdableGame[]>([], listModdableGames, (games) => games.length === 0);
+function modResource<T>(initial: T, load: () => Promise<T>, isEmpty?: (data: T) => boolean, tone: "error" | "warning" = "error"): Resource<T> {
+  const resource = createResource(initial, load, isEmpty);
+  let reported: string | null = null;
+  resource.subscribe(({ error, status }) => {
+    if (status === "ready" || status === "empty") reported = null;
+    if (error === null || error === reported) return;
+    reported = error;
+    showToast(error, tone, { persistent: true, onRetry: () => {
+      if (get(resource).error !== error) return;
+      reported = null;
+      void resource.reload();
+    } });
+  });
+  return resource;
+}
+
+export const moddableGames = modResource<ModdableGame[]>([], listModdableGames, (games) => games.length === 0);
 
 export const moddableGameById = derived(moddableGames, (state) => new Map(state.data.map((game) => [game.gameId, game])));
 
@@ -59,7 +79,7 @@ export function loadModdableGames(): Promise<void> {
   return status === "idle" || status === "error" ? moddableGames.load() : Promise.resolve();
 }
 
-export const ecosystemGames = createResource<EcosystemGameSummary[]>([], listEcosystemGames, (games) => games.length === 0);
+export const ecosystemGames = modResource<EcosystemGameSummary[]>([], listEcosystemGames, (games) => games.length === 0);
 
 function applyBinding(binding: GameModding): void {
   const { data } = get(moddableGames);
@@ -87,20 +107,55 @@ const launchResources = new Map<string, Resource<ModLaunchStatus | null>>();
 
 export function modProfiles(gameId: string): Resource<ModProfile[]> {
   return cached(profileResources, gameId, () =>
-    createResource<ModProfile[]>([], () => listModProfiles(gameId), (profiles) => profiles.length === 0));
+    modResource<ModProfile[]>([], () => listModProfiles(gameId), (profiles) => profiles.length === 0));
 }
 
 export function profileMods(profileId: string): Resource<ProfileMod[]> {
   return cached(modResources, profileId, () =>
-    createResource<ProfileMod[]>([], () => listProfileMods(profileId), (mods) => mods.length === 0));
+    modResource<ProfileMod[]>([], () => listProfileMods(profileId), (mods) => mods.length === 0));
 }
 
 export function modUpdates(profileId: string): Resource<ModUpdate[]> {
-  return cached(updateResources, profileId, () => createResource<ModUpdate[]>([], () => listModUpdates(profileId)));
+  return cached(updateResources, profileId, () => modResource<ModUpdate[]>([], () => listModUpdates(profileId)));
 }
 
 export function modLaunchStatus(gameId: string): Resource<ModLaunchStatus | null> {
-  return cached(launchResources, gameId, () => createResource<ModLaunchStatus | null>(null, () => getModLaunchStatus(gameId)));
+  return cached(launchResources, gameId, () => {
+    const resource = modResource<ModLaunchStatus | null>(null, () => getModLaunchStatus(gameId), undefined, "warning");
+    let reported: string | null = null;
+    resource.subscribe(({ status, data }) => {
+      if (status !== "ready") return;
+      const warning = launchNotice(data);
+      const profileId = data?.activeProfileId;
+      if (warning === "none" || profileId == null) {
+        reported = null;
+        return;
+      }
+      const key = warning === "launch-unsupported" ? warning : profileId;
+      if (reported === key) return;
+      reported = key;
+      if (warning === "launch-unsupported") {
+        showToast(t("Avvio con mod non disponibile"), "warning", {
+          detail: t("Legio non può caricare le mod di questo gioco su questo sistema, ad esempio per i giochi Linux nativi: il gioco partirà senza mod."),
+        });
+      } else {
+        showToast(t("BepInEx non è installato in questo profilo"), "warning", {
+          detail: t("Senza BepInEx il gioco non si avvia con questo profilo. Installalo, oppure scegli Vanilla per giocare senza mod."),
+          retryLabel: t("Installa BepInEx"),
+          onRetry: () => {
+            void import("./launch").then(async ({ launchStateByGame }) => {
+              const current = get(resource).data;
+              if (current?.activeProfileId !== profileId || launchNotice(current) !== "loader-missing"
+                || get(busyProfiles).has(profileId) || (get(launchStateByGame).get(gameId)?.status ?? "idle") !== "idle") return;
+              const result = await installLoader(gameId, profileId);
+              showModdingResult(installNotice(result, get(language)));
+            }).catch((error: unknown) => showModdingFailure(error, get(language)));
+          },
+        });
+      }
+    });
+    return resource;
+  });
 }
 
 export function loadOnce<T>(resource: Resource<T>): void {
@@ -271,6 +326,7 @@ function patchCatalog(ecosystemGameId: string, changes: Partial<CatalogState>): 
 }
 
 const catalogSyncs = new Map<string, Promise<void>>();
+const reportedCatalogErrors = new Map<string, string>();
 
 async function syncCatalog(ecosystemGameId: string, force: boolean): Promise<void> {
   patchCatalog(ecosystemGameId, { refreshing: true, error: null, progress: null });
@@ -280,9 +336,19 @@ async function syncCatalog(ecosystemGameId: string, force: boolean): Promise<voi
     if (previous?.syncedAt !== status.syncedAt) {
       for (const key of packageCache.keys()) if (key.startsWith(`${ecosystemGameId}:`)) packageCache.delete(key);
     }
+    reportedCatalogErrors.delete(ecosystemGameId);
     patchCatalog(ecosystemGameId, { status, refreshing: false, progress: null });
+    if (force) showToast(t("Catalogo mod aggiornato."), "success");
   } catch (error) {
-    patchCatalog(ecosystemGameId, { refreshing: false, error: toMessage(error), progress: null });
+    const detail = toMessage(error);
+    const stale = catalogFor(get(catalogState), ecosystemGameId).status !== null;
+    patchCatalog(ecosystemGameId, { refreshing: false, error: detail, progress: null });
+    if (!force && reportedCatalogErrors.get(ecosystemGameId) === detail) return;
+    reportedCatalogErrors.set(ecosystemGameId, detail);
+    showToast(stale ? t("Catalogo non aggiornato: {0}", undefined, [detail]) : detail, stale ? "warning" : "error", {
+      detail,
+      onRetry: () => { if (catalogFor(get(catalogState), ecosystemGameId).error === detail) void refreshCatalog(ecosystemGameId, true); },
+    });
   }
 }
 
@@ -299,7 +365,8 @@ export function refreshCatalog(ecosystemGameId: string, force: boolean): Promise
 export function ensureCatalog(ecosystemGameId: string): Promise<void> {
   const running = catalogSyncs.get(ecosystemGameId);
   if (running !== undefined) return running;
-  return catalogFor(get(catalogState), ecosystemGameId).status === null ? refreshCatalog(ecosystemGameId, false) : Promise.resolve();
+  const catalog = catalogFor(get(catalogState), ecosystemGameId);
+  return catalog.status === null ? refreshCatalog(ecosystemGameId, false) : Promise.resolve();
 }
 
 export function packageDetails(ecosystemGameId: string, fullName: string): Promise<PackageDetails | null> {
@@ -327,5 +394,6 @@ export function profilesOfGames(gameIds: readonly string[]): Readable<ReadonlyMa
 // The local catalog was deleted, so every community must sync again on its next visit.
 export function resetCatalogs(): void {
   packageCache.clear();
+  reportedCatalogErrors.clear();
   catalogState.set({});
 }
