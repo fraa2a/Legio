@@ -5,11 +5,12 @@
   import { importModProfileCode, importModProfileFile, type ProfileImportOutcome } from "../../services/mod-profile-exchange";
   import { cancelModInstall, observeCatalogProgress, observeInstallProgress, type CatalogProgress, type InstallProgress, type ModProfile } from "../../services/modding";
   import { moddableGameById, modProfiles, refreshCatalog, trackProfileImport } from "../../stores/modding";
+  import { showToast } from "../../stores/toast";
+  import { showModdingFailure } from "./modding-feedback";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
   import Callout from "../../components/ui/Callout.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
@@ -18,7 +19,6 @@
   import InstallProgressCard from "./InstallProgressCard.svelte";
   import { canStartImport, defaultTargetProfileId, fileNameOf, importTargetProfileId, normalizeProfileCode, profileCodeError, summarizeImport, type ImportSource, type ImportTarget } from "./mod-profile-exchange-model";
   import { catalogPercent, maxProfileNameLength, profileNameError } from "./modding-model";
-  import { describeModdingError } from "../../utils/modding-errors";
 
   let { open, gameId, activeProfileId, onClose, onImported }: {
     open: boolean;
@@ -35,12 +35,12 @@
   let target = $state<ImportTarget>("new");
   let targetProfileId = $state<string | null>(null);
   let pending = $state(false);
+  let codeTouched = $state(false);
+  let nameTouched = $state(false);
   let cancelling = $state(false);
-  let error = $state<string | null>(null);
-  let outcome = $state<ProfileImportOutcome | null>(null);
+  let completed = $state(false);
   let progress = $state<InstallProgress | null>(null);
   let catalogProgress = $state<CatalogProgress | null>(null);
-  let updated = $state(false);
   let operationId: string | null = null;
   let unlisteners: (() => void)[] = [];
 
@@ -59,7 +59,6 @@
   // The name is optional: left empty, the backend keeps the imported profile's own name.
   const nameError = $derived(name.trim().length === 0 ? null : profileNameError(name, $profiles.data, $language));
   const ready = $derived(canStartImport(source, path, code, nameError, target, targetProfileId));
-  const summary = $derived(outcome === null ? null : summarizeImport(outcome));
   // The catalog is refreshed before any install starts, so its progress shows only until the first install event.
   const refreshingCatalog = $derived(catalogProgress !== null && progress === null);
 
@@ -77,12 +76,12 @@
     target = "new";
     targetProfileId = defaultTargetProfileId($profiles.data, activeProfileId);
     pending = false;
+    codeTouched = false;
+    nameTouched = false;
     cancelling = false;
-    error = null;
-    outcome = null;
+    completed = false;
     progress = null;
     catalogProgress = null;
-    updated = false;
     operationId = null;
   }
 
@@ -100,20 +99,33 @@
       const picked = await pickModProfileFile();
       if (picked !== null) path = picked;
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(toMessage(reason), "error", { persistent: true });
     }
   }
 
+  function validateCode(): void {
+    codeTouched = true;
+    if (codeError !== null) showToast(codeError, "error");
+  }
+
+  function validateName(): void {
+    nameTouched = true;
+    if (nameError !== null) showToast(nameError, "error");
+  }
+
   async function startImport(): Promise<void> {
-    if (!ready || pending) return;
+    if (pending) return;
+    if (!ready) {
+      if (source === "code") validateCode();
+      if (target === "new") validateName();
+      return;
+    }
     const profileName = target === "new" && name.trim().length > 0 ? name.trim() : undefined;
     const targetId = importTargetProfileId(target, targetProfileId);
     pending = true;
     cancelling = false;
-    error = null;
     progress = null;
     catalogProgress = null;
-    updated = targetId !== undefined;
     const operation = crypto.randomUUID();
     operationId = operation;
     try {
@@ -122,12 +134,13 @@
       const result = await trackProfileImport(gameId, targetId, () => source === "file" && path !== null
         ? importModProfileFile(gameId, path, operation, profileName, targetId)
         : importModProfileCode(gameId, normalizeProfileCode(code) ?? code, operation, profileName, targetId));
-      outcome = result;
+      announceImport(result, targetId !== undefined);
+      completed = true;
       onImported(result.profile);
       // The import may have rebuilt the catalog; this only reads its new status.
       if (community !== null) void refreshCatalog(community, false);
     } catch (reason) {
-      if (!cancelling) error = describeModdingError(toMessage(reason), $language);
+      showModdingFailure(reason, $language);
     } finally {
       stopListening();
       pending = false;
@@ -142,40 +155,24 @@
       await cancelModInstall(progress.profileId);
     } catch (reason) {
       cancelling = false;
-      error = toMessage(reason);
+      showToast(toMessage(reason), "error", { persistent: true });
     }
+  }
+  function announceImport(result: ProfileImportOutcome, updated: boolean): void {
+    const { installed, missingPackages, skippedFiles, warnings } = summarizeImport(result);
+    const message = updated
+      ? t("Profilo \"{0}\" aggiornato: {1} mod installate.", $language, [result.profile.name, installed])
+      : t("Profilo \"{0}\" importato: {1} mod installate.", $language, [result.profile.name, installed]);
+    showToast(message, "success");
+    if (missingPackages.length > 0) showToast(t("Mod non trovate su Thunderstore", $language), "warning", { detail: [t("Queste mod non sono state installate perché non sono più disponibili.", $language), ...missingPackages].join("\n") });
+    if (skippedFiles.length > 0) showToast(t("File ignorati", $language), "warning", { detail: [t("Questi file del profilo non sono di un tipo consentito.", $language), ...skippedFiles].join("\n") });
+    if (warnings.length > 0) showToast(t("Avvisi", $language), "warning", { detail: warnings.join("\n") });
   }
 </script>
 
 <Dialog {open} title={t("Importa profilo", $language)} dismissible={!pending} {onClose}>
   {#snippet children(close)}
-    {#if summary !== null && outcome !== null}
-      <Callout
-        tone="success"
-        variant="inline"
-        message={updated
-          ? t("Profilo \"{0}\" aggiornato: {1} mod installate.", $language, [outcome.profile.name, summary.installed])
-          : t("Profilo \"{0}\" importato: {1} mod installate.", $language, [outcome.profile.name, summary.installed])}
-      />
-      {#if summary.missingPackages.length > 0}
-        <Callout
-          tone="warning"
-          title={t("Mod non trovate su Thunderstore", $language)}
-          message={t("Queste mod non sono state installate perché non sono più disponibili.", $language)}
-          items={summary.missingPackages}
-        />
-      {/if}
-      {#if summary.skippedFiles.length > 0}
-        <Callout
-          tone="warning"
-          title={t("File ignorati", $language)}
-          message={t("Questi file del profilo non sono di un tipo consentito.", $language)}
-          items={summary.skippedFiles}
-        />
-      {/if}
-      {#if summary.warnings.length > 0}
-        <Callout tone="warning" title={t("Avvisi", $language)} items={summary.warnings} />
-      {/if}
+    {#if completed}
       <div class="flex justify-end"><Button label={t("Chiudi", $language)} onClick={close} /></div>
     {:else if pending && refreshingCatalog && catalogProgress !== null}
       <section class="flex flex-wrap items-center gap-4 rounded-panel legio-glass p-4" aria-label={t("Aggiornamento del catalogo mod", $language)}>
@@ -197,7 +194,7 @@
           <Button label={t("Scegli file...", $language)} variant="secondary" onClick={() => void chooseFile()} />
         </div>
       {:else}
-        <TextField id="mod-profile-import-code" label={t("Codice del profilo", $language)} placeholder="123e4567-e89b-12d3-a456-426614174000" error={codeError} bind:value={code} />
+        <TextField id="mod-profile-import-code" label={t("Codice del profilo", $language)} placeholder="123e4567-e89b-12d3-a456-426614174000" aria-invalid={codeTouched && codeError !== null} onblur={validateCode} bind:value={code} />
       {/if}
       <SelectField id="mod-profile-import-target" label={t("Destinazione", $language)} options={targetOptions} value={target} onChange={(value) => (target = value)} />
       {#if target === "existing"}
@@ -215,15 +212,15 @@
           label={t("Nome del profilo (facoltativo)", $language)}
           placeholder={t("Usa il nome del profilo importato", $language)}
           hint={t("Al massimo {0} caratteri.", $language, [maxProfileNameLength])}
-          error={nameError}
+          aria-invalid={nameTouched && nameError !== null}
+          onblur={validateName}
           bind:value={name}
         />
       {/if}
       <Callout variant="inline" message={t("Le mod vengono installate nella versione indicata dal profilo. Se il catalogo mod del gioco manca o è incompleto, viene scaricato prima dell'import.", $language)} />
-      {#if error !== null}<ErrorBanner message={error} />{/if}
       <div class="flex justify-end gap-2">
         <Button label={t("Annulla", $language)} variant="secondary" onClick={close} />
-        <Button label={t("Importa", $language)} disabled={!ready} onClick={() => void startImport()} />
+        <Button label={t("Importa", $language)} disabled={(source === "file" ? path === null : code.trim() === "") || (target === "existing" && targetProfileId === null)} onClick={() => void startImport()} />
       </div>
     {/if}
   {/snippet}

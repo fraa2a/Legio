@@ -22,6 +22,7 @@ const mocks = {
 };
 const { load } = createModuleLoader(mocks);
 const notices = await import(await load("src/lib/stores/toast.ts"));
+const history = await import(await load("src/lib/stores/notifications.ts"));
 const settle = async () => {
   for (let index = 0; index < 6; index++) { await new Promise(resolve => setImmediate(resolve)); flushSync(); }
 };
@@ -93,11 +94,19 @@ test("an imported game with an icon warning closes the add dialog and reports su
 
 test("notifications remain dismissible while a modal is open and return outside after it closes", async () => {
   const popovers = new WeakSet();
+  const originalCss = globalThis.CSS;
+  globalThis.CSS = { supports: () => true };
   const query = document.querySelectorAll.bind(document);
   const matches = Element.prototype.matches;
   document.querySelectorAll = (selector) => query(selector === "dialog:modal" ? "dialog[open]" : selector);
-  Element.prototype.matches = function (selector) { return selector === ":popover-open" ? popovers.has(this) : matches.call(this, selector); };
-  HTMLElement.prototype.showPopover = function () { popovers.add(this); };
+  Element.prototype.matches = function (selector) {
+    if (selector === ":popover-open") return popovers.has(this) && this.isConnected;
+    return matches.call(this, selector === ":modal" ? "dialog[open]" : selector);
+  };
+  HTMLElement.prototype.showPopover = function () {
+    assert.ok(this.isConnected, "showPopover requires a connected element");
+    popovers.add(this);
+  };
   HTMLElement.prototype.hidePopover = function () { popovers.delete(this); };
   const dialog = document.createElement("dialog");
   dialog.setAttribute("open", "");
@@ -111,7 +120,7 @@ test("notifications remain dismissible while a modal is open and return outside 
     const notice = document.querySelector(".legio-toast");
     assert.equal(notice.parentNode, dialog);
     assert.ok(popovers.has(notice));
-    notice.querySelector("button").click();
+    notice.querySelector('button[aria-label="Chiudi notifica"]').click();
     await settle();
     assert.equal(get(notices.toast).length, 0);
     notices.showToast("Saved", "success");
@@ -122,6 +131,14 @@ test("notifications remain dismissible while a modal is open and return outside 
     notice.querySelector("button").click();
     await settle();
     assert.equal(get(notices.toast).length, 0);
+
+    dialog.setAttribute("open", "");
+    await settle();
+    assert.equal(notice.parentNode, dialog);
+    dialog.remove();
+    flushSync(() => notices.showToast("Saved during dialog removal", "success"));
+    assert.equal(notice.parentNode, target);
+    assert.ok(popovers.has(notice));
   } finally {
     await unmount(instance);
     clearNotices();
@@ -130,7 +147,87 @@ test("notifications remain dismissible while a modal is open and return outside 
     Element.prototype.matches = matches;
     delete HTMLElement.prototype.showPopover;
     delete HTMLElement.prototype.hidePopover;
+    globalThis.CSS = originalCss;
   }
+});
+
+test("each retry belongs to one history entry", async () => {
+  const calls = [];
+  const first = notices.showToast("Download failed", "error", { detail: "Offline", onRetry: () => calls.push(1) });
+  const second = notices.showToast("Download failed", "error", { detail: "Offline", onRetry: () => calls.push(2) });
+  try {
+    assert.notEqual(first, second);
+    assert.equal(history.retryNotification(first), true);
+    assert.deepEqual(get(notices.toast).map(notice => notice.entryId), [second]);
+    assert.equal(history.retryNotification(first), false);
+    get(notices.toast)[0].onRetry();
+    assert.deepEqual(calls, [1, 2]);
+    assert.equal(get(notices.toast).length, 0);
+    assert.equal(get(history.notifications).filter(entry => entry.id === first || entry.id === second).length, 2);
+  } finally { clearNotices(); }
+});
+
+test("a persisted failed download exposes copyable details without a toast", async () => {
+  const copied = [];
+  globalThis.feedbackClipboard = (text) => copied.push(text);
+  const { load } = createModuleLoader({
+    ...mocks,
+    "src/lib/features/downloads/DownloadCover.svelte": dataModule("export default () => {};"),
+    "src/lib/services/clipboard": dataModule("export const copyToClipboard = (text) => globalThis.feedbackClipboard(text);"),
+  });
+  const { notifications } = await import(await load("src/lib/stores/notifications.ts"));
+  const { default: DownloadList } = await import(await load("src/lib/features/downloads/DownloadList.svelte"));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const noop = () => {};
+  const instance = mount(DownloadList, { target, props: {
+    jobs: [{ id: "failed", name: "Game", status: "failed", error: "Mirror unavailable", releaseVersion: "1", sizeBytes: 0, downloadedBytes: 0, actions: {} }],
+    onPause: noop, onResume: noop, onRetry: noop, onCancel: noop, onRemove: noop,
+  } });
+  try {
+    await settle();
+    assert.deepEqual(get(notifications), []);
+    assert.doesNotMatch(target.textContent, /Mirror unavailable/);
+    [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Dettagli").click();
+    await settle();
+    assert.equal(target.querySelector("dialog[open] pre").textContent, "Mirror unavailable");
+    target.querySelector('button[aria-label="Copia l\'errore"]').click();
+    await settle();
+    assert.deepEqual(copied, ["Mirror unavailable"]);
+  } finally { await unmount(instance); target.remove(); delete globalThis.feedbackClipboard; }
+});
+
+test("closing the artwork panel invalidates its retry", async () => {
+  const acquisitions = [];
+  globalThis.feedbackArtwork = acquisitions;
+  const { load } = createModuleLoader({
+    ...mocks,
+    "src/lib/services/game-artwork": dataModule(storeImport + `
+      export const gameArtworkRevision = writable({});
+      export const acquireGameArtwork = (id, kind) => {
+        globalThis.feedbackArtwork.push([id, kind]);
+        return { ready: kind === "icon" ? Promise.reject(Error("Artwork unavailable")) : Promise.resolve(null), release() {} };
+      };
+      export const resetGameBanner = null, resetGameIcon = null, setGameBanner = null, setGameIcon = null;
+    `),
+    "src/lib/services/dialog": dataModule("export const pickGameArtworkFile = null;"),
+    "src/lib/services/steam-details": dataModule("export const refreshSteamImages = null;"),
+    "src/lib/stores/steam-details": dataModule("export const loadSteamDetails = null;"),
+    "src/lib/features/library/SteamGridDbPicker.svelte": dataModule("export default () => {};"),
+  });
+  const { notifications, retryNotification } = await import(await load("src/lib/stores/notifications.ts"));
+  const { default: GameArtworkPanel } = await import(await load("src/lib/features/library/GameArtworkPanel.svelte"));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(GameArtworkPanel, { target, props: { game: { id: "game", name: "Game", steamAppId: null } } });
+  await settle();
+  const [failure] = get(notifications);
+  await unmount(instance);
+  try {
+    assert.equal(failure.message, "Artwork unavailable");
+    assert.equal(retryNotification(failure.id), false);
+    assert.deepEqual(acquisitions, [["game", "icon"], ["game", "banner"]]);
+  } finally { target.remove(); delete globalThis.feedbackArtwork; }
 });
 
 test("icon button titles appear as a tooltip after a delay and hide on leave or Escape", async () => {

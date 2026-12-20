@@ -52,6 +52,7 @@
     } catch (cause) {
       hasKey = true;
       error = toMessage(cause);
+      showToast(t("Impossibile caricare le immagini", $language), "error", { detail: error, onRetry: () => void start() });
       return;
     }
     if (hasKey && !destroyed) await search();
@@ -70,7 +71,10 @@
       images = [];
       if (sgdbGameId !== null) await loadImages(current);
     } catch (cause) {
-      if (!destroyed && current === request) error = toMessage(cause);
+      if (!destroyed && current === request) {
+        error = toMessage(cause);
+        showToast(t("Impossibile caricare le immagini", $language), "error", { detail: error, onRetry: () => void search() });
+      }
     } finally {
       if (!destroyed && current === request) loading = false;
     }
@@ -84,7 +88,11 @@
       const found = await listSteamGridDbArtwork(Number(sgdbGameId), tab);
       if (!destroyed && current === request) images = found;
     } catch (cause) {
-      if (!destroyed && current === request) { error = toMessage(cause); images = []; }
+      if (!destroyed && current === request) {
+        error = toMessage(cause);
+        images = [];
+        showToast(t("Impossibile caricare le immagini", $language), "error", { detail: error, onRetry: () => void loadImages() });
+      }
     } finally {
       if (!destroyed && current === request) loading = false;
     }
@@ -100,7 +108,7 @@
       showToast(t("Immagine salvata.", $language), "success");
       onClose();
     } catch (cause) {
-      if (!destroyed) error = toMessage(cause);
+      if (!destroyed) showToast(toMessage(cause), "error", { persistent: true });
     } finally {
       if (!destroyed) applying = false;
     }
@@ -127,9 +135,7 @@
           {#each [0, 1, 2, 3, 4, 5] as slot (slot)}<Skeleton class="aspect-video w-full" />{/each}
         </div>
       {:else if view === "error"}
-        <EmptyState icon="warning" title={t("Impossibile caricare le immagini", $language)} description={error ?? ""}>
-          <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void (games.length === 0 ? search() : loadImages())} />
-        </EmptyState>
+        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void (games.length === 0 ? start() : loadImages())} />
       {:else if view === "no-games"}
         <EmptyState icon="search" title={t("Nessun gioco trovato", $language)} description={t("Prova con un nome diverso.", $language)} />
       {:else if view === "no-images"}

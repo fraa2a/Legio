@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { defaultSettings, settings, updateSettings } from "../../stores/settings";
   import { toMessage } from "../../utils/errors";
@@ -6,22 +7,19 @@
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import { isNetworkSwitchOn, networkDestinations, networkSwitchChange, type NetworkDestination } from "./network-destinations";
 
   let saving = $state(false);
-  let error = $state<string | null>(null);
 
   const kindLabel = { essential: "Necessario", "on-demand": "Solo se usi la funzione" } as const;
 
   async function change(destination: NetworkDestination, enabled: boolean): Promise<void> {
     if (!destination.switch) return;
     saving = true;
-    error = null;
     try {
       await updateSettings(networkSwitchChange(destination.switch, enabled));
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(t("Impossibile salvare le impostazioni.", $language), "error", { detail: toMessage(cause) });
     } finally {
       saving = false;
     }
@@ -30,7 +28,6 @@
 
 <section class="flex flex-col gap-rhythm-group">
   <p class="text-sm text-legio-fg">{t("Ecco gli indirizzi che Legio contatta e perché. Legio non invia telemetria né statistiche d'uso.", $language)}</p>
-  {#if error}<ErrorBanner message={error} />{/if}
   {#each networkDestinations as destination (destination.id)}
     <SettingsGroup icon="globe" title={t(destination.name, $language)}>
       <SettingsRow label={t(destination.purpose, $language)} description={t(destination.hosts, $language)}>

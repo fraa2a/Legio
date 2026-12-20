@@ -8,7 +8,6 @@
   import Toggle from "../../components/ui/Toggle.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import TextField from "../../components/ui/TextField.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import { compatibilityRunnerLabel } from "../../services/game-settings";
   import { onboarding, startOnboarding, changeOnboarding, changeCompatibility, chooseOnboardingDirectory, completeOnboarding, endOnboardingPreview } from "../../stores/onboarding";
   import { appInfo } from "../../stores/app-info";
@@ -41,7 +40,6 @@
       <h1 tabindex="-1" id="onboarding-title" class="mt-2 text-2xl font-semibold text-legio-fg">{t(steps[step], $language)}</h1>
       <p class="mt-2 text-sm text-legio-fg-muted">{t("Potrai cambiare tutte queste scelte nelle impostazioni.", $language)}</p>
     </header>
-    {#if $onboarding.error}<ErrorBanner message={$onboarding.error} />{/if}
     {#if $onboarding.draft}
       {#if stepName === "Benvenuto in Legio"}
         <p class="text-sm text-legio-fg">{t("Configuriamo insieme le impostazioni principali del launcher.", $language)}</p>
@@ -85,7 +83,6 @@
           </div>
           <Toggle label={t("Log di debug", $language)} checked={$onboarding.compatibility.debugLogging} onChange={(checked) => changeCompatibility({ debugLogging: checked })} />
         {/if}
-        {#each $onboarding.diagnostics as diagnostic (diagnostic)}<p class="text-sm text-legio-fg-muted">{diagnostic}</p>{/each}
         {#if !$onboarding.loading && $onboarding.runners.length === 0}<p class="text-sm text-legio-fg-muted">{t("Nessun runner rilevato. Installa Proton tramite Steam o Wine per avviare giochi Windows.", $language)}</p>{/if}
       {:else if stepName === "Importa da altri launcher"}
         <LauncherImportStep />

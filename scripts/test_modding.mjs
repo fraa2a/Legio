@@ -154,7 +154,9 @@ test("installed mods toggle, update and uninstall with a dependents warning", as
     assert.ok(dialog.textContent.includes("Addon"), "the confirmation lists installed dependents");
     button(dialog, "Disinstalla").click(); await settle();
     assert.deepEqual(calls.find(([command]) => command === "uninstall_profile_mod"), ["uninstall_profile_mod", { profileId: "p", fullName: "A-Core" }]);
-    assert.ok(target.textContent.includes("Core disinstallata. Queste mod dipendono da essa"));
+    const { notifications } = await import(await load("src/lib/stores/notifications.ts"));
+    assert.ok(get(notifications).some(entry => entry.message.includes("Core disinstallata. Queste mod dipendono da essa") && entry.detail === "Addon"));
+    assert.ok(!target.textContent.includes("Core disinstallata"));
   } finally { await view.destroy(); delete globalThis.installedInvoke; }
 });
 
@@ -177,9 +179,9 @@ async function installedFixture(initial, calls, extra = {}) {
     if (command === "install_mods") return { installed: ["Gone-Missing-1.0.0"], skipped: [], warnings: [] };
     throw new Error(`unexpected ${command}`);
   });
-  return () => render(load, "src/lib/features/modding/InstalledModsList.svelte", {
+  return async () => ({ ...await render(load, "src/lib/features/modding/InstalledModsList.svelte", {
     gameId: "g", ecosystemGameId: "lethal-company", profile: { id: "p", gameId: "g", name: "Main", createdAt: 0 }, locked: false, busy: false, tabs: { tabs: [], active: null, recent: [] }, onTabsChange() {}, onBrowse() {},
-  });
+  }), history: (await import(await load("src/lib/stores/notifications.ts"))).notifications });
 }
 
 test("toggles send the cascade choice to the backend", async () => {
@@ -226,8 +228,9 @@ test("enable all and disable all report the mods that failed", async () => {
     const target = view.target;
     button(target, "Disattiva tutte").click(); await settle();
     assert.deepEqual(calls.find(([command]) => command === "set_all_profile_mods_enabled"), ["set_all_profile_mods_enabled", { profileId: "p", enabled: false }]);
-    assert.ok(target.textContent.includes("Mod disattivate: 1. Alcune non sono state disattivate:"));
-    assert.ok(target.textContent.includes("Top: Chiudi il gioco prima di modificarne l'installazione."));
+    assert.ok(get(view.history).some(entry => entry.message === "Mod disattivate: 1. Alcune non sono state disattivate:"
+      && entry.detail === "Top: Chiudi il gioco prima di modificarne l'installazione."));
+    assert.ok(!target.textContent.includes("Alcune non sono state disattivate"));
     assert.equal(button(target, "Disattiva tutte").disabled, true, "nothing is left enabled");
     assert.equal(button(target, "Attiva tutte").disabled, false);
   } finally { await view.destroy(); delete globalThis.installedExtraInvoke; }

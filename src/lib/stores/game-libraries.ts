@@ -4,8 +4,10 @@ import { pickGameDirectory } from "../services/dialog";
 import { addGameLibrary, listGameLibraries, onLibraryRemovalProgress, removeGameLibrary, type GameLibrary, type LibraryRemovalOutcome } from "../services/game-libraries";
 import { games } from "./games";
 import { createResource } from "./resource";
+import { notifyLibraryLoad } from "./library-notices";
 
 export const gameLibraries = createResource<GameLibrary[]>([], listGameLibraries);
+notifyLibraryLoad(gameLibraries, "Impossibile caricare le librerie dei giochi.");
 
 export type LibraryRemoval = { kind: "uninstall" } | { kind: "move"; target: GameLibrary };
 

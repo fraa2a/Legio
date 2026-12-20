@@ -1,12 +1,11 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { tick } from "svelte";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import Badge from "../../components/ui/Badge.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Pagination from "../../components/ui/Pagination.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import type { Settings } from "../../services/local-state";
   import { cancelCatalogSearch, catalog, loadCatalogPage, retryCatalogSearch, runCatalogSearch } from "../../stores/catalog";
   import { settings, updateSettings } from "../../stores/settings";
@@ -15,7 +14,7 @@
   import { storeQuery } from "../../stores/library-ui";
   import { activeSection, openStoreGame, selectedStoreGame } from "../../stores/navigation";
   import { showTitleBarContent } from "../../stores/title-bar";
-  import { refreshSource, sourceRefreshError, source } from "../../stores/source";
+  import { source } from "../../stores/source";
   import StoreGameDetail from "./StoreGameDetail.svelte";
   import StoreFilterMenu from "./StoreFilterMenu.svelte";
   import StoreGameCard from "./StoreGameCard.svelte";
@@ -34,7 +33,6 @@
   const options = $derived({ sort: $settings.data.storeSort, availability: $settings.data.storeAvailability });
   const onPage = $derived($activeSection === "store" && $selectedStoreGame === null);
   let savingFilter = $state(false);
-  let filterError = $state<string | null>(null);
   let listElement: HTMLDivElement | undefined = $state();
   let scrollPage: HTMLElement | null = null;
   let listScrollTop = 0;
@@ -67,11 +65,10 @@
 
   async function saveFilter(changes: Partial<Settings>): Promise<void> {
     savingFilter = true;
-    filterError = null;
     try {
       await updateSettings(changes);
     } catch (error) {
-      filterError = toMessage(error);
+      showToast(t("Impossibile salvare i filtri dello store.", $language), "error", { detail: toMessage(error) });
     } finally {
       savingFilter = false;
     }
@@ -117,24 +114,6 @@
   <StoreGameDetail storeGame={$selectedStoreGame} />
 {:else}
   <div bind:this={listElement} class="flex min-h-full flex-col gap-4">
-    {#if $sourceRefreshError}
-      <ErrorBanner
-        message={t("Impossibile aggiornare le sorgenti.", $language)}
-        detail={$sourceRefreshError}
-        onRetry={() => void refreshSource()}
-        retryLabel={t("Riprova", $language)}
-      />
-    {/if}
-    {#if filterError !== null}<ErrorBanner message={filterError} />{/if}
-
-    {#if $source.data.warning}<Callout tone="warning" message={$source.data.warning} />{/if}
-
-    {#if $catalog.error && $catalog.status !== "error"}
-      <ErrorBanner message={$catalog.error}
-        onRetry={retryCatalogSearch}
-        retryLabel={t("Riprova", $language)} />
-    {/if}
-
     {#if $catalog.results.length > 0 && ($catalog.refreshing || $source.data.stale)}
       <div class="flex flex-wrap items-center gap-3 text-xs text-legio-fg-subtle">
         {#if $catalog.refreshing}
@@ -154,9 +133,11 @@
       skeletonClass="h-28 sm:h-32"
       emptyIcon="search"
       {emptyMessage}
-      error={$catalog.error}
-      onRetry={retryCatalogSearch}
     />
+
+    {#if $catalog.status === "error" && $catalog.results.length === 0}
+      <Button variant="secondary" label={t("Riprova", $language)} onClick={retryCatalogSearch} />
+    {/if}
 
     {#if $catalog.status === "empty" && (trimmed || options.availability !== "all")}
       <div class="flex flex-wrap justify-center gap-3">

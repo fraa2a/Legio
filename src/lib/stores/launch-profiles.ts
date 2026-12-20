@@ -8,8 +8,10 @@ import {
   type LaunchProfiles,
 } from "../services/launch-profiles";
 import { createResource } from "./resource";
+import { notifyLibraryLoad } from "./library-notices";
 
 export const launchProfiles = createResource<LaunchProfiles>({ profiles: [], lastUsed: {} }, getLaunchProfiles);
+notifyLibraryLoad(launchProfiles, "Impossibile caricare i profili di avvio.");
 
 async function apply(task: Promise<LaunchProfiles>): Promise<void> {
   launchProfiles.set(await task);

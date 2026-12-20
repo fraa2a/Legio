@@ -3,7 +3,6 @@
   import { t, language } from "../../i18n";
   import type { LoadStatus } from "../../stores/resource";
   import EmptyState from "./EmptyState.svelte";
-  import ErrorBanner from "./ErrorBanner.svelte";
   import type { IconName } from "./Icon.svelte";
   import Skeleton from "./Skeleton.svelte";
   import Spinner from "./Spinner.svelte";
@@ -17,8 +16,6 @@
     skeletonClass = "h-24",
     emptyMessage,
     emptyIcon,
-    error,
-    onRetry,
   }: {
     status: LoadStatus;
     hasData?: boolean;
@@ -28,8 +25,6 @@
     skeletonClass?: string;
     emptyMessage?: string;
     emptyIcon?: IconName;
-    error: string | null;
-    onRetry?: () => void;
   } = $props();
 </script>
 
@@ -52,6 +47,4 @@
   </div>
 {:else if status === "empty" && emptyMessage}
   <EmptyState icon={emptyIcon} description={emptyMessage} />
-{:else if status === "error" && error !== null}
-  <ErrorBanner message={error} {onRetry} />
 {/if}

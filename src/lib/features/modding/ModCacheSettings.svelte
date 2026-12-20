@@ -3,7 +3,6 @@
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
@@ -14,27 +13,26 @@
   import { formatBytes } from "../../utils/format";
   import { cacheRows, clearedMessage, describeToolsError, type CacheRow } from "./mod-tools-model";
 
+  let loadFailed = $state(false);
   let usage = $state<ModCacheUsage | null>(null);
-  let loadError = $state<string | null>(null);
   let target = $state<CacheRow | null>(null);
   let clearing = $state(false);
-  let clearError = $state<string | null>(null);
 
   const rows = $derived(usage === null ? [] : cacheRows(usage, $language));
 
   async function loadUsage(): Promise<void> {
-    loadError = null;
+    loadFailed = false;
     try {
       usage = await getModCacheUsage();
     } catch (error) {
-      loadError = describeToolsError(toMessage(error), $language);
+      loadFailed = true;
+      showToast(describeToolsError(toMessage(error), $language), "error", { detail: toMessage(error), onRetry: () => void loadUsage() });
     }
   }
 
   onMount(() => void loadUsage());
 
   function ask(row: CacheRow): void {
-    clearError = null;
     target = row;
   }
 
@@ -42,7 +40,6 @@
     const row = target;
     if (row === null || clearing) return;
     clearing = true;
-    clearError = null;
     try {
       await clearModCache(row.kind);
       if (row.kind === "catalog") resetCatalogs();
@@ -50,7 +47,7 @@
       showToast(clearedMessage(row.kind, $language), "success");
       await loadUsage();
     } catch (error) {
-      clearError = describeToolsError(toMessage(error), $language);
+      showToast(describeToolsError(toMessage(error), $language), "error", { detail: toMessage(error) });
     } finally {
       clearing = false;
     }
@@ -58,9 +55,7 @@
 </script>
 
 <SettingsGroup icon="mods" title={t("Mod", $language)}>
-  {#if loadError !== null}
-    <ErrorBanner message={loadError} onRetry={() => void loadUsage()} retryLabel={t("Riprova", $language)} />
-  {:else}
+  {#if !loadFailed || usage !== null}
     {#each rows as row (row.kind)}
       <SettingsRow label="{row.title} · {formatBytes(row.bytes, $language)}" description={row.description}>
         <Button label={t("Elimina", $language)} variant="danger-soft" size="sm" disabled={row.bytes === 0} onClick={() => ask(row)} />
@@ -81,7 +76,6 @@
   confirmLabel={clearing ? t("Eliminazione...", $language) : t("Elimina", $language)}
   tone="danger"
   pending={clearing}
-  error={clearError}
   onConfirm={() => void confirm()}
   onClose={() => (target = null)}
 />

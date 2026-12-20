@@ -390,6 +390,7 @@ test("the theme group toggles the game accent and shares the look as a code, a l
   const copied = [];
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { copied.push(text); } } });
   const component = (await import(await load("src/lib/features/settings/ThemeSettings.svelte"))).default;
+  const { notifications } = await import(await load("src/lib/stores/notifications.ts"));
   const target = document.createElement("div"); document.body.append(target);
   const instance = mount(component, { target }); await settle();
   const button = label => [...document.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === label);
@@ -407,7 +408,10 @@ test("the theme group toggles the game accent and shares the look as a code, a l
     const field = document.querySelector("#theme-paste-code");
     field.value = "bad"; field.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     button("Applica").click(); await settle();
-    assert.match(document.body.textContent, /not a Legio theme code/);
+    assert.doesNotMatch(document.body.textContent, /not a Legio theme code/);
+    const [failure] = get(notifications);
+    assert.equal(failure.tone, "error");
+    assert.match(failure.detail, /not a Legio theme code/);
     assert.equal(get(previewStore).theme, "violet", "a rejected code changes nothing");
     field.value = "LT1.abc"; field.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     button("Applica").click(); await settle();

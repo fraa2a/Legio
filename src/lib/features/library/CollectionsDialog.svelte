@@ -1,9 +1,9 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import TextField from "../../components/ui/TextField.svelte";
@@ -14,7 +14,6 @@
   let { onClose }: { onClose: () => void } = $props();
 
   let pending = $state(false);
-  let error = $state<string | null>(null);
   let newName = $state("");
   let editingId = $state<string | null>(null);
   let editingName = $state("");
@@ -24,12 +23,11 @@
 
   async function run(task: () => Promise<void>): Promise<boolean> {
     pending = true;
-    error = null;
     try {
       await task();
       return true;
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
       return false;
     } finally {
       pending = false;
@@ -94,7 +92,6 @@
       <TextField id="new-collection" class="min-w-0 flex-1" label={t("Nuova raccolta", $language)} bind:value={newName} maxlength={maxCollectionNameLength} disabled={pending} />
       <Button type="submit" label={t("Crea", $language)} variant="secondary" disabled={pending || newName.trim() === ""} />
     </form>
-    {#if error !== null && !deleteOpen}<ErrorBanner message={error} />{/if}
     <div class="flex justify-end">
       <Button label={t("Fine", $language)} disabled={pending} onClick={dismiss} />
     </div>
@@ -109,8 +106,7 @@
     confirmLabel={t("Elimina", $language)}
     tone="danger"
     {pending}
-    {error}
     onConfirm={() => void confirmDelete()}
-    onClose={() => { deleteOpen = false; error = null; }}
+    onClose={() => { deleteOpen = false; }}
   />
 {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
@@ -15,9 +16,7 @@
   import { addLaunchProfile, copyLaunchProfile, launchProfiles, removeLaunchProfile, saveLaunchProfile } from "../../stores/launch-profiles";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import Panel from "../../components/ui/Panel.svelte";
@@ -47,8 +46,6 @@
   let editing = $state<string | "new" | null>(null);
   let draft = $state<ProfileDraft>(draftFromProfile(null));
   let saving = $state(false);
-  let formError = $state<string | null>(null);
-  let listError = $state<string | null>(null);
   let removeTarget = $state<LaunchProfile | null>(null);
   let removing = $state(false);
   let runners = $state<CompatibilityRunner[]>([]);
@@ -56,7 +53,6 @@
   let gameModeAvailable = $state(false);
   let mangohudAvailable = $state(false);
   let gamescopeAvailable = $state(false);
-  let environmentError = $state<string | null>(null);
 
   onMount(() => {
     let disposed = false;
@@ -72,7 +68,7 @@
         inheritedRunner = overrides.runnerPath ?? defaults.runnerPath ?? discovery.runners[0]?.path ?? "";
       })
       .catch((cause) => {
-        if (!disposed) environmentError = toMessage(cause);
+        if (!disposed) showToast(toMessage(cause), "warning", { persistent: true });
       });
     return () => { disposed = true; };
   });
@@ -87,7 +83,6 @@
 
   function startEditing(profile: LaunchProfile | null): void {
     draft = draftFromProfile(profile);
-    formError = null;
     editing = profile?.id ?? "new";
   }
 
@@ -99,7 +94,6 @@
   async function save(): Promise<void> {
     if (editing === null) return;
     saving = true;
-    formError = null;
     try {
       const nameError = profileNameError(draft.name, profiles, editing === "new" ? null : editing);
       if (nameError !== null) throw new Error(nameError);
@@ -108,31 +102,29 @@
       else await saveLaunchProfile(editing, draft.name, overrides);
       editing = null;
     } catch (cause) {
-      formError = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
     } finally {
       saving = false;
     }
   }
 
   async function duplicate(profile: LaunchProfile): Promise<void> {
-    listError = null;
     try {
       await copyLaunchProfile(profile.id, copyName(profile.name, profiles));
     } catch (cause) {
-      listError = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
     }
   }
 
   async function confirmRemove(): Promise<void> {
     if (removeTarget === null) return;
     removing = true;
-    listError = null;
     try {
       await removeLaunchProfile(removeTarget.id);
       if (editing === removeTarget.id) editing = null;
       removeTarget = null;
     } catch (cause) {
-      listError = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
       removeTarget = null;
     } finally {
       removing = false;
@@ -150,15 +142,10 @@
     {#if editing === null}
       <Button label={t("Nuovo profilo", $language)} variant="secondary" disabled={atLimit} onClick={() => startEditing(null)}>
         <Icon name="plus" />
+        {#if atLimit}<span class="sr-only">{t("Hai raggiunto il limite di {0} profili per gioco.", $language, [maxProfilesPerGame])}</span>{/if}
       </Button>
     {/if}
   {/snippet}
-
-  {#if $launchProfiles.status === "error"}
-    <ErrorBanner message={$launchProfiles.error ?? ""} onRetry={() => void launchProfiles.reload()} retryLabel={t("Riprova", $language)} />
-  {/if}
-  {#if listError !== null}<ErrorBanner message={listError} />{/if}
-  {#if environmentError !== null}<ErrorBanner message={environmentError} tone="warning" />{/if}
 
   {#if editing === null}
     {#if profiles.length === 0}
@@ -172,13 +159,12 @@
               <p class="truncate text-xs text-legio-fg-muted">{summary(profile)}</p>
             </div>
             <IconButton label={t("Modifica {0}", $language, [profile.name])} title={t("Modifica", $language)} onClick={() => startEditing(profile)}><Icon name="pencil" /></IconButton>
-            <IconButton label={t("Duplica {0}", $language, [profile.name])} title={t("Duplica", $language)} disabled={atLimit} onClick={() => void duplicate(profile)}><Icon name="copy" /></IconButton>
+            <IconButton label={t("Duplica {0}", $language, [profile.name])} title={atLimit ? t("Hai raggiunto il limite di {0} profili per gioco.", $language, [maxProfilesPerGame]) : t("Duplica", $language)} disabled={atLimit} onClick={() => void duplicate(profile)}><Icon name="copy" /></IconButton>
             <IconButton label={t("Elimina {0}", $language, [profile.name])} title={t("Elimina", $language)} variant="danger" onClick={() => (removeTarget = profile)}><Icon name="trash" /></IconButton>
           </li>
         {/each}
       </ul>
     {/if}
-    {#if atLimit}<Callout tone="info" variant="inline" message={t("Hai raggiunto il limite di {0} profili per gioco.", $language, [String(maxProfilesPerGame)])} />{/if}
   {:else}
     <div class="flex flex-col gap-4">
       <TextField id="launch-profile-name" label={t("Nome del profilo", $language)} bind:value={draft.name} maxlength={maxProfileNameLength} placeholder={t("Ad esempio Finestra", $language)} disabled={saving} />
@@ -209,7 +195,6 @@
         </div>
       {/if}
 
-      {#if formError !== null}<ErrorBanner message={formError} />{/if}
       <div class="flex flex-wrap gap-2">
         <Button label={saving ? t("Salvataggio...", $language) : t("Salva profilo", $language)} disabled={saving} onClick={() => void save()} />
         <Button label={t("Annulla", $language)} variant="secondary" disabled={saving} onClick={() => (editing = null)} />

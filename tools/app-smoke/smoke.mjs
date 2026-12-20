@@ -194,10 +194,21 @@ class Driver {
     await this.session.sendKeys(field, text);
   }
 
-  async assertNoErrorBanner(context) {
-    const message = await this.run("const scope = openDialog() ?? document; const alert = [...scope.querySelectorAll('[role=alert]')].find(visible); return alert === undefined ? null : nameOf(alert);");
-    // CI runners have no Secret Service provider, so the app reports the missing keychain by design.
-    if (message !== null && !message.startsWith("No system keychain is available")) throw new Error(`${context} shows an error: ${message}`);
+  async assertNoUnexpectedError(context) {
+    const alerts = await this.run("const scope = openDialog() ?? document; return [...scope.querySelectorAll('[role=alert]')].filter(visible);");
+    for (const alert of alerts) {
+      const message = await this.run("return nameOf(arguments[0]);", alert);
+      // The runner has no Secret Service provider. Verify the actual detail before allowing this error.
+      if (message.startsWith("Could not check the SteamGridDB key.")) {
+        await this.run(`arguments[0].querySelector('button[aria-expanded="false"]')?.click();`, alert);
+        const detail = await this.run("return arguments[0].querySelector('pre')?.textContent;", alert);
+        if (detail?.startsWith("No system keychain is available")) {
+          await this.run(`arguments[0].querySelector('button[aria-label="Dismiss notification"]')?.click();`, alert);
+          continue;
+        }
+      }
+      throw new Error(`${context} shows an error: ${message}`);
+    }
   }
 
   // Screenshots can return the previous frame, so wait for transitions and fresh frames first.
@@ -272,7 +283,7 @@ async function completeOnboarding(driver) {
   for (let step = 0; step < 8; step++) {
     const last = await driver.run("return findButton('Start playing', null) !== null;");
     if (last) break;
-    await driver.assertNoErrorBanner(`Onboarding step ${step + 1}`);
+    await driver.assertNoUnexpectedError(`Onboarding step ${step + 1}`);
     await driver.clickButton("Continue");
   }
   await driver.clickButton("Start playing", { timeout: 60000 });
@@ -299,8 +310,14 @@ async function addFixtureGame(driver, executable) {
   await driver.waitFor("the dialog to close", "return openDialog() === null;");
   await driver.run("window.__legioSmokeDialogPath = undefined;");
   await driver.waitFor("the game in the library", "return findButton(arguments[0], 'main') !== null;", { args: [`Details for ${GAME_NAME}`] });
-  await driver.clickButton("Dismiss notification", { scope: "body" });
-  await driver.waitFor("the notification to close", "return findButton('Dismiss notification', 'body') === null;");
+  const addedNotice = `const notice = [...document.querySelectorAll('.legio-toast [role="status"]')]
+    .find((item) => item.querySelector('p')?.textContent === arguments[0]);`;
+  const message = "Game added to the library.";
+  const dismiss = await driver.waitFor("the game added notification",
+    `${addedNotice} return notice?.querySelector('button[aria-label="Dismiss notification"]') ?? null;`,
+    { args: [message] });
+  await driver.session.click(dismiss);
+  await driver.waitFor("the game added notification to close", `${addedNotice} return notice === undefined;`, { args: [message] });
 }
 
 async function checkSettings(driver) {
@@ -312,7 +329,7 @@ async function checkSettings(driver) {
     await driver.waitFor(`settings category "${category}"`,
       "return findButton(arguments[0], 'dialog[open] nav')?.getAttribute('aria-current') === 'page';", { args: [category] });
     await delay(500);
-    await driver.assertNoErrorBanner(`Settings category "${category}"`);
+    await driver.assertNoUnexpectedError(`Settings category "${category}"`);
     if (index === 0) await driver.capture("settings");
     await driver.capture(`settings-${String(index + 1).padStart(2, "0")}`);
   }
@@ -424,13 +441,13 @@ async function main() {
       await driver.clickButton(`Details for ${GAME_NAME}`, { scope: "main" });
       await driver.waitFor("the game page", "return document.querySelector('h1')?.textContent.includes(arguments[0]) === true;", { args: [GAME_NAME] });
       await delay(1000);
-      await driver.assertNoErrorBanner("Game page");
+      await driver.assertNoUnexpectedError("Game page");
       await driver.capture("game");
     });
     await step("capture home", async () => {
       await openSection(driver, "Home");
       await delay(1000);
-      await driver.assertNoErrorBanner("Home");
+      await driver.assertNoUnexpectedError("Home");
       await driver.capture("home");
     });
     await step("capture store", async () => {

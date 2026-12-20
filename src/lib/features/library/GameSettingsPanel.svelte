@@ -1,4 +1,10 @@
+<script module lang="ts">
+  const reportedRunnerDiagnostics = new WeakSet<string[]>();
+</script>
+
 <script lang="ts">
+  import { libraryLoadFailure } from "../../stores/library-notices";
+  import { showToast } from "../../stores/toast";
   import { mapToText, parseMap } from "../../services/launch-fields";
   import { isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
   import { t, language } from "../../i18n";
@@ -21,12 +27,10 @@
   import { usesCompatibilityRunner } from "../../services/game-settings";
   import Button from "../../components/ui/Button.svelte";
   import RadioCard from "../../components/ui/RadioCard.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import LinuxPerformanceFields from "./LinuxPerformanceFields.svelte";
   import { createAutosave } from "../../services/autosave.svelte.js";
   import { toMessage } from "../../utils/errors";
@@ -43,7 +47,6 @@
   let onlineFixDetected = $state(false);
   let defaults = $state<CompatibilityDefaults | null>(null);
   let runners = $state<{ kind: string; name: string; version: string; path: string }[]>([]);
-  let runnerDiagnostics = $state<string[]>([]);
   let gameModeAvailable = $state(false);
   let gamescopeAvailable = $state(false);
   let mangohudAvailable = $state(false);
@@ -58,7 +61,6 @@
   let loading = $state(true);
   let saving = $state(false);
   let loadError = $state<string | null>(null);
-  let saveError = $state<string | null>(null);
   let baseline = $state<string | null>(null);
   let failedSnapshot: string | null = null;
   let disposed = false;
@@ -101,13 +103,20 @@
     },
   });
 
+  const reportLoadFailure = libraryLoadFailure("Impossibile caricare le impostazioni di avvio.", retryLoad);
+
+  async function retryLoad(): Promise<void> {
+    if ($appInfo.status === "error") await appInfo.reload();
+    await load();
+  }
+
   async function load(): Promise<void> {
     loading = true;
     loadError = null;
-    saveError = null;
     if ($appInfo.status === "idle" || $appInfo.status === "loading") await appInfo.load();
     if ($appInfo.status === "error") {
       loadError = $appInfo.error;
+      reportLoadFailure(loadError);
       loading = false;
       return;
     }
@@ -133,7 +142,11 @@
       else if (loadError === null) loadError = toMessage(defaultsResult.reason);
       if (runnersResult.status === "fulfilled") {
         runners = runnersResult.value.runners;
-        runnerDiagnostics = runnersResult.value.diagnostics;
+        const diagnostics = runnersResult.value.diagnostics;
+        if (diagnostics.length > 0 && !reportedRunnerDiagnostics.has(diagnostics)) {
+          reportedRunnerDiagnostics.add(diagnostics);
+          showToast(t("Rilevamento runner", $language), "warning", { detail: diagnostics.join("\n") });
+        }
         gameModeAvailable = runnersResult.value.gameModeAvailable;
         gamescopeAvailable = runnersResult.value.gamescopeAvailable;
         mangohudAvailable = runnersResult.value.mangohudAvailable;
@@ -152,6 +165,7 @@
         loadError = toMessage(error);
       }
     }
+    reportLoadFailure(loadError);
     if (loadError === null) baseline = currentSnapshot;
     loading = false;
   }
@@ -172,7 +186,7 @@
       const path = await pickGameDirectory(overrides.prefixPath, t("Seleziona la cartella del prefix", $language));
       if (path !== null) setOverride("prefixPath", path);
     } catch (error) {
-      saveError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     }
   }
 
@@ -239,7 +253,6 @@
   ): Promise<void> {
     const { overrides: draft, argumentsBefore: before, argumentsAfter: after, environmentText: environment, dllOverridesText: dll, wrapperText: wrapper } = values;
     saving = true;
-    saveError = null;
     try {
       if (draft.prefixPath !== null && draft.prefixPath.trim().length === 0) {
         throw new Error(t("Seleziona una cartella per il prefix personalizzato.", $language));
@@ -258,14 +271,13 @@
       failedSnapshot = null;
     } catch (error) {
       failedSnapshot = snapshot;
-      saveError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       saving = false;
     }
   }
 
   function resetCompatibility(): void {
-    saveError = null;
     overrides = structuredClone(emptyGameCompatibilityOverrides);
     argumentsBefore = "";
     argumentsAfter = "";
@@ -280,7 +292,6 @@
   ): Promise<void> {
     const { nativeArguments: argumentsText, nativeWorkingDirectory: workingDirectory, nativeEnvironmentText: environmentText } = values;
     saving = true;
-    saveError = null;
     try {
       const updated = await saveNativeLaunchConfig(game.id, {
         arguments: parseLaunchArguments(argumentsText),
@@ -297,7 +308,7 @@
       failedSnapshot = null;
     } catch (error) {
       failedSnapshot = snapshot;
-      saveError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       saving = false;
     }
@@ -308,7 +319,7 @@
   {#if loading}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Caricamento delle impostazioni di avvio...", $language)}</p>
   {:else if loadError !== null}
-    <ErrorBanner message={loadError} onRetry={() => void load()} />
+    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void retryLoad()} />
   {:else if compatibilityGame && section === "locations"}
     <p class="text-sm text-legio-fg-muted">{t("Il prefix predefinito è una cartella distinta per questo gioco sotto la radice globale. Avvio con Steam usa lo stesso percorso.", $language)}</p>
     <div class="grid gap-4">
@@ -324,14 +335,10 @@
         <TextField id="game-compat-working-directory" label={t("Cartella di lavoro", $language)} value={overrides.workingDirectory ?? ""} disabled={overrides.workingDirectory === null} placeholder={t("Predefinita: cartella dell'eseguibile", $language)} oninput={(value) => setOverride("workingDirectory", value)} />
       </div>
     </div>
-    {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
   {:else if compatibilityGame && section === "compatibility"}
     <Toggle label={t("Avvio con Steam", $language)} checked={overrides.launchViaSteam ?? (game.steamAppId !== null)} onChange={(checked) => setOverride("launchViaSteam", checked)} />
     <p class="text-xs text-legio-fg-subtle">{t("Avvia Steam e il gioco con Proton usando il prefix della sezione Posizioni. Runtime e overlay vengono applicati automaticamente quando disponibili.", $language)}</p>
     <p class="text-sm text-legio-fg-muted">{t("Ogni campo eredita il default globale finché il relativo override resta disattivato. Una lista o una mappa vuota cancella il valore ereditato.", $language)}</p>
-    {#if runnerDiagnostics.length > 0}
-      <Callout tone="warning" title={t("Rilevamento runner", $language)} items={runnerDiagnostics} />
-    {/if}
     <div class="flex flex-col gap-2">
       <h3 class="text-sm font-semibold text-legio-fg">{t("Versione Proton", $language)}</h3>
       {#if runnerChoices.length === 0}
@@ -378,7 +385,6 @@
       <SelectField id="game-compat-debug" label={t("Log di debug", $language)} value={overrides.debugLogging === null ? "inherit" : String(overrides.debugLogging)} options={[{ value: "inherit", label: t("Eredita default", $language) }, { value: "true", label: t("Attivi", $language) }, { value: "false", label: t("Disattivi", $language) }]} onChange={setDebugLogging} />
     </div>
 
-    {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
     <div class="flex flex-wrap gap-2">
       <Button label={t("Ripristina default globali", $language)} variant="secondary" disabled={saving} onClick={resetCompatibility} />
     </div>
@@ -394,17 +400,14 @@
         <TextField id="arguments-after" label={t("Opzioni di avvio", $language)} value={argumentsAfter} disabled={overrides.argumentsAfter === null} placeholder="-windowed -novid" oninput={(value) => (argumentsAfter = value)} />
       </div>
     </div>
-    {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
   {:else if section === "launch"}
     <p class="text-sm text-legio-fg-muted">{t("Aggiungi argomenti di avvio. Racchiudi tra virgolette i valori che contengono spazi.", $language)}</p>
     <TextField id="native-arguments" label={t("Opzioni di avvio", $language)} value={nativeArguments} placeholder="-windowed -novid" oninput={(value) => (nativeArguments = value)} />
     <TextField id="native-environment" type="textarea" rows={4} label={t("Variabili ambiente", $language)} bind:value={nativeEnvironmentText} hint={t("Una voce KEY=VALUE per riga. Applicate solo all'avvio di questo gioco.", $language)} />
-    {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
   {:else}
     {#if section === "locations"}
       <p class="text-sm text-legio-fg-muted">{t("Imposta la cartella iniziale del processo per questo gioco.", $language)}</p>
       <TextField id="native-working-directory" label={t("Cartella di lavoro", $language)} value={nativeWorkingDirectory} placeholder={t("Cartella dell'eseguibile", $language)} oninput={(value) => (nativeWorkingDirectory = value)} />
-      {#if saveError !== null}<ErrorBanner message={saveError} />{/if}
     {:else}
       <p class="text-sm text-legio-fg-muted">{t("Le opzioni di compatibilità aggiuntive non sono disponibili per i runner nativi. Configura gli argomenti di avvio in Generali.", $language)}</p>
     {/if}

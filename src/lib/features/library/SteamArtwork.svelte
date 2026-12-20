@@ -1,5 +1,11 @@
+<script module lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+
+  const picturedCacheNotices = new SvelteMap<number, string>();
+</script>
+
 <script lang="ts">
-  import Callout from "../../components/ui/Callout.svelte";
+  import { showToast } from "../../stores/toast";
   import { artworkDemand } from "../../utils/artwork-demand";
   import { t, language } from "../../i18n";
   import type { Snippet } from "svelte";
@@ -68,6 +74,15 @@
   const candidateUrl = $derived(publishedImage?.url ?? (loadedRequest === request ? url : cached?.url ?? null));
   const visibleStale = $derived(publishedImage?.stale ?? stale);
   const visibleWarning = $derived(publishedImage ? publishedImage.cacheWarning : warning);
+  $effect(() => {
+    if (!caption || (!visibleStale && visibleWarning === null)) return;
+    const detail = visibleWarning ?? undefined;
+    const message = detail === undefined ? t("Immagine servita dalla cache locale.", $language) : t("Aggiornamento delle immagini Steam non riuscito.", $language);
+    if (picturedCacheNotices.get(steamAppId) === (detail ?? message)) return;
+    picturedCacheNotices.set(steamAppId, detail ?? message);
+    showToast(message, "warning", { detail });
+  });
+
   const displayedUrl = $derived(candidateUrl === failedUrl ? null : candidateUrl);
 
   function imageLoaded(event: Event): void {
@@ -131,8 +146,4 @@
   <div class="flex items-center justify-center rounded-control {className}">
     <span role="status" class="sr-only">{t("Caricamento immagine...", $language)}</span>
   </div>
-{/if}
-
-{#if caption && (visibleStale || visibleWarning !== null)}
-  <Callout tone="warning" variant="inline" class="mt-1" message={visibleWarning ?? t("Immagine servita dalla cache locale.", $language)} />
 {/if}

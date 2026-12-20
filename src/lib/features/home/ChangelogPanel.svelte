@@ -13,7 +13,6 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import Panel from "../../components/ui/Panel.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import RenderedMarkdown from "../../components/ui/RenderedMarkdown.svelte";
 
   let refreshing = $state(false);
@@ -52,10 +51,11 @@
     {:else if !enabled}
       <EmptyState icon="globe" title={t("Changelog disattivato", $language)} description={t("Si aggiorna insieme al controllo automatico degli aggiornamenti in Impostazioni, Privacy e rete.", $language)} />
     {:else if $changelog.status === "idle" || $changelog.status === "loading" || refreshing}
-      <StateBlock status="loading" error={null} loadingMessage={t("Caricamento del changelog...", $language)} />
+      <StateBlock status="loading" loadingMessage={t("Caricamento del changelog...", $language)} />
+    {:else if $changelog.data.warning || $changelog.error}
+      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void refresh()} />
     {:else}
       <p class="text-sm text-legio-fg-muted" role="status">{t("Nessuna versione disponibile.", $language)}</p>
     {/if}
-    {#if $changelog.data.warning || $changelog.error}<Callout tone="warning" variant="inline" class="mt-3" message={t("Non è stato possibile aggiornare il changelog. Le versioni salvate restano disponibili.", $language)} />{/if}
   </div>
 </Panel>

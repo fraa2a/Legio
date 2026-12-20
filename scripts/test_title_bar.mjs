@@ -98,19 +98,17 @@ test("toasts are recorded once and share their retry with the history", async ()
   assert.equal(get(history.notifications)[0].retry, null, "the history cannot retry what the toast already retried");
 });
 
-test("background downloads, updates and source failures enter the history", async () => {
+test("background download and update outcomes show a toast and enter history", async () => {
   const downloads = writable({ status: "idle", data: [], error: null });
   const updateState = writable({ version: null });
-  const sourceRefreshError = writable(null);
   const retried = [];
-  globalThis.notificationEvents = { downloadSnapshot: downloads, updateState, sourceRefreshError, retryJob: async id => { retried.push(id); }, refreshSource: async () => { retried.push("source"); } };
+  globalThis.notificationEvents = { downloadSnapshot: downloads, updateState, retryJob: async id => { retried.push(id); } };
   const { load } = createModuleLoader({
     "src/lib/i18n": i18n,
     "src/lib/stores/downloads": fromGlobal("notificationEvents", ["downloadSnapshot", "retryJob"]),
     "src/lib/stores/app-updater": fromGlobal("notificationEvents", ["updateState"]),
-    "src/lib/stores/source": fromGlobal("notificationEvents", ["sourceRefreshError", "refreshSource"]),
   });
-  const { notifications: history } = await notificationStores(load);
+  const { notifications: history, toast } = await notificationStores(load);
   const { startNotificationEvents } = await import(await load("src/lib/stores/notification-events.ts"));
   const stop = startNotificationEvents();
   try {
@@ -119,21 +117,22 @@ test("background downloads, updates and source failures enter the history", asyn
     assert.deepEqual(get(history.notifications), [], "outcomes from before the session are not replayed");
     downloads.set({ status: "ready", data: [job("a", "failed", "disk full"), job("b", "installed"), job("c", "failed", "old")], error: null });
     const failure = get(history.notifications)[0];
-    assert.deepEqual([failure.message, failure.tone], ["Download di A non riuscito: disk full", "error"]);
+    assert.deepEqual([failure.message, failure.tone, failure.detail], ["Download di A non riuscito.", "error", "disk full"]);
+    assert.equal(get(toast.toast).at(-1).detail, "disk full");
     downloads.set({ status: "ready", data: [job("a", "queued"), job("b", "installed")], error: null });
-    assert.equal(get(history.notifications)[0].retry, null, "a download retried elsewhere drops the retry");
+    history.retryNotification(failure.id);
+    assert.deepEqual(retried, [], "a download retried elsewhere cannot be retried from history");
     downloads.set({ status: "ready", data: [job("a", "installed"), job("b", "installed")], error: null });
     assert.equal(get(history.notifications)[0].message, "A installato.");
 
     updateState.set({ version: "2.0.0" });
     updateState.set({ version: "2.0.0" });
-    sourceRefreshError.set("timeout");
     const messages = get(history.notifications).map(entry => entry.message);
-    assert.deepEqual(messages.slice(0, 2), ["Aggiornamento delle sorgenti non riuscito: timeout", "Legio 2.0.0 disponibile."]);
-    assert.equal(history.retryNotification(get(history.notifications)[0].id), true);
-    assert.deepEqual(retried, ["source"]);
+    assert.deepEqual(messages.slice(0, 2), ["Legio 2.0.0 disponibile.", "A installato."]);
+    assert.equal(get(toast.toast).at(-1).message, "Legio 2.0.0 disponibile.");
   } finally {
     stop();
+    for (const notice of get(toast.toast)) toast.dismissToast(notice.id);
   }
 });
 

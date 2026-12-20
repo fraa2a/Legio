@@ -22,6 +22,8 @@ const mocks = {
 };
 const { load } = createModuleLoader(mocks);
 const setup = await import(await load("src/lib/stores/onboarding.ts"));
+const history = await import(await load("src/lib/stores/notifications.ts"));
+const latestNotice = () => get(history.notifications)[0];
 const prefs = { onboardingCompleted: false, theme: "system", language: "system", appearance: {}, downloadPath: null, launchOnSystemStart: false, launchMinimized: false, launchInLibrary: false, verifyVerifiedDownloads: true };
 
 test("Windows onboarding previews without writes and retries failed completion", async () => {
@@ -42,7 +44,7 @@ test("Windows onboarding previews without writes and retries failed completion",
   assert.equal(get(store).data.onboardingCompleted, false);
   await setup.completeOnboarding();
   assert.equal(get(store).data.onboardingCompleted, false);
-  assert.match(get(setup.onboarding).error, /save failed/);
+  assert.match(latestNotice().detail, /save failed/);
   fail = false;
   await setup.completeOnboarding();
   assert.equal(get(store).data.onboardingCompleted, true);
@@ -128,9 +130,11 @@ test("launcher import reports per-game results and keeps failures selected", asy
   assert.deepEqual(state.selected, ["c"]);
   assert.equal(state.importing, false);
   assert.equal(globalThis.setupReloads, 1);
+  assert.deepEqual(get(history.notifications).slice(0, 3).map(({ tone }) => tone), ["error", "info", "success"]);
+  assert.equal(latestNotice().detail, "nope");
   globalThis.setupInvoke = async () => { throw new Error("backend down"); };
   await api.runLauncherImport();
-  assert.match(get(api.launcherImport).error, /backend down/);
+  assert.match(latestNotice().detail, /backend down/);
   assert.equal(get(api.launcherImport).importing, false);
   api.resetLauncherImport();
 });

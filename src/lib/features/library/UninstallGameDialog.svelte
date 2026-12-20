@@ -15,28 +15,27 @@
   } = $props();
 
   let directory = $state<string | null>(null);
-  let error = $state<string | null>(null);
+  let checking = $state(true);
   let pending = $state(false);
 
   onMount(() => {
     let cancelled = false;
     void getGameUninstallTarget(game.id).then(
       value => { if (!cancelled) directory = value; },
-      cause => { if (!cancelled) error = toMessage(cause); },
-    );
+      cause => { if (!cancelled) showToast(toMessage(cause), "error", { persistent: true }); },
+    ).finally(() => { if (!cancelled) checking = false; });
     return () => { cancelled = true; };
   });
 
   async function confirm(): Promise<void> {
     if (pending || directory === null) return;
     pending = true;
-    error = null;
     try {
       const result = await uninstallGame(game.id, directory);
-      for (const warning of result?.warnings ?? []) showToast(warning, "info");
+      for (const warning of result?.warnings ?? []) showToast(warning, "warning");
       onRemoved(game);
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
     } finally {
       pending = false;
     }
@@ -50,14 +49,13 @@
   tone="danger"
   {pending}
   confirmDisabled={directory === null}
-  {error}
   onConfirm={() => void confirm()}
   {onClose}
 >
   {#if directory !== null}
     <p class="select-text break-all rounded-control bg-legio-fill p-3 font-mono text-xs text-legio-fg" data-selectable>{directory}</p>
     <Callout tone="danger" message={t("Verranno eliminati anche eventuali salvataggi e mod presenti in questa cartella. L'operazione non può essere annullata.", $language)} />
-  {:else if error === null}
+  {:else if checking}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Verifica della cartella del gioco...", $language)}</p>
   {/if}
   {#if pending}<p class="text-sm text-legio-fg-muted" role="status">{t("Disinstallazione in corso...", $language)}</p>{/if}

@@ -5,11 +5,11 @@
   import Callout from "../../components/ui/Callout.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import { ecosystemGames, loadOnce } from "../../stores/modding";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import { filterEcosystemGames } from "./modding-model";
 
@@ -34,7 +34,6 @@
   let query = $state("");
   let chosen = $state<string | null>(null);
   let pending = $state(false);
-  let error = $state<string | null>(null);
   let confirmingRebind = $state(false);
 
   const selectedId = $derived(chosen ?? currentId ?? suggestedId);
@@ -47,7 +46,6 @@
     if (!open) return;
     query = "";
     chosen = null;
-    error = null;
     confirmingRebind = false;
     loadOnce(ecosystemGames);
   });
@@ -60,14 +58,13 @@
 
   async function bind(ecosystemGameId: string): Promise<void> {
     pending = true;
-    error = null;
     try {
       await onSelect(ecosystemGameId);
       confirmingRebind = false;
       onClose();
     } catch (cause) {
       confirmingRebind = false;
-      error = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
     } finally {
       pending = false;
     }
@@ -85,8 +82,6 @@
         status={$ecosystemGames.status}
         hasData={$ecosystemGames.data.length > 0}
         loadingMessage={t("Caricamento dei giochi Thunderstore...", $language)}
-        error={$ecosystemGames.error}
-        onRetry={() => void ecosystemGames.reload()}
       />
       {#if $ecosystemGames.data.length > 0}
         {#if matches.length === 0}
@@ -111,7 +106,6 @@
       {#if selectedGame !== null && !selectedGame.supported}
         <Callout tone="warning" variant="inline" message={t("{0} usa un loader che Legio non supporta ancora: puoi collegarlo, ma non installare mod.", $language, [selectedGame.displayName])} />
       {/if}
-      {#if error !== null}<ErrorBanner message={error} />{/if}
       <div class="flex justify-end gap-2">
         <Button label={t("Annulla", $language)} variant="secondary" disabled={pending} onClick={close} />
         <Button

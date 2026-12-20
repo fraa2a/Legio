@@ -6,6 +6,7 @@
   import { phaseLabel, progressOf } from "../../features/downloads/downloads-model";
   import { currentDownload, pauseJob, resumeJob } from "../../stores/downloads";
   import { selectSection } from "../../stores/navigation";
+  import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import { formatBytes } from "../../utils/format";
   import CancelDownloadDialog from "../../features/downloads/CancelDownloadDialog.svelte";
@@ -23,7 +24,6 @@
 
   let { expanded }: { expanded: boolean } = $props();
 
-  let actionError = $state<string | null>(null);
   let busy = $state(false);
   let cancelTarget = $state<DownloadJob | null>(null);
 
@@ -73,12 +73,12 @@
 
   async function run(action: (id: string) => Promise<void>): Promise<void> {
     if (lead === null) return;
-    actionError = null;
+
     busy = true;
     try {
       await action(lead.id);
     } catch (error) {
-      actionError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       busy = false;
     }
@@ -134,9 +134,6 @@
         {/if}
       </div>
 
-      {#if actionError}
-        <p class="relative select-text text-xs text-legio-error" data-selectable role="alert">{actionError}</p>
-      {/if}
     </div>
   {:else}
     <button

@@ -2,7 +2,6 @@
   import { t, language } from "../../i18n";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon, { type IconName } from "../../components/ui/Icon.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
@@ -12,10 +11,9 @@
   import { openExternalLink } from "../../services/external-link";
   import { packageDetails } from "../../stores/modding";
   import type { LoadStatus } from "../../stores/resource";
-  import { toMessage } from "../../utils/errors";
+  import { showModdingFailure } from "./modding-feedback";
   import { formatBytes, formatDate, regionalLocale } from "../../utils/format";
   import { displayPackageId, formatCount, installedState, modKey, packageTitle, splitFullName, splitPackageId } from "./modding-model";
-  import { describeModdingError } from "../../utils/modding-errors";
   import { installActionLabel, splitModTags, versionChoices, type ModTab } from "./mod-panel-model";
   import Markdown from "../../components/ui/Markdown.svelte";
   import ModIcon from "./ModIcon.svelte";
@@ -46,19 +44,19 @@
 
   let details = $state<PackageDetails | null>(null);
   let loading = $state(true);
-  let error = $state<string | null>(null);
+  let loadFailed = $state(false);
   let chosenVersion = $state("");
   type ModTabView = PackageDocument | "dependencies";
   let view = $state<ModTabView>("readme");
   let documentStatus = $state<LoadStatus>("idle");
   let documentHtml = $state("");
-  let documentError = $state<string | null>(null);
   let documentAttempt = $state(0);
   // The tab object is replaced when its summary arrives; the name it shows never changes.
   const fullName = $derived(tab.fullName);
 
   $effect(() => {
     const name = fullName;
+    loadFailed = false;
     if (isLocal) {
       loading = false;
       return;
@@ -70,7 +68,7 @@
         details = value;
         if (value !== null) onSummary(value);
       },
-      (cause: unknown) => { if (!cancelled) error = describeModdingError(toMessage(cause), $language); },
+      (cause: unknown) => { if (!cancelled) { loadFailed = true; showModdingFailure(cause, $language); } },
     ).finally(() => { if (!cancelled) loading = false; });
     return () => { cancelled = true; };
   });
@@ -86,7 +84,6 @@
     let cancelled = false;
     documentStatus = "loading";
     documentHtml = "";
-    documentError = null;
     loadPackageDocument(name, number, kind).then(
       (html) => {
         if (cancelled) return;
@@ -95,7 +92,7 @@
       },
       (cause: unknown) => {
         if (cancelled) return;
-        documentError = describeModdingError(toMessage(cause), $language);
+        showModdingFailure(cause, $language, () => { if (!cancelled) documentAttempt++; });
         documentStatus = "error";
       },
     );
@@ -128,7 +125,7 @@
     try {
       await open();
     } catch (cause) {
-      error = describeModdingError(toMessage(cause), $language);
+      showModdingFailure(cause, $language);
     }
   }
 </script>
@@ -291,17 +288,14 @@
           skeletonClass="h-12"
           emptyIcon="file-code"
           emptyMessage={view === "readme" ? t("Nessun readme", $language) : t("Nessun changelog", $language)}
-          error={documentError}
-          onRetry={() => documentAttempt++}
         />
         {#if documentStatus === "ready"}
-          <Markdown class="rounded-control bg-legio-fill p-4" html={documentHtml} onError={(message) => (error = describeModdingError(message, $language))} />
+          <Markdown class="rounded-control bg-legio-fill p-4" html={documentHtml} onError={(message) => showModdingFailure(message, $language)} />
         {/if}
       {/if}
     </div>
-  {:else if !loading && error === null && !minimal}
+  {:else if !loading && !loadFailed && !minimal}
     <p class="text-sm text-legio-fg-muted">{t("Il pacchetto non è più nel catalogo. Aggiorna il catalogo e riprova.", $language)}</p>
   {/if}
 
-  {#if error !== null}<ErrorBanner message={error} />{/if}
 </div>

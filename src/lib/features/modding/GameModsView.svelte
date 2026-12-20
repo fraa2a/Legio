@@ -2,10 +2,8 @@
   import { onMount, untrack } from "svelte";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
@@ -170,10 +168,8 @@
 
 {#if game === null}
   <div class="flex h-full flex-col gap-4 overflow-y-auto">
-    {#if $moddableGames.status === "error"}
-      <ErrorBanner message={$moddableGames.error ?? ""} onRetry={() => void moddableGames.reload()} retryLabel={t("Riprova", $language)} />
-    {:else if $moddableGames.status === "loading" || $moddableGames.status === "idle"}
-      <StateBlock status="loading" loadingMessage={t("Caricamento...", $language)} error={null} />
+    {#if $moddableGames.status === "loading" || $moddableGames.status === "idle"}
+      <StateBlock status="loading" loadingMessage={t("Caricamento...", $language)} />
     {:else}
       <EmptyState icon="mods" title={t("Il gioco non è più disponibile.", $language)} />
     {/if}
@@ -181,10 +177,6 @@
 {:else}
   <!-- The page owns its scrolling: the lists and the config editor fill the window and scroll inside. -->
   <div class="flex h-full flex-col gap-4 {profile !== null ? '' : 'overflow-y-auto'}">
-    {#if controller.actionError !== null}<ErrorBanner message={controller.actionError} />{/if}
-    {#if $profiles.status === "error"}
-      <ErrorBanner message={$profiles.error ?? ""} onRetry={() => void profiles.reload()} retryLabel={t("Riprova", $language)} />
-    {/if}
 
     {#if gameState !== "ready"}
       <EmptyState
@@ -199,37 +191,10 @@
         {/if}
       </EmptyState>
     {:else if game.binding === null}
-      {#if controller.actionError === null}
-        <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} error={null} />
+      {#if !controller.autoBindFailed}
+        <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} />
       {/if}
     {:else}
-      {#if running}
-        <Callout tone="info" message={t("Il gioco è in esecuzione: chiudilo per installare, attivare o rimuovere mod e per cambiare profilo.", $language)} />
-      {/if}
-      {#if profile !== null && !profileActive}
-        {@const target = profile}
-        <Callout
-          tone="info"
-          title={t("Profilo non attivo", $language)}
-          message={t("Il gioco parte senza mod. Attiva questo profilo per avviarlo con le sue mod.", $language)}
-          onRetry={running || busy ? undefined : () => controller.requestProfile(target.id)}
-          retryLabel={t("Attiva profilo", $language)}
-        />
-      {:else if profile !== null && notice === "launch-unsupported"}
-        <Callout tone="warning" title={t("Avvio con mod non disponibile", $language)} message={t("Legio non può caricare le mod di questo gioco su questo sistema, ad esempio per i giochi Linux nativi: il gioco partirà senza mod.", $language)} />
-      {:else if profile !== null && notice === "loader-missing" && !busy}
-        {@const target = profile}
-        <Callout
-          tone="warning"
-          title={t("BepInEx non è installato in questo profilo", $language)}
-          message={t("Senza BepInEx il gioco non si avvia con questo profilo. Installalo, oppure scegli Vanilla per giocare senza mod.", $language)}
-          onRetry={running ? undefined : () => void controller.installBepInEx(target.id)}
-          retryLabel={t("Installa BepInEx", $language)}
-        />
-      {/if}
-      {#if $launchStatus.error !== null}
-        <ErrorBanner tone="warning" message={$launchStatus.error} onRetry={() => void launchStatus.reload()} retryLabel={t("Riprova", $language)} />
-      {/if}
 
       {#if busy}
         <InstallProgressCard {progress} cancelling={controller.cancelling} onCancel={() => void controller.cancel()} />
@@ -251,6 +216,18 @@
             onChange={controller.selectTab}
           />
         {/if}
+        {#if profile !== null && !profileActive}
+          {@const target = profile}
+          <span class="text-sm text-legio-fg-muted" title={t("Il gioco parte senza mod. Attiva questo profilo per avviarlo con le sue mod.", $language)}>{t("Profilo non attivo", $language)}</span>
+          <Button size="sm" variant="secondary" label={t("Attiva profilo", $language)} disabled={running || busy} onClick={() => controller.requestProfile(target.id)} />
+        {/if}
+        {#if running}
+          <span class="text-sm text-legio-fg-muted">{t("Il gioco è in esecuzione: chiudilo per installare, attivare o rimuovere mod e per cambiare profilo.", $language)}</span>
+        {/if}
+        {#if profile !== null && profileActive && notice === "loader-missing"}
+          {@const target = profile}
+          <Button size="sm" variant="secondary" label={t("Installa BepInEx", $language)} disabled={running || busy} onClick={() => void controller.installBepInEx(target.id)} />
+        {/if}
         <div class="ms-auto flex min-w-0 items-center gap-3 ps-2 text-sm text-legio-fg-muted">
           {#if profile !== null && controller.profileSize !== null}
             <span class="inline-flex shrink-0 items-center gap-1.5 tabular-nums" title={t("Spazio occupato dal profilo", $language)}>
@@ -268,7 +245,7 @@
       </div>
 
       {#if profile === null}
-        <StateBlock status={$profiles.status} loadingMessage={t("Caricamento dei profili...", $language)} error={null} />
+        <StateBlock status={$profiles.status} loadingMessage={t("Caricamento dei profili...", $language)} />
         {#if $profiles.status !== "loading" && $profiles.status !== "idle"}
           <EmptyState
             icon="mods"

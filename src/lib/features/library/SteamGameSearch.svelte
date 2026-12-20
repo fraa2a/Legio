@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { onDestroy } from "svelte";
   import { t, language } from "../../i18n";
   import { toMessage } from "../../utils/errors";
   import { cachedCatalogSearch, refreshCatalogCached, searchCatalog, type CatalogGame } from "../../services/catalog";
   import TextField from "../../components/ui/TextField.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
 
   let { id, value = $bindable(""), disabled = false, onSelect, onQueryChange }: {
     id: string;
@@ -16,7 +16,6 @@
 
   let searchResults = $state<CatalogGame[]>([]);
   let searchStatus = $state<"idle" | "loading" | "ready" | "empty" | "stale">("idle");
-  let searchError = $state<string | null>(null);
   let selecting = $state(false);
   let searchRequest = 0;
   let retry = $state(0);
@@ -37,7 +36,6 @@
     const query = value.trim();
     const request = ++searchRequest;
     searchResults = [];
-    searchError = null;
     if (query.length < 2) {
       searchStatus = "idle";
       return;
@@ -75,8 +73,8 @@
           searchStatus = "stale";
         } catch (error) {
           if (request !== searchRequest) return;
-          searchError = toMessage(error);
-          if (searchResults.length === 0) searchStatus = "empty";
+          showToast(t("Ricerca Steam non disponibile.", $language), "warning", { detail: toMessage(error) });
+          if (searchResults.length === 0) searchStatus = "stale";
         }
       })();
     }, 300);
@@ -93,10 +91,9 @@
     <button type="button" class="self-start rounded-control px-2 py-1 text-sm text-legio-fg-muted hover:text-legio-fg focus-visible:outline" onclick={() => { retry++; }}>
       {t("Riprova", $language)}
     </button>
-  {:else if searchStatus === "empty" && searchError === null}
+  {:else if searchStatus === "empty"}
     <p class="text-xs text-legio-fg-subtle">{t("Nessun risultato per questa ricerca.", $language)}</p>
   {/if}
-  {#if searchError !== null}<Callout tone="warning" variant="inline" message={t("Ricerca non disponibile: {0}", $language, [searchError])} />{/if}
   {#if searchResults.length > 0 && value.trim().length >= 2}
     <ul class="max-h-36 overflow-y-auto rounded-control border border-legio-line-subtle bg-legio-fill" aria-label={t("Risultati Steam", $language)}>
       {#each searchResults as result (result.steamAppId)}

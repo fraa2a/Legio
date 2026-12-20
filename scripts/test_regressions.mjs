@@ -60,6 +60,7 @@ test("resource set supersedes an invalidated pending read", async () => {
 
 test("saving one game preserves a concurrent library refresh in either order", async () => {
   const { load } = createModuleLoader({
+    "src/lib/i18n": localeUrl,
     "src/lib/utils/errors": errors,
     "src/lib/services/local-state": dataModule(`
       export const updateGame = () => globalThis.libraryRace.save.promise;
@@ -106,6 +107,7 @@ test("Steam refresh survives older success and failure without losing cached dat
   globalThis.legioDetailsMock = () => { const request = deferred(); pending.push(request); return request.promise; };
   const service = dataModule("export const getSteamDetails = (...args) => globalThis.legioDetailsMock(...args);");
   const { steamDetails, loadSteamDetails } = await loadModule("../src/lib/stores/steam-details.ts", {
+    "./library-notices": dataModule("export const libraryLoadFailure = () => () => {};"),
     "../services/steam-metadata": service, "../services/artwork-work": dataModule("export const isArtworkCancelled = () => false; export const createArtworkWork = () => ({ requestId: 'test', origin: 'visible', release() {} });"), "../utils/errors": errors,
   });
   const old = loadSteamDetails(42, "cache_or_fetch");
@@ -247,6 +249,7 @@ test("catalog requests the next remote page after local pages", async () => {
   };
   globalThis.legioSourceFixture = writable({ data: { manifest: null, stale: false } });
   const { load } = createModuleLoader({
+    "src/lib/i18n": dataModule("export const t = value => value;"),
     "src/lib/services/invoke": dataModule("export const invoke = (...args) => globalThis.legioCatalogMock(...args);"),
     "src/lib/utils/errors": errors,
     "src/lib/stores/source": dataModule("export const source = globalThis.legioSourceFixture;"),

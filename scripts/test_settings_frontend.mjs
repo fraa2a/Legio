@@ -26,7 +26,6 @@ const mocks = {
  'src/lib/services/dialog': d('export const pickGameDirectory=async()=>globalThis.frontendRepro.pickedDirectory??null;export const pickExecutableFile=async()=>null;'),
  'src/lib/features/settings/SourceSettings.svelte': empty,
  'src/lib/features/settings/LibrarySettings.svelte': empty,
- 'src/lib/components/ui/ErrorBanner.svelte': empty,
  'src/lib/stores/bootstrap': d('export const configureSteamScanInterval=()=>{};'),
  'src/lib/services/app-updater': d(storeImport + 'export const updateState=writable({});export const checkForAppUpdate=()=>{};export const installAppUpdate=()=>{};'),
  'src/lib/services/downloads': d(`

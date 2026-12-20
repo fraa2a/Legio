@@ -20,7 +20,6 @@
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import TextField from "../../components/ui/TextField.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import ToggleSetting from "../../components/ui/ToggleSetting.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
@@ -57,11 +56,9 @@
   let saving = $state(false);
   let adjusting = $state(false);
   let busy = $state(false);
-  let error = $state<string | null>(null);
   let customPanels = $state(false);
   let pasteOpen = $state(false);
   let pasteText = $state("");
-  let pasteError = $state<string | null>(null);
   let backgroundUrl = $state<string | null>(null);
   let disposed = false;
 
@@ -185,7 +182,6 @@
     const selectedAppearance = structuredClone($state.snapshot(draft));
     return autosave.run(async () => {
       saving = true;
-      error = null;
       try {
         await updateSettings({ theme: selectedTheme, appearance: selectedAppearance });
         baseline = snapshot;
@@ -193,7 +189,7 @@
         await cleanupBackgrounds();
       } catch (reason) {
         failedSnapshot = snapshot;
-        error = toMessage(reason);
+        showToast(t("Impossibile salvare l’aspetto.", $language), "error", { detail: toMessage(reason) });
       } finally {
         saving = false;
       }
@@ -202,13 +198,12 @@
 
   async function selectBackground(): Promise<void> {
     busy = true;
-    error = null;
     try {
       const id = await chooseBackground();
       if (!disposed && id !== null) draft.background = id;
       if (disposed) await cleanupBackgrounds();
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(t("Impossibile scegliere lo sfondo.", $language), "error", { detail: toMessage(reason) });
     } finally {
       busy = false;
     }
@@ -236,11 +231,10 @@
 
   async function exportProfile(): Promise<void> {
     busy = true;
-    error = null;
     try {
       if (await exportAppearance(theme, $state.snapshot(draft))) showToast(t("Aspetto esportato.", $language), "success");
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(t("Impossibile esportare l’aspetto.", $language), "error", { detail: toMessage(reason) });
     } finally {
       busy = false;
     }
@@ -254,13 +248,13 @@
 
   async function importProfile(): Promise<void> {
     busy = true;
-    error = null;
     try {
       const profile = await importAppearance();
       if (profile === null || disposed) return;
       applyProfile(profile);
+      showToast(t("Aspetto importato.", $language), "success");
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(t("Impossibile importare l’aspetto.", $language), "error", { detail: toMessage(reason) });
     } finally {
       busy = false;
     }
@@ -268,13 +262,12 @@
 
   async function copyThemeCode(asLink: boolean): Promise<void> {
     busy = true;
-    error = null;
     try {
       const code = await createThemeCode(theme, $state.snapshot(draft));
       await copyToClipboard(asLink ? "legio://theme?code=" + code : code);
       showToast(asLink ? t("Collegamento copiato.", $language) : t("Codice copiato.", $language), "success");
     } catch (reason) {
-      error = toMessage(reason);
+      showToast(t("Impossibile copiare il codice dell’aspetto.", $language), "error", { detail: toMessage(reason) });
     } finally {
       busy = false;
     }
@@ -282,15 +275,15 @@
 
   async function applyPastedCode(): Promise<void> {
     busy = true;
-    pasteError = null;
     try {
       const profile = await readThemeCode(pasteText);
       if (disposed) return;
       applyProfile(profile);
+      showToast(t("Aspetto importato.", $language), "success");
       pasteOpen = false;
       pasteText = "";
     } catch (reason) {
-      pasteError = toMessage(reason);
+      showToast(t("Impossibile leggere il codice dell’aspetto.", $language), "error", { detail: toMessage(reason) });
     } finally {
       busy = false;
     }
@@ -306,7 +299,6 @@
 />
 
 <section class="appearance-settings flex flex-col gap-rhythm-group">
-  {#if error}<ErrorBanner message={error} />{/if}
 
   <SettingsGroup title={t("Tema", $language)} icon="palette" collapsible>
     <fieldset disabled={busy} class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -424,7 +416,7 @@
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="secondary" label={t("Copia codice", $language)} disabled={busy} onClick={() => void copyThemeCode(false)} />
         <Button variant="secondary" label={t("Copia collegamento", $language)} disabled={busy} onClick={() => void copyThemeCode(true)} />
-        <Button variant="secondary" label={t("Incolla codice", $language)} disabled={busy} onClick={() => { pasteError = null; pasteOpen = true; }} />
+        <Button variant="secondary" label={t("Incolla codice", $language)} disabled={busy} onClick={() => { pasteOpen = true; }} />
       </div>
     </SettingsRow>
     <SettingsRow label={t("File dell'aspetto", $language)} description={t("Salva l'aspetto in un file o caricalo da un backup.", $language)}>
@@ -447,7 +439,6 @@
     confirmLabel={t("Applica", $language)}
     pending={busy}
     confirmDisabled={pasteText.trim() === ""}
-    error={pasteError}
     onConfirm={() => void applyPastedCode()}
     onClose={() => { pasteOpen = false; }}
   >

@@ -143,7 +143,12 @@ test("config editor saves only changed entries and resets values to their defaul
     typeInto(target.querySelector("#mod-config-line-4"), "99");
     await settle();
     assert.equal(buttonWith(target, "Salva").disabled, true, "an out of range number blocks saving");
-    assert.ok(target.textContent.includes("Il valore massimo è 10"));
+    const speed = target.querySelector("#mod-config-line-4");
+    assert.equal(speed.getAttribute("aria-invalid"), "true");
+    assert.equal(globalThis.extraToasts.length, 0);
+    speed.dispatchEvent(new Event("blur"));
+    assert.equal(globalThis.extraToasts[0][0], "Il valore massimo è 10");
+    assert.ok(!target.textContent.includes("Il valore massimo è 10"));
     typeInto(target.querySelector("#mod-config-line-4"), "1.5");
     await settle();
     assert.equal(buttonWith(target, "Salva").disabled, false);
@@ -155,7 +160,7 @@ test("config editor saves only changed entries and resets values to their defaul
       gameId: "g", profileId: "p", relativePath: "BepInEx.cfg",
       edits: [{ section: "General", key: "Enabled", value: "false", line: 2 }, { section: "General", key: "Greeting", value: "Hey", line: 5 }],
     });
-    assert.equal(globalThis.extraToasts.length, 1);
+    assert.equal(globalThis.extraToasts.at(-1)[1], "success");
     assert.equal(dirtyStates.at(-1), false, "the file is re-read after saving");
   } finally { await dispose(); }
 });
@@ -207,8 +212,12 @@ test("import dialog imports a code with progress, a summary and the new profile"
     await settle();
     typeInto(target.querySelector("#mod-profile-import-code"), "bad");
     await settle();
-    assert.equal(buttonWith(target, "Importa").disabled, true);
-    assert.ok(target.textContent.includes("Il codice deve avere il formato"));
+    assert.deepEqual(globalThis.extraToasts, []);
+    target.querySelector("#mod-profile-import-code").dispatchEvent(new Event("blur"));
+    await settle();
+    assert.equal(target.querySelector("#mod-profile-import-code").getAttribute("aria-invalid"), "true");
+    assert.match(globalThis.extraToasts[0][0], /Il codice deve avere il formato/);
+    assert.ok(!target.textContent.includes("Il codice deve avere il formato"));
     typeInto(target.querySelector("#mod-profile-import-code"), ` ${code.toUpperCase()} `);
     typeInto(target.querySelector("#mod-profile-import-name"), " Shared ");
     await settle();
@@ -241,9 +250,10 @@ test("import dialog imports a code with progress, a summary and the new profile"
     finish(outcome);
     await settle();
     assert.deepEqual(imported, [outcome.profile]);
-    assert.ok(target.textContent.includes('Profilo "Shared" importato: 2 mod installate.'));
-    assert.ok(target.textContent.includes("Gone-Mod-1.0.0"));
-    assert.ok(target.textContent.includes("x.exe"));
+    assert.ok(globalThis.extraToasts.some(([message, tone]) => message === 'Profilo "Shared" importato: 2 mod installate.' && tone === "success"));
+    assert.ok(globalThis.extraToasts.some(([, tone, options]) => tone === "warning" && options.detail.includes("Gone-Mod-1.0.0")));
+    assert.ok(globalThis.extraToasts.some(([, tone, options]) => tone === "warning" && options.detail.includes("x.exe")));
+    assert.ok(!target.textContent.includes("importato:"));
     assert.equal(globalThis.extraListeners.size, 0, "the progress listener is released");
   } finally { await dispose(); }
 });

@@ -6,7 +6,6 @@
   import Callout from "../../components/ui/Callout.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import Panel from "../../components/ui/Panel.svelte";
@@ -27,10 +26,10 @@
     updateMods,
   } from "../../stores/modding";
   import { showToast } from "../../stores/toast";
+  import { showModdingFailure, showModdingResult } from "./modding-feedback";
   import DisableDependentsDialog from "./DisableDependentsDialog.svelte";
   import {
     arrangeInstalledMods,
-    classifyModdingError,
     defaultInstalledFilters,
     dependencyIssueLabels,
     disabledPositionOptions,
@@ -43,7 +42,6 @@
     packageTitle,
     splitFullName,
     toggleNotice,
-    type ResultNotice,
   } from "./modding-model";
   import { openModTab, type ModTabs } from "./mod-panel-model";
   import { InstalledModDetailsCache } from "./installed-mod-details.svelte.js";
@@ -86,8 +84,6 @@
   const positionOptions = $derived(disabledPositionOptions($language));
 
   const detailCache = new InstalledModDetailsCache();
-  let actionError = $state<string | null>(null);
-  let notice = $state<ResultNotice | null>(null);
   let removeTarget = $state<ProfileMod | null>(null);
   let removing = $state(false);
   let disableTarget = $state<ProfileMod | null>(null);
@@ -107,14 +103,10 @@
   const disableDependents = $derived(disableTarget?.enabledDependents ?? []);
 
   function fail(error: unknown): void {
-    const failure = classifyModdingError(error, $language);
-    if (failure.kind === "cancelled") showToast(failure.message, "info");
-    else actionError = failure.message;
+    showModdingFailure(error, $language);
   }
 
   async function run(action: () => Promise<void>): Promise<void> {
-    actionError = null;
-    notice = null;
     try {
       await action();
     } catch (error) {
@@ -123,13 +115,12 @@
   }
 
   function showInstall(result: Awaited<ReturnType<typeof updateMods>>): void {
-    const next = installNotice(result, $language);
-    if (next.tone === "success" && next.items.length === 0) showToast(next.message, "success");
-    else notice = next;
+    showModdingResult(installNotice(result, $language));
   }
 
   async function switchMods(fullNames: string[], mode: ModSwitch): Promise<void> {
-    notice = toggleNotice(await setModsEnabled(gameId, profile.id, fullNames, mode), mode === "enable", $language);
+    const result = toggleNotice(await setModsEnabled(gameId, profile.id, fullNames, mode), mode === "enable", $language);
+    if (result !== null) showModdingResult(result);
   }
 
   const switchFromToggle = (fullNames: string[], mode: ModSwitch) => run(() => switchMods(fullNames, mode));
@@ -161,8 +152,11 @@
 
   const switchAll = (enabled: boolean) => run(async () => {
     const outcome = await setAllModsEnabled(gameId, profile.id, enabled);
-    notice = toggleNotice(outcome, enabled, $language);
-    if (notice !== null) return;
+    const result = toggleNotice(outcome, enabled, $language);
+    if (result !== null) {
+      showModdingResult(result);
+      return;
+    }
     const changed = outcome.changed.length;
     showToast(enabled ? t("Mod attivate: {0}.", $language, [changed]) : t("Mod disattivate: {0}.", $language, [changed]), "success");
   });
@@ -179,28 +173,26 @@
     const outcome = await importLocalArchive(gameId, profile.id, path);
     const name = packageTitle(splitFullName(outcome.installed.fullName).name);
     if (outcome.missingDependencies.length === 0) showToast(t("{0} importata.", $language, [name]), "success");
-    else notice = {
+    else showModdingResult({
       tone: "warning",
       message: t("{0} importata. Mancano alcune dipendenze: installale dal catalogo.", $language, [name]),
       items: outcome.missingDependencies.map(displayPackageId),
-    };
+    });
   });
 
   async function confirmRemove(): Promise<void> {
     const mod = removeTarget;
     if (mod === null) return;
     removing = true;
-    actionError = null;
-    notice = null;
     try {
       const outcome = await uninstallMod(gameId, profile.id, mod.fullName);
       const name = packageTitle(splitFullName(mod.fullName).name);
       if (outcome.dependents.length === 0) showToast(t("{0} disinstallata.", $language, [name]), "success");
-      else notice = {
+      else showModdingResult({
         tone: "warning",
         message: t("{0} disinstallata. Queste mod dipendono da essa e potrebbero non funzionare:", $language, [name]),
         items: outcome.dependents.map((fullName) => packageTitle(splitFullName(fullName).name)),
-      };
+      });
       removeTarget = null;
     } catch (error) {
       removeTarget = null;
@@ -222,10 +214,6 @@
   onInstall={(fullName, version) => void installVersion(fullName, version)}
 >
   <div class="flex flex-col gap-4">
-    {#if actionError !== null}<ErrorBanner message={actionError} />{/if}
-    {#if notice !== null}
-      <Callout tone={notice.tone} message={notice.message} items={notice.items} onDismiss={() => (notice = null)} />
-    {/if}
 
     <StateBlock
       status={$mods.status === "empty" ? "ready" : $mods.status}
@@ -233,8 +221,6 @@
       loadingMessage={t("Caricamento delle mod...", $language)}
       skeletonRows={3}
       skeletonClass="h-18"
-      error={$mods.error}
-      onRetry={() => void mods.reload()}
     />
 
     {#if $mods.status === "empty"}

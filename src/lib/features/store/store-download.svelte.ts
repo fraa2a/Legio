@@ -1,5 +1,6 @@
+import { showToast } from "../../stores/toast";
 import { get } from "svelte/store";
-import { language } from "../../i18n";
+import { t, language } from "../../i18n";
 import { forecastDownloadSpace } from "../../services/downloads";
 import type { SourceEntry } from "../../services/legio-source";
 import { queueJob } from "../../stores/downloads";
@@ -29,7 +30,6 @@ export class StoreDownload {
   libraryPickerOpen = $state(false);
   spaceCheck = $state<SpaceWarning | null>(null);
   pendingTrust = $state<PendingTrust | null>(null);
-  error = $state<string | null>(null);
   #libraryId: string | null = null;
   readonly #target: () => DownloadTarget;
 
@@ -66,6 +66,7 @@ export class StoreDownload {
     }
     if (warning !== null) {
       this.spaceCheck = warning;
+      showToast(warning.title, "warning", { detail: warning.details.join("\n") || undefined });
       return;
     }
     this.#confirmTrust();
@@ -93,12 +94,12 @@ export class StoreDownload {
   }
 
   async #start(entry: SourceEntry, acceptUnverified: boolean, preferredUri: string | null): Promise<void> {
-    this.error = null;
     this.queueing = true;
     try {
       await queueJob(this.#target().steamAppId, entry.download.url, entry.release.version, acceptUnverified, entry.sourceId, preferredUri, this.#libraryId, entry.id);
+      showToast(t("Download aggiunto alla coda."), "success");
     } catch (error) {
-      this.error = toMessage(error);
+      showToast(t("Impossibile accodare il download."), "error", { detail: toMessage(error) });
     } finally {
       this.queueing = false;
     }

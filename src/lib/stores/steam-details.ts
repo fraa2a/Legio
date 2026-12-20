@@ -8,6 +8,7 @@ import {
 import { toMessage } from "../utils/errors";
 import { createArtworkWork, isArtworkCancelled, type ArtworkWork } from "../services/artwork-work";
 import type { DetailsPolicy } from "../services/steam-metadata";
+import { libraryLoadFailure } from "./library-notices";
 import type { LoadStatus } from "./resource";
 
 export interface SteamDetailsState {
@@ -112,17 +113,41 @@ export function loadSteamDetails(
   return retainMetadata(task, consumer, !suppliedWork);
 }
 
-export function ensureSteamDetails(steamAppId: number): () => void {
+const detailFailures = new Map<number, ReturnType<typeof libraryLoadFailure>>();
+
+export async function loadSteamDetailsWithFeedback(
+  steamAppId: number,
+  policy: DetailsPolicy,
+  work?: ArtworkWork,
+): Promise<SteamDetailsResult> {
+  let report = detailFailures.get(steamAppId);
+  if (report === undefined) {
+    report = libraryLoadFailure("Impossibile caricare i dettagli Steam.", () =>
+      loadSteamDetailsWithFeedback(steamAppId, "force_refresh").catch(() => undefined));
+    detailFailures.set(steamAppId, report);
+  }
+  try {
+    const result = await loadSteamDetails(steamAppId, policy, work);
+    report(null);
+    return result;
+  } catch (cause) {
+    if (!isArtworkCancelled(cause) && !work?.signal?.aborted) report(toMessage(cause));
+    throw cause;
+  }
+}
+
+export function ensureSteamDetails(steamAppId: number, { notify = false } = {}): () => void {
   const existing = get(steamDetails)[steamAppId];
   if (existing !== undefined && (existing.status === "ready" || existing.status === "empty")) return () => {};
   const work = createArtworkWork("visible");
-  void loadSteamDetails(steamAppId, "cache_or_fetch", work).catch((error: unknown) => {
+  const load = notify ? loadSteamDetailsWithFeedback : loadSteamDetails;
+  void load(steamAppId, "cache_or_fetch", work).catch((error: unknown) => {
     if (!isArtworkCancelled(error)) console.error("Could not load Steam details", error);
   }).finally(() => work.release());
   return () => work.release();
 }
 
 export async function refreshSteamDetailsOnOpen(steamAppId: number, work: ArtworkWork): Promise<void> {
-  if (!get(steamDetails)[steamAppId]?.details) await loadSteamDetails(steamAppId, "cache_or_fetch", work);
-  await loadSteamDetails(steamAppId, "refresh_if_expired", work);
+  if (!get(steamDetails)[steamAppId]?.details) await loadSteamDetailsWithFeedback(steamAppId, "cache_or_fetch", work);
+  await loadSteamDetailsWithFeedback(steamAppId, "refresh_if_expired", work);
 }

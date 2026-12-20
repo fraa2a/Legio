@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     database::{Database, DatabaseState, database_error, required_name},
-    steam_local::{self, SteamScan},
+    steam_local::{self, SteamDiagnostic, SteamScan},
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -18,7 +18,7 @@ pub struct SteamImportResult {
     pub updated: usize,
     pub unchanged: usize,
     pub removed: usize,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<SteamDiagnostic>,
 }
 
 pub fn import_default_installations(state: &DatabaseState) -> Result<SteamImportResult, String> {

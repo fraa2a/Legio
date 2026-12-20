@@ -1,22 +1,19 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { onDestroy, onMount } from "svelte";
   import type { Game } from "../../services/local-state";
   import { getSteamLaunchConfig, saveSteamLaunchConfig } from "../../services/game-settings";
   import { toMessage } from "../../utils/errors";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import ResetSetting from "../../components/ui/ResetSetting.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import { formatLaunchArguments, parseLaunchArguments } from "../../utils/launch-arguments";
 
   let { game }: { game: Game } = $props();
   let argumentsText = $state("");
   let loading = $state(true);
   let saving = $state(false);
-  let error = $state<string | null>(null);
-  let saved = $state(false);
   let baseline = $state<string | null>(null);
   let failedValue: string | null = null;
   let savingTask: Promise<void> | null = null;
@@ -24,7 +21,7 @@
   onMount(() => {
     void getSteamLaunchConfig(game.id)
       .then((config) => { argumentsText = formatLaunchArguments(config.arguments); baseline = argumentsText; })
-      .catch((cause) => (error = toMessage(cause)))
+      .catch((cause) => { showToast(toMessage(cause), "error", { persistent: true }); })
       .finally(() => (loading = false));
   });
 
@@ -41,16 +38,14 @@
     const value = argumentsText;
     savingTask = (async () => {
       saving = true;
-      error = null;
-      saved = false;
       try {
         await saveSteamLaunchConfig(game.id, { arguments: parseLaunchArguments(value) });
         baseline = value;
         failedValue = null;
-        saved = true;
+        showToast(t("Salvato", $language), "success");
       } catch (cause) {
         failedValue = value;
-        error = toMessage(cause);
+        showToast(toMessage(cause), "error", { persistent: true });
       } finally {
         saving = false;
         savingTask = null;
@@ -61,7 +56,7 @@
 </script>
 
 <Panel title={t("Argomenti di avvio Steam", $language)}>
-  {#if error !== null}<ErrorBanner message={error} />{/if}
+
   <div class="flex items-end gap-2"><div class="min-w-0 flex-1"><TextField
     id="steam-launch-arguments"
     label={t("Opzioni di avvio", $language)}
@@ -74,6 +69,5 @@
   <p class="text-xs text-legio-fg-subtle">{t("Gli argomenti vengono passati a Steam quando avvii questo gioco da Legio.", $language)}</p>
   <div class="flex items-center gap-3">
     {#if saving}<span class="text-sm text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</span>{/if}
-    {#if saved}<Callout tone="success" variant="inline" message={t("Salvato", $language)} />{/if}
   </div>
 </Panel>

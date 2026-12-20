@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import { onDestroy, onMount, untrack } from "svelte";
   import type { Game } from "../../services/local-state";
@@ -11,11 +12,9 @@
   import Button from "../../components/ui/Button.svelte";
   import RefreshIcon from "../../components/ui/RefreshIcon.svelte";
   import ResetSetting from "../../components/ui/ResetSetting.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
 
   let { game }: { game: Game } = $props();
 
@@ -37,7 +36,6 @@
   // The parent remounts this panel per game, so the stored account is read once.
   let selection = $state(untrack(() => game.steamAccountId ?? noAccount));
   let pending = $state(false);
-  let actionError = $state<string | null>(null);
   let failedSelection: string | null = null;
 
   const selectedSteamId = $derived(selection === noAccount ? null : selection);
@@ -54,19 +52,17 @@
   onDestroy(() => { if (changed && !pending && selection !== failedSelection) void save(); });
 
   function refresh(): void {
-    actionError = null;
     void savedSteamAccounts.load();
   }
 
   async function save(): Promise<void> {
-    actionError = null;
     pending = true;
     try {
       await saveGameSteamAccount(game.id, selectedSteamId);
       failedSelection = null;
     } catch (error) {
       failedSelection = selection;
-      actionError = toMessage(error);
+      showToast(toMessage(error), "error", { persistent: true });
     } finally {
       pending = false;
     }
@@ -79,12 +75,10 @@
   {/snippet}
 
   <StateBlock
-    status={$savedSteamAccounts.status}
+    status={$savedSteamAccounts.status === "error" && accounts.length === 0 ? "empty" : $savedSteamAccounts.status}
     hasData={accounts.length > 0}
     loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
     emptyMessage={t("Nessun account Steam salvato trovato su questo dispositivo.", $language)}
-    error={$savedSteamAccounts.error}
-    onRetry={refresh}
   />
 
   <p class="text-sm text-legio-fg-muted">{t("L'account scelto viene applicato al prossimo avvio. Steam viene chiuso e riavviato quando serve per passare all'account salvato.", $language)}</p>
@@ -97,13 +91,7 @@
     disabled={pending || loading}
   /></div><ResetSetting label={t("Ripristina account Steam", $language)} disabled={pending || loading || selection === noAccount} onClick={() => { selection = noAccount; }} /></div>
 
-  {#if $savedSteamAccounts.data.diagnostics.length > 0}
-    <Callout tone="warning" items={$savedSteamAccounts.data.diagnostics} />
-  {/if}
 
-  {#if actionError !== null}
-    <ErrorBanner message={actionError} />
-  {/if}
 
   {#if pending}<p class="text-sm text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
 </Panel>

@@ -1,4 +1,11 @@
+<script lang="ts" module>
+  import { SvelteMap } from "svelte/reactivity";
+
+  const bannerFailures = new SvelteMap<string, string>();
+</script>
+
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import GameStatusBadges from "../library/GameStatusBadges.svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
@@ -7,13 +14,12 @@
   import { formatRelativeTime } from "../../utils/format";
   import { heroStats } from "./home-model";
   import { gameArtworkRevision, acquireGameArtwork } from "../../services/game-artwork";
-  import { ensureSteamDetails, loadSteamDetails, steamDetails } from "../../stores/steam-details";
+  import { ensureSteamDetails } from "../../stores/steam-details";
   import { abortGameLaunch, cancelPendingGameId, launchStateByGame, pendingGameId, playGame, stopGameProcess } from "../../stores/launch";
   import { openGame } from "../../stores/navigation";
   import { toMessage } from "../../utils/errors";
   import { markStartupCover } from "../../utils/startup-metrics";
   import Button from "../../components/ui/Button.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import GameLaunchControls from "../library/GameLaunchControls.svelte";
   import GameLogo from "../library/GameLogo.svelte";
@@ -22,14 +28,12 @@
   let { game, summary, onSettings }: { game: Game; summary: PlaytimeSummary; onSettings: () => void } = $props();
   const artworkGameId = $derived(game.id);
   const steamAppId = $derived(game.steamAppId);
-  const detailsState = $derived(steamAppId === null ? null : $steamDetails[steamAppId]);
   const launch = $derived($launchStateByGame.get(game.id));
   const status = $derived(launch?.status ?? "idle");
   const hasUpdate = $derived($gameUpdates.data.some((update) => update.gameId === game.id));
   let now = $state(Date.now());
   const stats = $derived(heroStats(summary, (time) => t("Ultima partita: {0}", $language, [formatRelativeTime(time, now, $language)])));
   let bannerUrl = $state<string | null>(null);
-  let artworkError = $state<string | null>(null);
 
   $effect(() => {
     const timer = setInterval(() => { now = Date.now(); }, 60000);
@@ -42,9 +46,17 @@
     const artwork = acquireGameArtwork(id, "banner");
     let cancelled = false;
     bannerUrl = artwork.url;
-    artworkError = null;
-    void artwork.ready.then((url) => { if (!cancelled) bannerUrl = url; },
-      (error: unknown) => { if (!cancelled) artworkError = toMessage(error); });
+    const title = game.name;
+    void artwork.ready.then((url) => {
+      if (cancelled) return;
+      bannerUrl = url;
+      bannerFailures.delete(id);
+    }, (error: unknown) => {
+      const detail = toMessage(error);
+      if (cancelled || bannerFailures.get(id) === detail) return;
+      bannerFailures.set(id, detail);
+      showToast(t("Impossibile caricare l’immagine di {0}.", undefined, [title]), "error", { detail });
+    });
     return () => { cancelled = true; artwork.release(); };
   });
 </script>
@@ -81,7 +93,3 @@
     <Button label={t("Impostazioni di {0}", $language, [game.name])} variant="overlay" size="hero" iconOnly onClick={onSettings}><Icon name="settings" size="xl" /></Button>
   </div>
 </section>
-{#if artworkError !== null}<ErrorBanner message={t("Immagine del gioco: {0}", $language, [artworkError])} />{/if}
-{#if detailsState?.error && steamAppId !== null}
-  <ErrorBanner message={t("Dettagli del gioco: {0}", $language, [detailsState.error])} onRetry={() => { if (steamAppId !== null) void loadSteamDetails(steamAppId, "cache_or_fetch").catch(() => undefined); }} />
-{/if}

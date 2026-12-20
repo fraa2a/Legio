@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
@@ -15,7 +15,6 @@
   let { name, gameIds, playStatus, onClose }: { name: string; gameIds: string[]; playStatus: PlayStatus; onClose: () => void } = $props();
 
   let pending = $state(false);
-  let error = $state<string | null>(null);
   let newName = $state("");
   const collections = $derived($libraryOrganization.data.collections);
   const selected = $derived.by(() => {
@@ -25,11 +24,10 @@
 
   async function run(task: () => Promise<void>): Promise<void> {
     pending = true;
-    error = null;
     try {
       await task();
     } catch (cause) {
-      error = toMessage(cause);
+      showToast(toMessage(cause), "error", { persistent: true });
     } finally {
       pending = false;
     }
@@ -72,7 +70,7 @@
       <TextField id="organize-new-collection" class="min-w-0 flex-1" label={t("Nuova raccolta", $language)} bind:value={newName} maxlength={maxCollectionNameLength} disabled={pending} />
       <Button type="submit" label={t("Crea", $language)} variant="secondary" disabled={pending || newName.trim() === ""} />
     </form>
-    {#if error !== null}<ErrorBanner message={error} />{/if}
+
     <div class="flex justify-end">
       <Button label={t("Fine", $language)} disabled={pending} onClick={dismiss} />
     </div>

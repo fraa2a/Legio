@@ -1,10 +1,7 @@
 <script lang="ts">
-  import { describeModdingError } from "../../utils/modding-errors";
   import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import { launchStateByGame } from "../../stores/launch";
@@ -20,11 +17,9 @@
     selectProfile,
   } from "../../stores/modding";
   import { openModManager } from "../../stores/navigation";
-  import { showToast } from "../../stores/toast";
-  import { toMessage } from "../../utils/errors";
+  import { showModdingFailure, showModdingResult } from "./modding-feedback";
   import {
     activeProfile,
-    classifyModdingError,
     installNotice,
     launchNotice,
     moddableGameState,
@@ -48,7 +43,6 @@
   const busy = $derived(profile !== null && $busyProfiles.has(profile.id));
   const loaderMissing = $derived(profile !== null && launchNotice($launchStatus.data) === "loader-missing");
 
-  let error = $state<string | null>(null);
   let pending = $state(false);
   let revision = $state(0);
 
@@ -66,11 +60,10 @@
 
   async function change(value: string): Promise<void> {
     pending = true;
-    error = null;
     try {
       await selectProfile(gameId, value === vanillaProfileValue ? null : value);
     } catch (cause) {
-      error = describeModdingError(toMessage(cause), $language);
+      showModdingFailure(cause, $language);
       revision++;
     } finally {
       pending = false;
@@ -79,14 +72,11 @@
 
   async function installBepInEx(profileId: string): Promise<void> {
     pending = true;
-    error = null;
     try {
       const result = installNotice(await installLoader(gameId, profileId), $language);
-      showToast(result.message, result.tone === "warning" ? "warning" : "success");
+      showModdingResult(result);
     } catch (cause) {
-      const failure = classifyModdingError(cause, $language);
-      if (failure.kind === "cancelled") showToast(failure.message, "info");
-      else error = failure.message;
+      showModdingFailure(cause, $language);
     } finally {
       pending = false;
     }
@@ -126,16 +116,9 @@
       {/if}
       {#if loaderMissing && profile !== null}
         {@const target = profile}
-        <Callout
-          tone="warning"
-          variant="inline"
-          message={t("Questo profilo non ha BepInEx: il gioco non si avvierà finché non lo installi o scegli Vanilla.", $language)}
-          onRetry={running || busy || pending ? undefined : () => void installBepInEx(target.id)}
-          retryLabel={t("Installa BepInEx", $language)}
-        />
+        <div><Button size="sm" variant="secondary" label={t("Installa BepInEx", $language)} disabled={running || busy || pending} onClick={() => void installBepInEx(target.id)} /></div>
       {/if}
       {#if running && bound}<p class="text-xs text-legio-fg-subtle">{t("Chiudi il gioco per cambiare profilo.", $language)}</p>{/if}
-      {#if error !== null}<ErrorBanner message={error} />{/if}
     </div>
   </Panel>
 {/if}

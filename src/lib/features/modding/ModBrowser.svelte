@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { t, language } from "../../i18n";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
-  import ErrorBanner from "../../components/ui/ErrorBanner.svelte";
   import Pagination from "../../components/ui/Pagination.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
@@ -16,13 +14,13 @@
   import { catalogFor, catalogs, installPackages, loadOnce, modUpdates, profileMods, refreshCatalog } from "../../stores/modding";
   import type { LoadStatus } from "../../stores/resource";
   import { showToast } from "../../stores/toast";
+  import { showModdingFailure, showModdingResult } from "./modding-feedback";
   import { toMessage } from "../../utils/errors";
   import { formatDate, regionalLocale } from "../../utils/format";
   import { pageCountFor, pageSize } from "../../utils/pagination";
   import {
     activeFilterCount,
     catalogPercent,
-    classifyModdingError,
     defaultBrowserFilters,
     formatCount,
     indexByFullName,
@@ -33,7 +31,6 @@
     packageTitle,
     sortOptions,
     type BrowserFilters,
-    type ResultNotice,
   } from "./modding-model";
   import { openModTab, type ModTabs } from "./mod-panel-model";
   import ModFilterDialog from "./ModFilterDialog.svelte";
@@ -60,14 +57,12 @@
   let items = $state<PackageSummary[]>([]);
   let total = $state(0);
   let status = $state<LoadStatus>("idle");
-  let searchError = $state<string | null>(null);
   let page = $state(1);
   let loadingPage = $state(false);
   let categories = $state<string[]>([]);
   let filtersOpen = $state(false);
-  let actionError = $state<string | null>(null);
-  let notice = $state<ResultNotice | null>(null);
   let request = 0;
+  onDestroy(() => { request++; });
 
   const catalog = $derived(catalogFor($catalogs, ecosystemGameId));
   const syncedAt = $derived(catalog.status?.syncedAt ?? null);
@@ -85,7 +80,6 @@
     const query = packageQuery(filters, (target - 1) * pageSize);
     if (fresh) status = "loading";
     else loadingPage = true;
-    searchError = null;
     try {
       const result = await searchMods(ecosystemGameId, query);
       if (current !== request) return;
@@ -95,7 +89,8 @@
       status = items.length === 0 ? "empty" : "ready";
     } catch (error) {
       if (current !== request) return;
-      searchError = toMessage(error);
+      const detail = toMessage(error);
+      showToast(detail, "error", { persistent: true, onRetry: () => { if (current === request) void search(target, fresh); } });
       status = fresh ? "error" : status;
     } finally {
       if (current === request) loadingPage = false;
@@ -135,23 +130,17 @@
     let cancelled = false;
     listModCategories(community).then(
       (value) => { if (!cancelled) categories = value; },
-      (error: unknown) => { if (!cancelled) searchError = toMessage(error); },
+      (error: unknown) => { if (!cancelled) showToast(toMessage(error), "error", { persistent: true }); },
     );
     return () => { cancelled = true; };
   });
 
   async function install(fullName: string, version: string | null): Promise<void> {
-    actionError = null;
-    notice = null;
     try {
       const result = await installPackages(gameId, profile.id, [version === null ? { fullName } : { fullName, version }]);
-      const next = installNotice(result, $language);
-      if (next.tone === "success" && next.items.length === 0) showToast(next.message, "success");
-      else notice = next;
+      showModdingResult(installNotice(result, $language));
     } catch (error) {
-      const failure = classifyModdingError(error, $language);
-      if (failure.kind === "cancelled") showToast(failure.message, "info");
-      else actionError = failure.message;
+      showModdingFailure(error, $language);
     }
   }
 
@@ -205,19 +194,6 @@
     {/if}
   </div>
 
-  {#if catalog.error !== null}
-    <ErrorBanner
-      tone={catalog.status === null ? "error" : "warning"}
-      message={catalog.status === null ? catalog.error : t("Catalogo non aggiornato: {0}", $language, [catalog.error])}
-      onRetry={() => void refreshCatalog(ecosystemGameId, true)}
-      retryLabel={t("Riprova", $language)}
-    />
-  {/if}
-  {#if actionError !== null}<ErrorBanner message={actionError} />{/if}
-  {#if notice !== null}
-    <Callout tone={notice.tone} message={notice.message} items={notice.items} onDismiss={() => (notice = null)} />
-  {/if}
-
   <StateBlock
     {status}
     hasData={items.length > 0}
@@ -226,8 +202,6 @@
     skeletonClass="h-20"
     emptyIcon="search"
     {emptyMessage}
-    error={searchError}
-    onRetry={() => void search(1, true)}
   />
 
   {#if items.length > 0}
@@ -277,7 +251,6 @@
     {#if pageCount > 1}
       <Pagination {page} {pageCount} disabled={loadingPage} onChange={(next) => void search(next)} />
     {/if}
-    {#if searchError !== null && status !== "error"}<ErrorBanner message={searchError} onRetry={() => void search(page)} retryLabel={t("Riprova", $language)} />{/if}
   {/if}
 </ModPanelLayout>
 

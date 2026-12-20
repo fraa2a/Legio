@@ -1,3 +1,5 @@
+import { showToast } from "./toast";
+import { t } from "../i18n";
 import { get, writable } from "svelte/store";
 import { isCurrentCatalogSearch, refreshCatalogPage, searchCatalog, type CatalogGame, type CatalogSearch, type CatalogOptions } from "../services/catalog";
 import type { SourceSnapshot } from "../services/legio-source";
@@ -74,6 +76,7 @@ export function cancelCatalogSearch(): void {
 }
 
 export function retryCatalogSearch(): void {
+  lastFailure = null;
   void retry?.();
 }
 
@@ -105,6 +108,7 @@ async function readPage(request: number, offset: number, nextRemoteOffset: numbe
     if (result !== null && isCurrentCatalogSearch(result)) {
       const lastOffset = (pageCountFor(result.total) - 1) * pageSize;
       if (result.offset <= lastOffset) {
+        if (!refreshing) lastFailure = null;
         showPage(result, nextRemoteOffset, refreshing);
         return;
       }
@@ -115,9 +119,23 @@ async function readPage(request: number, offset: number, nextRemoteOffset: numbe
   }
 }
 
+let lastFailure: string | null = null;
+
 function reportError(error: unknown, status: LoadStatus, action: () => Promise<void>): void {
   retry = action;
-  catalog.update((state) => ({ ...state, status, refreshing: false, error: toMessage(error) }));
+  const detail = toMessage(error);
+  catalog.update((state) => ({ ...state, status, refreshing: false, error: detail }));
+  const { query, options, offset } = get(catalog);
+  const key = JSON.stringify([query, options, offset, detail]);
+  if (lastFailure !== key) {
+    lastFailure = key;
+    showToast(t("Ricerca nello store non riuscita."), "error", { detail, onRetry: () => {
+      const current = get(catalog);
+      if (lastFailure !== key || current.query !== query || current.options.sort !== options.sort || current.options.availability !== options.availability || current.refreshing) return;
+      lastFailure = null;
+      void action();
+    } });
+  }
 }
 
 export async function runCatalogSearch(query: string, options: CatalogOptions = get(catalog).options, retainPage = false): Promise<void> {

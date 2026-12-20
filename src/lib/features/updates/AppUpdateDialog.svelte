@@ -3,7 +3,6 @@
   import { appInfo } from "../../stores/app-info";
   import { installAppUpdate, updateState } from "../../services/app-updater";
   import Button from "../../components/ui/Button.svelte";
-  import Callout from "../../components/ui/Callout.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
   import RenderedMarkdown from "../../components/ui/RenderedMarkdown.svelte";
 
@@ -12,7 +11,6 @@
   // Kept after closing so the content stays during the exit animation.
   let shown: Announcement | null = $state(null);
   let open = $state(false);
-  let candidateChanged = $state(false);
   let dismissedVersion: string | null = null;
 
   const canInstall = $derived($appInfo.data.platform !== "linux" && !$updateState.aur);
@@ -23,7 +21,6 @@
     if (!version || open || version === dismissedVersion) return;
     if ($appInfo.data.platform === "linux" && $updateState.nativeNotified) return;
     shown = { version, notes: $updateState.notes };
-    candidateChanged = false;
     open = true;
   });
 
@@ -32,7 +29,6 @@
     if (await installAppUpdate(shown.version) !== "changed") return;
     const { version, notes } = $updateState;
     shown = version === null ? null : { version, notes };
-    candidateChanged = true;
   }
 
   function close(): void {
@@ -46,11 +42,9 @@
     {#if shown}
       <p class="text-sm text-legio-fg">{t("Legio {0} disponibile.", $language, [shown.version])}{#if $updateState.aur} {t("Aggiorna tramite AUR.", $language)}{/if}</p>
     {/if}
-    {#if candidateChanged}<Callout tone="warning" variant="inline" message={shown ? t("La versione disponibile è cambiata. Controllala prima di installare.", $language) : t("L'aggiornamento non è più disponibile.", $language)} />{/if}
     {#if shown?.notes}
       <RenderedMarkdown markdown={shown.notes} class="max-h-[40vh] overflow-y-auto rounded-control bg-legio-fill p-3 text-legio-fg" />
     {/if}
-    {#if $updateState.error}<Callout tone="warning" variant="inline" message={$updateState.error} />{/if}
     <div class="flex justify-end gap-2">
       <Button label={t("Più tardi", $language)} variant="secondary" disabled={$updateState.installing} onClick={dismiss} />
       {#if canInstall && shown}
