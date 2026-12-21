@@ -156,7 +156,7 @@ impl QueueShutdownState {
     }
 }
 
-/// True while downloads can still progress or install, or a game is starting or running.
+/// True while downloads, game launches or reserved transfers block shutdown.
 fn is_busy(app: &AppHandle) -> Result<bool, String> {
     let database = app.state::<DatabaseState>();
     if crate::download_queue::has_unfinished_work(
@@ -167,7 +167,7 @@ fn is_busy(app: &AppHandle) -> Result<bool, String> {
     }
     Ok(
         match app.try_state::<crate::game_lifecycle::GameLaunchManager>() {
-            Some(manager) => manager.any_active()?,
+            Some(manager) => manager.blocks_shutdown()?,
             None => false,
         },
     )

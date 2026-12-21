@@ -134,6 +134,12 @@ struct LaunchState {
 }
 
 impl LaunchState {
+    fn any_active(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.status != GameStatus::Idle)
+    }
+
     fn ensure_idle(&self, game_id: &str) -> Result<(), String> {
         if self.transfers.contains(game_id) {
             return Err("Wait for the game transfer to finish".to_owned());
@@ -241,11 +247,12 @@ impl GameLaunchManager {
 
     /// Returns whether any game is launching, running or stopping.
     pub(crate) fn any_active(&self) -> Result<bool, String> {
-        Ok(self
-            .lock()?
-            .entries
-            .values()
-            .any(|entry| entry.status != GameStatus::Idle))
+        Ok(self.lock()?.any_active())
+    }
+
+    pub(crate) fn blocks_shutdown(&self) -> Result<bool, String> {
+        let state = self.lock()?;
+        Ok(!state.transfers.is_empty() || state.any_active())
     }
 
     pub(crate) fn list(&self) -> Result<Vec<GameLaunchState>, String> {
