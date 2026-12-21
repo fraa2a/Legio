@@ -89,6 +89,9 @@ function isolatedEnvironment(root) {
       env[name] = join(root, directory);
       mkdirSync(env[name], { recursive: true, mode: 0o700 });
     }
+  } else if (windows) {
+    env.WEBVIEW2_USER_DATA_FOLDER = join(root, "webview2");
+    mkdirSync(env.WEBVIEW2_USER_DATA_FOLDER, { recursive: true });
   }
   return env;
 }
@@ -462,7 +465,7 @@ async function main() {
     await step("measure idle memory", async () => {
       await openSection(driver, "Home");
       await delay(idleSeconds * 1000);
-      if (linux) {
+      if (linux || windows) {
         const memory = sampleMemory(pid);
         results.metrics.idleMemoryMiB = Math.round(memory.pssMiB);
         results.memory = memory;
@@ -488,7 +491,7 @@ async function main() {
       // WebView2 may keep reporting a visible document for a hidden window, so only Linux enforces it.
       if (!hidden && linux) throw new Error("The window did not hide after Close with close to tray enabled");
       await delay(3000);
-      if (linux) results.metrics.hiddenCpuPercent = Number((await sampleCpu(pid, cpuSeconds)).toFixed(2));
+      if (linux || windows) results.metrics.hiddenCpuPercent = Number((await sampleCpu(pid, cpuSeconds)).toFixed(2));
       const code = await launchSecondInstance(env);
       if (code !== 0) throw new Error(`Second instance exited with code ${code}`);
       await driver.waitFor("the window to show again", "return document.visibilityState === 'visible';", { timeout: 15000 });

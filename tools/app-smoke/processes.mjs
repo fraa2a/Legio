@@ -89,12 +89,49 @@ export function isRunning(pid) {
   }
 }
 
-// The application and its WebKit helper processes; Linux only.
+// The application and its WebKit/WebView2 helper processes.
 function applicationTree(pid) {
   return [{ pid }, ...descendants(linuxProcesses(), pid)];
 }
 
+export function parseWindowsProcessSnapshot(jsonText) {
+  const trimmed = jsonText.trim();
+  if (!trimmed) return [];
+  const parsed = JSON.parse(trimmed);
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  return rows
+    .filter((row) => row && typeof row.ProcessId === "number")
+    .map((row) => ({
+      pid: row.ProcessId,
+      ppid: typeof row.ParentProcessId === "number" ? row.ParentProcessId : 0,
+      workingSetBytes: Number(row.WorkingSetSize ?? 0),
+      cpuSeconds: (Number(row.KernelModeTime ?? 0) + Number(row.UserModeTime ?? 0)) / 1e7,
+    }));
+}
+
+function windowsProcesses() {
+  const script = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime | ConvertTo-Json -Compress";
+  const output = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return parseWindowsProcessSnapshot(output);
+}
+
+function windowsApplicationTree(pid) {
+  const all = windowsProcesses();
+  const root = all.find((entry) => entry.pid === pid);
+  if (!root) return [];
+  return [root, ...descendants(all, pid)];
+}
+
 export function sampleMemory(pid) {
+  if (process.platform === "win32") {
+    const processes = windowsApplicationTree(pid);
+    const workingSetBytes = processes.reduce((total, entry) => total + entry.workingSetBytes, 0);
+    const rssMiB = workingSetBytes / (1024 * 1024);
+    return { processes: processes.length, pssMiB: rssMiB, rssMiB };
+  }
   let pss = 0;
   let rss = 0;
   const processes = applicationTree(pid);
@@ -118,6 +155,14 @@ function cpuTicks(pid) {
 
 // Average CPU use of the process tree, in percent of one core.
 export async function sampleCpu(pid, seconds) {
+  if (process.platform === "win32") {
+    const startCpu = windowsApplicationTree(pid).reduce((total, entry) => total + entry.cpuSeconds, 0);
+    const start = performance.now();
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    const elapsed = (performance.now() - start) / 1000;
+    const endCpu = windowsApplicationTree(pid).reduce((total, entry) => total + entry.cpuSeconds, 0);
+    return Math.max(0, ((endCpu - startCpu) / elapsed) * 100);
+  }
   const ticksPerSecond = Number.parseInt(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }), 10);
   const startTicks = cpuTicks(pid);
   const start = performance.now();
