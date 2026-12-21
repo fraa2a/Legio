@@ -208,7 +208,8 @@ impl Database {
                 .prepare(
                     "SELECT id, game_id, name, created_at FROM mod_profiles
                      WHERE is_staging = 1
-                       AND id NOT IN (SELECT built_profile_id FROM mod_profile_swaps)",
+                       AND id NOT IN (SELECT built_profile_id FROM mod_profile_swaps)
+                       AND id NOT IN (SELECT target_profile_id FROM mod_profile_swaps)",
                 )
                 .map_err(database_error)?;
             statement
@@ -216,6 +217,23 @@ impl Database {
                 .map_err(database_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(database_error)
+        })
+    }
+
+    pub(crate) fn restore_staging_profile(
+        &self,
+        profile_id: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        self.with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE mod_profiles SET name = ?2, is_staging = 0
+                     WHERE id = ?1 AND is_staging = 1",
+                    params![profile_id, name],
+                )
+                .map_err(database_error)?;
+            Ok(())
         })
     }
 

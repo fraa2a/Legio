@@ -318,6 +318,24 @@ fn import_profile(
         Some(name) => name.to_owned(),
         None => unused_profile_name(&ctx.database.mod_profiles(game_id)?, &import.profile_name),
     };
+    build_profile(
+        ctx,
+        game_id,
+        import,
+        || create_profile(ctx.database, ctx.paths, game_id, &name),
+        is_available,
+        install,
+    )
+}
+
+fn build_profile(
+    ctx: &ModdingContext<'_>,
+    game_id: &str,
+    import: ProfileImport,
+    create: impl FnOnce() -> Result<ModProfile, String>,
+    is_available: impl Fn(&PackageVersionId) -> Result<bool, String>,
+    install: impl FnOnce(&[InstallRequest], &str) -> Result<InstallOutcome, String>,
+) -> Result<ProfileImportOutcome, String> {
     let mut available = Vec::new();
     let mut missing_packages = Vec::new();
     for imported in &import.mods {
@@ -328,11 +346,7 @@ fn import_profile(
         }
     }
 
-    let profile = if requested_name.is_some() {
-        create_staging_profile(ctx.database, ctx.paths, game_id, &name)?
-    } else {
-        create_profile(ctx.database, ctx.paths, game_id, &name)?
-    };
+    let profile = create()?;
     let requests: Vec<InstallRequest> = available
         .iter()
         .map(|imported| InstallRequest {
@@ -403,11 +417,11 @@ fn update_profile(
     }
 
     let temporary_name = format!("import-{}", uuid::Uuid::new_v4());
-    let mut outcome = import_profile(
+    let mut outcome = build_profile(
         ctx,
         game_id,
         import,
-        Some(&temporary_name),
+        || create_staging_profile(ctx.database, ctx.paths, game_id, &temporary_name),
         is_available,
         install,
     )?;
@@ -631,8 +645,19 @@ pub(crate) fn recover_profile_swaps(
     }
     let orphans = database.orphaned_staging_profiles()?;
     for orphan in &orphans {
-        if let Ok(dir) = paths.profile_dir(&orphan.game_id, &orphan.id) {
+        let dir = paths.profile_dir(&orphan.game_id, &orphan.id)?;
+        if orphan
+            .name
+            .strip_prefix("import-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
             cleanup_staging_profile(database, &orphan.id, &dir);
+        } else {
+            // Older versions also marked named imports as staging.
+            fs::create_dir_all(&dir)
+                .map_err(|error| format!("Cannot restore the profile folder: {error}"))?;
+            let name = unused_profile_name(&database.mod_profiles(&orphan.game_id)?, &orphan.name);
+            database.restore_staging_profile(&orphan.id, &name)?;
         }
     }
     Ok(swap_count + orphans.len())
@@ -778,6 +803,65 @@ mod tests {
                 .map_err(|error| error.to_string())
             },
         )
+    }
+
+    #[test]
+    fn named_import_stays_visible() {
+        let env = Env::new();
+        let repo = repo();
+        let outcome = run(
+            &env,
+            &repo,
+            import(vec![
+                imported(LOADER, true),
+                imported("Owner-Mod-1.0.0", true),
+            ]),
+            Some("My profile"),
+        )
+        .unwrap();
+        let listed = || {
+            env.database
+                .mod_profiles(&env.game_id)
+                .unwrap()
+                .contains(&outcome.profile)
+        };
+        assert!(listed());
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+        assert!(listed());
+    }
+
+    #[test]
+    fn rescues_hidden_imports() {
+        let env = Env::new();
+        env.database
+            .create_mod_profile(&env.game_id, "import-pack", 0)
+            .unwrap();
+        let hidden = env
+            .database
+            .create_staging_mod_profile(&env.game_id, "import-pack", 0)
+            .unwrap();
+        let dir = env.paths.profile_dir(&env.game_id, &hidden.id).unwrap();
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+
+        let profiles = env.database.mod_profiles(&env.game_id).unwrap();
+        assert!(
+            profiles
+                .iter()
+                .any(|p| p.id == hidden.id && p.name == "import-pack (2)")
+        );
+        assert!(dir.is_dir());
+    }
+
+    #[test]
+    fn removes_abandoned_update() {
+        let env = Env::new();
+        let name = format!("import-{}", uuid::Uuid::new_v4());
+        let built = create_staging_profile(&env.database, &env.paths, &env.game_id, &name).unwrap();
+        let dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+
+        assert!(env.database.mod_profile(&built.id).unwrap().is_none());
+        assert!(!dir.exists());
     }
 
     #[test]
