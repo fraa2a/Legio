@@ -23,7 +23,7 @@ use super::profile_exchange::{
 };
 use super::profiles::{create_profile_with_kind, delete_profile, profile_for_game};
 use super::thunderstore_http::ThunderstoreHttp;
-use crate::database::{Database, MAX_PROFILE_NAME_CHARS, ModProfile, StagingKind};
+use crate::database::{Database, ModProfile, StagingKind};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -314,19 +314,11 @@ fn import_profile(
     is_available: impl Fn(&PackageVersionId) -> Result<bool, String>,
     install: impl FnOnce(&[InstallRequest], &str) -> Result<InstallOutcome, String>,
 ) -> Result<ProfileImportOutcome, String> {
-    let name = match requested_name {
-        Some(name) => name.to_owned(),
-        None => unused_profile_name(&ctx.database.mod_profiles(game_id)?, &import.profile_name),
+    let (name, kind) = match requested_name {
+        Some(name) => (name.to_owned(), StagingKind::Import),
+        None => (import.profile_name.clone(), StagingKind::AutoNamedImport),
     };
-    build_profile(
-        ctx,
-        game_id,
-        import,
-        &name,
-        StagingKind::Import,
-        is_available,
-        install,
-    )
+    build_profile(ctx, game_id, import, &name, kind, is_available, install)
 }
 
 fn build_profile(
@@ -366,8 +358,9 @@ fn build_profile(
         }
         let directory = ctx.paths.profile_dir(game_id, &profile.id)?;
         apply_import_files(&import, &directory)?;
-        if matches!(kind, StagingKind::Import) {
-            ctx.database.publish_profile(&profile.id, &profile.name)?;
+        if matches!(kind, StagingKind::Import | StagingKind::AutoNamedImport) {
+            ctx.database
+                .publish_profile(&profile.id, Some(&profile.name))?;
         }
         Ok(outcome)
     });
@@ -686,8 +679,7 @@ fn recover_orphan(
             dir.display()
         )
     })?;
-    let name = unused_profile_name(&database.mod_profiles(&orphan.game_id)?, &orphan.name);
-    database.publish_profile(&orphan.id, &name)
+    database.publish_profile(&orphan.id, None)
 }
 
 fn cleanup_staging_profile(
@@ -722,29 +714,6 @@ fn discard_profile(ctx: &ModdingContext<'_>, profile_id: &str) -> Option<String>
         Err(error) => Some(format!(
             "the unfinished profile could not be removed: {error}"
         )),
-    }
-}
-
-/// `wanted`, or `wanted (2)`, `wanted (3)` and so on when the name is taken.
-fn unused_profile_name(existing: &[ModProfile], wanted: &str) -> String {
-    let is_taken = |name: &str| {
-        existing
-            .iter()
-            .any(|profile| profile.name.eq_ignore_ascii_case(name))
-    };
-    if !is_taken(wanted) {
-        return wanted.to_owned();
-    }
-    let mut number = 2_u32;
-    loop {
-        let suffix = format!(" ({number})");
-        let room = MAX_PROFILE_NAME_CHARS - suffix.chars().count();
-        let base: String = wanted.chars().take(room).collect();
-        let candidate = format!("{}{suffix}", base.trim_end());
-        if !is_taken(&candidate) {
-            return candidate;
-        }
-        number += 1;
     }
 }
 
@@ -1242,15 +1211,16 @@ mod tests {
     }
 
     #[test]
-    fn numbers_names_within_the_length_limit() {
+    fn numbers_imports_around_hidden_names() {
+        use crate::database::MAX_PROFILE_NAME_CHARS;
+        let env = Env::new();
         let long = "x".repeat(MAX_PROFILE_NAME_CHARS);
-        let existing = [ModProfile {
-            id: "id".to_owned(),
-            game_id: "game".to_owned(),
-            name: long.clone(),
-            created_at: 0,
-        }];
-        let name = unused_profile_name(&existing, &long);
+        env.database
+            .insert_mod_profile(&env.game_id, &long, 0, Some(StagingKind::Import))
+            .unwrap();
+        let mut archive = import(vec![imported(LOADER, true)]);
+        archive.profile_name = long.to_ascii_uppercase();
+        let name = run(&env, &repo(), archive, None).unwrap().profile.name;
         assert_eq!(name.chars().count(), MAX_PROFILE_NAME_CHARS);
         assert!(name.ends_with(" (2)"));
     }

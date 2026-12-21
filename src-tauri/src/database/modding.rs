@@ -29,6 +29,7 @@ pub struct ModProfile {
 pub(crate) enum StagingKind {
     Update,
     Import,
+    AutoNamedImport,
 }
 
 /// A mod installed in a profile. `full_name` is the Thunderstore `Owner-Name`.
@@ -179,10 +180,15 @@ impl Database {
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
             require_game(&tx, &game_id)?;
-            ensure_unique_profile_name(&tx, &game_id, &name, None)?;
+            let name = if matches!(staging, Some(StagingKind::AutoNamedImport)) {
+                unused_profile_name(&tx, &game_id, &name, None)?
+            } else {
+                ensure_unique_profile_name(&tx, &game_id, &name, None)?;
+                name
+            };
             let kind = staging.map(|kind| match kind {
                 StagingKind::Update => "update",
-                StagingKind::Import => "import",
+                StagingKind::Import | StagingKind::AutoNamedImport => "import",
             });
             let id = Uuid::new_v4().to_string();
             tx.execute(
@@ -219,11 +225,21 @@ impl Database {
         })
     }
 
-    pub(crate) fn publish_profile(&self, profile_id: &str, name: &str) -> Result<(), String> {
+    pub(crate) fn publish_profile(
+        &self,
+        profile_id: &str,
+        reserved_name: Option<&str>,
+    ) -> Result<(), String> {
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
             let profile = read_profile(&tx, profile_id)?.ok_or_else(profile_not_found)?;
-            ensure_unique_profile_name(&tx, &profile.game_id, name, Some(profile_id))?;
+            let name = match reserved_name {
+                Some(name) => {
+                    ensure_unique_profile_name(&tx, &profile.game_id, name, Some(profile_id))?;
+                    name.to_owned()
+                }
+                None => unused_profile_name(&tx, &profile.game_id, &profile.name, Some(profile_id))?,
+            };
             let changed = tx
                 .execute(
                     "UPDATE mod_profiles SET name = ?2, is_staging = 0, staging_kind = NULL
@@ -768,13 +784,13 @@ fn profile_from_row(row: &Row<'_>) -> rusqlite::Result<ModProfile> {
     })
 }
 
-fn ensure_unique_profile_name(
+fn profile_name_taken(
     connection: &Connection,
     game_id: &str,
     name: &str,
     except_id: Option<&str>,
-) -> Result<(), String> {
-    let taken: bool = connection
+) -> Result<bool, String> {
+    connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM mod_profiles
                  WHERE game_id = ?1
@@ -782,8 +798,34 @@ fn ensure_unique_profile_name(
             params![game_id, name, except_id],
             |row| row.get(0),
         )
-        .map_err(database_error)?;
-    if taken {
+        .map_err(database_error)
+}
+
+fn unused_profile_name(
+    connection: &Connection,
+    game_id: &str,
+    wanted: &str,
+    except_id: Option<&str>,
+) -> Result<String, String> {
+    let mut candidate = wanted.to_owned();
+    let mut number = 2_u32;
+    while profile_name_taken(connection, game_id, &candidate, except_id)? {
+        let suffix = format!(" ({number})");
+        let room = MAX_PROFILE_NAME_CHARS - suffix.chars().count();
+        let base: String = wanted.chars().take(room).collect();
+        candidate = format!("{}{suffix}", base.trim_end());
+        number += 1;
+    }
+    Ok(candidate)
+}
+
+fn ensure_unique_profile_name(
+    connection: &Connection,
+    game_id: &str,
+    name: &str,
+    except_id: Option<&str>,
+) -> Result<(), String> {
+    if profile_name_taken(connection, game_id, name, except_id)? {
         Err(format!("A mod profile named \"{name}\" already exists"))
     } else {
         Ok(())
