@@ -267,14 +267,25 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
             return store::clear_error(database, id);
         }
         DownloadStatus::Finalizing => {
+            // retry_download holds the same staging lock as the scheduler.
+            let _reservation = manager.reserve_transfer(id)?;
+            drop(_operation);
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("Could not locate app data: {error}"))?;
-            let result =
-                crate::finalize_install::retry(database, &database.storage_root(&data_dir)?, id);
-            crate::disk_usage::invalidate(app, id);
-            return result;
+            let root = database.storage_root(&data_dir)?;
+            let published = finalize_install::retry(database, &root, id)
+                .inspect_err(|_| crate::disk_usage::invalidate(app, id))?;
+            return super::staging::complete_install(
+                app,
+                database,
+                &root,
+                id,
+                id,
+                published.as_ref(),
+            )
+            .map(|_| ());
         }
         _ => {}
     }

@@ -590,9 +590,13 @@ fn finalize(
     }
 }
 
-pub(crate) fn retry(database: &Database, data_dir: &Path, id: &str) -> Result<(), String> {
+pub(crate) fn retry(
+    database: &Database,
+    data_dir: &Path,
+    id: &str,
+) -> Result<Option<PublishedRoot>, String> {
     let intent = load_intent(database, data_dir, id)?;
-    finalize(database, data_dir, id, &intent.executable.to_string_lossy()).map(|_| ())
+    finalize(database, data_dir, id, &intent.executable.to_string_lossy())
 }
 
 pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<usize, String> {

@@ -164,6 +164,31 @@ fn measure<T>(elapsed: &mut Duration, run: impl FnOnce() -> T) -> T {
     result
 }
 
+pub(super) fn complete_install<R: Runtime>(
+    app: &AppHandle<R>,
+    database: &Database,
+    root: &std::path::Path,
+    job_id: &str,
+    game_id: &str,
+    published: Option<&crate::game_library::PublishedRoot>,
+) -> Result<Duration, String> {
+    crate::disk_usage::invalidate(app, game_id);
+    let started = Instant::now();
+    crate::game_library::sync_storage(database, root, published)?;
+    let elapsed = started.elapsed();
+    finalize_install::create_install_shortcut(app, database, game_id, job_id)?;
+    match completion_notification(database, job_id) {
+        Ok(Some((title, name))) => {
+            if let Err(error) = app.notification().builder().title(title).body(name).show() {
+                crate::application_log::failure("show_download_notification", error);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => crate::application_log::failure("read_download_notification", error),
+    }
+    Ok(elapsed)
+}
+
 fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let queue = app.state::<DownloadQueueState>();
     let Ok(mut processing) = queue.processing.lock() else {
@@ -225,26 +250,14 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             let (game_id, published) = measure(&mut timings.finalize, || {
                 finalize_install::automatic(database, &root, &job_id)
             })?;
-            crate::disk_usage::invalidate(&worker, &game_id);
-            measure(&mut timings.sync_storage, || {
-                crate::game_library::sync_storage(database, &root, published.as_ref())
-            })?;
-            finalize_install::create_install_shortcut(&worker, database, &game_id, &job_id)?;
-            match completion_notification(database, &job_id) {
-                Ok(Some((title, name))) => {
-                    if let Err(error) = worker
-                        .notification()
-                        .builder()
-                        .title(title)
-                        .body(name)
-                        .show()
-                    {
-                        crate::application_log::failure("show_download_notification", error);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => crate::application_log::failure("read_download_notification", error),
-            }
+            timings.sync_storage = complete_install(
+                &worker,
+                database,
+                &root,
+                &job_id,
+                &game_id,
+                published.as_ref(),
+            )?;
             Ok::<_, String>(true)
         };
         let (outcome, timings) = match tauri::async_runtime::spawn_blocking(move || {
