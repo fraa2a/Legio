@@ -447,6 +447,14 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn stop(&self, game_id: &str) -> Result<(), String> {
+        self.stop_with(game_id, game_process::stop)
+    }
+
+    fn stop_with(
+        &self,
+        game_id: &str,
+        stop: impl FnOnce(&game_process::ProcessTarget) -> Result<(), String>,
+    ) -> Result<(), String> {
         let (process_target, cancel) = {
             let state = self.lock()?;
             let entry = state
@@ -456,10 +464,12 @@ impl GameLaunchManager {
                 .ok_or_else(|| "This game is not running".to_owned())?;
             (entry.process_target.clone(), Arc::clone(&entry.cancel))
         };
-        game_process::stop(&process_target)?;
-        // The independent stop check confirmed exit even if the launch monitor cannot.
+        let result = stop(&process_target);
+        // Even when discovery fails, the monitor can still stop its own child.
         cancel.store(true, Ordering::Release);
-        Ok(())
+        result.map_err(|error| {
+            format!("Could not verify that the game stopped. It may still be running. {error}")
+        })
     }
 
     fn reserve_launch(

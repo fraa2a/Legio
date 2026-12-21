@@ -147,6 +147,24 @@ struct ProcessWatch {
 }
 
 impl ProcessWatch {
+    fn check_running(
+        &mut self,
+        stop: &AtomicBool,
+        scan: impl FnOnce() -> Result<Vec<u32>, String>,
+    ) -> Option<LaunchEnd> {
+        let requested = stop.swap(false, Ordering::AcqRel);
+        let result = scan();
+        if requested {
+            match &result {
+                // Finish cleans up only the owned child and waits for its exit.
+                Err(_) => return Some(LaunchEnd::exited()),
+                Ok(pids) if pids.is_empty() => stop.store(true, Ordering::Release),
+                Ok(_) => {}
+            }
+        }
+        self.observe(result, Instant::now())
+    }
+
     fn record_failure(&mut self, error: String) {
         self.missing_since = None;
         if !self.failed {
@@ -417,14 +435,12 @@ impl LaunchMonitor<'_> {
         }
         let mut unverified = false;
         loop {
-            let result = self.processes.matching_pids(&self.process_target);
-            if result.is_err() && self.is_cancelled() {
-                return LaunchEnd::exited();
-            }
-            let now = Instant::now();
-            if let Some(end) = self.watch.observe(result, now) {
+            if let Some(end) = self.watch.check_running(&self.cancel, || {
+                self.processes.matching_pids(&self.process_target)
+            }) {
                 return end;
             }
+            let now = Instant::now();
             let mut changed = self.watch.failed != unverified;
             unverified = self.watch.failed;
             if let Some(session) = self.session.as_mut()
@@ -693,6 +709,28 @@ fn finish_session(session: &mut Option<SessionTracking>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_survives_two_failed_scans() {
+        let manager = GameLaunchManager::new();
+        let target = game_process::ProcessTarget::Steam {
+            app_id: 400,
+            install_path: std::path::PathBuf::new(),
+        };
+        let cancel = manager
+            .reserve_launch("game", Some(400), target, None, None)
+            .unwrap();
+        assert!(manager.set_running("game", None));
+        let error = manager
+            .stop_with("game", |_| Err("scan failed".into()))
+            .unwrap_err();
+        assert!(error.contains("may still be running"));
+        let end = ProcessWatch::default()
+            .check_running(&cancel, || Err("scan failed".into()))
+            .unwrap();
+        assert!(!end.stop_process);
+        assert!(end.report_cleanup);
+    }
 
     #[test]
     fn failed_scan_restarts_exit_grace() {
