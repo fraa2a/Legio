@@ -53,16 +53,27 @@ let restoreOnExit = false;
 let windowChange = Promise.resolve();
 const reportedErrors = new Map<string, string>();
 const reportedLogErrors = new Map<string, string>();
+// Sent by the process monitor for a game that stays running; other errors may follow after "; ".
+const unverifiedStatus = "Game status cannot be verified. Playtime is paused until the check works again.";
+const unverifiedGames = new Set<string>();
 launchError.subscribe((message) => { if (message) showToast(t("Impossibile avviare il gioco."), "error", { detail: describeModdingError(message) }); });
 
 launchStates.subscribe((state) => {
   for (const launch of state.data) {
-    if (launch.error && reportedErrors.get(launch.gameId) !== launch.error) {
-      reportedErrors.set(launch.gameId, launch.error);
+    let launchFailure = launch.error;
+    if (launchFailure?.startsWith(unverifiedStatus)) {
+      launchFailure = launchFailure.slice(unverifiedStatus.length + 2);
+      if (!unverifiedGames.has(launch.gameId)) {
+        unverifiedGames.add(launch.gameId);
+        showToast(t("Impossibile verificare lo stato del gioco."), "warning", { detail: describeModdingError(unverifiedStatus) });
+      }
+    } else unverifiedGames.delete(launch.gameId);
+    if (launchFailure && reportedErrors.get(launch.gameId) !== launchFailure) {
+      reportedErrors.set(launch.gameId, launchFailure);
       const logPath = launch.compatibilityLogPath;
-      const message = describeModdingError(launch.error);
+      const message = describeModdingError(launchFailure);
       showToast(t("Impossibile avviare il gioco."), "error", { detail: logPath ? `${message} ${t("Log degli avvii: {0}", undefined, [logPath])}` : message });
-    } else if (!launch.error) reportedErrors.delete(launch.gameId);
+    } else if (!launchFailure) reportedErrors.delete(launch.gameId);
     if (launch.compatibilityLogError && reportedLogErrors.get(launch.gameId) !== launch.compatibilityLogError) {
       reportedLogErrors.set(launch.gameId, launch.compatibilityLogError);
       showToast(launch.compatibilityLogError, "error");
