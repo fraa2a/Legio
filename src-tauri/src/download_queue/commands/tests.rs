@@ -228,6 +228,7 @@ fn job_actions_follow_the_command_rules() {
         actions(Installed, true, false),
         [false, false, false, false, true, false]
     );
+    assert_eq!(actions(Installed, true, true), [false; 6]);
 }
 
 #[test]
@@ -327,6 +328,20 @@ fn removing_an_installed_entry_keeps_the_installed_game() {
     let game = database.game(&job.id).unwrap();
     assert_eq!(game.installation_root.as_deref(), installed.to_str());
     assert!(crate::online_fix::detected(&database, &game).unwrap());
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn refuses_to_remove_an_entry_still_installing() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    set_status(&database, &job.id, DownloadStatus::Installed);
+    let reservation = queue.reserve_processing(&job.id).unwrap();
+
+    assert!(remove_entry(&queue, &database, &job.id).is_err());
+    drop(reservation);
+    remove_entry(&queue, &database, &job.id).unwrap();
+
     drop(database);
     fs::remove_dir_all(directory).unwrap();
 }

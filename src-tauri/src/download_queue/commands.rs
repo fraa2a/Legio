@@ -272,6 +272,7 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
             // retry_download holds the same staging lock as the scheduler.
             let _reservation = manager.reserve_transfer(id)?;
             drop(_operation);
+            let _processing = app.state::<DownloadQueueState>().reserve_processing(id)?;
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -368,11 +369,11 @@ const REMOVABLE: [DownloadStatus; 3] = [
     DownloadStatus::Installed,
 ];
 
-/// A downloaded job whose staging failed before it started is no longer
-/// scheduled, so it is removable once no staging task still holds it.
+/// Nothing is removable while an installation task holds it, so its warnings are kept.
+/// A downloaded job whose staging failed before it started is no longer scheduled.
 pub(super) fn is_removable(status: DownloadStatus, has_error: bool, processing: bool) -> bool {
-    REMOVABLE.contains(&status)
-        || (status == DownloadStatus::Downloaded && has_error && !processing)
+    !processing
+        && (REMOVABLE.contains(&status) || (status == DownloadStatus::Downloaded && has_error))
 }
 
 fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Result<(), String> {
@@ -428,6 +429,10 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<DownloadCleanup
         let mut removed = Vec::with_capacity(ids.len());
         let mut first_error = None;
         for id in ids {
+            // Still installing: it stays listed until a later cleanup.
+            if queue.is_processing(&id)? {
+                continue;
+            }
             match remove_entry(&queue, database, &id) {
                 Ok(()) => removed.push(id),
                 Err(error) => {

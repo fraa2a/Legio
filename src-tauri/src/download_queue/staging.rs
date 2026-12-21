@@ -96,7 +96,7 @@ pub(super) fn stage_one(
     }
 }
 
-struct ProcessingReservation {
+pub(super) struct ProcessingReservation {
     ids: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     id: String,
 }
@@ -107,6 +107,24 @@ impl Drop for ProcessingReservation {
             // Removing this entry is safe even after a panic poisoned the lock; keeping it would block the item forever.
             .unwrap_or_else(|error| error.into_inner())
             .remove(&self.id);
+    }
+}
+
+impl DownloadQueueState {
+    /// Marks the job as installing until the reservation drops. `None` when it already is.
+    pub(super) fn reserve_processing(
+        &self,
+        id: &str,
+    ) -> Result<Option<ProcessingReservation>, String> {
+        let inserted = self
+            .processing
+            .lock()
+            .map_err(|_| "Processing lock was poisoned".to_owned())?
+            .insert(id.to_owned());
+        Ok(inserted.then(|| ProcessingReservation {
+            ids: self.processing.clone(),
+            id: id.to_owned(),
+        }))
     }
 }
 
@@ -192,23 +210,17 @@ pub(super) fn complete_install<R: Runtime>(
 }
 
 fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let queue = app.state::<DownloadQueueState>();
-    let Ok(mut processing) = queue.processing.lock() else {
-        crate::application_log::failure("schedule_installation", "Processing lock was poisoned");
-        return;
+    let reservation = match app.state::<DownloadQueueState>().reserve_processing(id) {
+        Ok(Some(reservation)) => reservation,
+        Ok(None) => return,
+        Err(error) => {
+            crate::application_log::failure("schedule_installation", error);
+            return;
+        }
     };
-    if !processing.insert(id.to_owned()) {
-        return;
-    }
-    let reservation = ProcessingReservation {
-        ids: queue.processing.clone(),
-        id: id.to_owned(),
-    };
-    drop(processing);
     let app = app.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
-        let _reservation = reservation;
         let queue = app.state::<DownloadQueueState>();
         let started = Instant::now();
         let _staging = queue.staging.lock().await;
@@ -300,6 +312,8 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             "staging_timings",
             timings.summary(lock_wait, started.elapsed(), outcome),
         );
+        // Released first, so the refreshed list offers the job's removal.
+        drop(reservation);
         notify(&app);
     });
 }
