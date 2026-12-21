@@ -424,9 +424,12 @@ pub(crate) fn apply(
         cleanup(database, &job, &backup)?;
         return Err(format!("{error}; previous game files restored"));
     }
-    cleanup(database, &job, &backup)?;
-    crate::game_library::flush_registered(database);
-    crate::finalize_install::cleanup_stage(database, &job, &archive_stage)
+    if let Err(error) = cleanup(database, &job, &backup) {
+        store::install_warning(database, &job, "Update backup cleanup", &error);
+    }
+    crate::game_library::flush_install(database, &job);
+    crate::finalize_install::clean_installed_stage(database, &job, &archive_stage);
+    Ok(())
 }
 
 pub(crate) fn recover(database: &Database) -> Result<usize, String> {
@@ -469,8 +472,12 @@ pub(crate) fn recover(database: &Database) -> Result<usize, String> {
             Ok(())
         })();
         if let Err(error) = result {
-            store::set_error(database, &job, &error)?;
-            crate::application_log::failure("recover_game_update", error);
+            if committed {
+                store::install_warning(database, &job, "Update backup cleanup", &error);
+            } else {
+                store::set_error(database, &job, &error)?;
+                crate::application_log::failure("recover_game_update", error);
+            }
         }
     }
     Ok(count)

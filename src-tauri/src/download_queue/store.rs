@@ -1127,13 +1127,40 @@ pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Resu
     })
 }
 
+pub(crate) const STAGE_CLEANUP: &str = "Staging cleanup";
+
+/// One line per warning lets startup retire only the cleanup warning.
+pub(crate) fn install_warning(database: &Database, id: &str, step: &str, error: &str) {
+    let message = format!(
+        "{step}: {}",
+        error.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    crate::application_log::failure("install_warning", &message);
+    if let Err(error) = database.with_connection(|connection| {
+        connection.execute(
+            "UPDATE downloads SET error = COALESCE(error || char(10), '') || ?2, updated_at = ?3
+             WHERE id = ?1 AND status = ?4 AND instr(char(10) || COALESCE(error, '') || char(10), char(10) || ?2 || char(10)) = 0",
+            params![id, message, now_seconds()?, DownloadStatus::Installed],
+        ).map_err(database_error)?;
+        Ok(())
+    }) {
+        crate::application_log::failure("save_install_warning", error);
+    }
+}
+
 /// Forgets the staged files of an installed job once they are removed.
 pub(crate) fn finish_stage_cleanup(database: &Database, id: &str) -> Result<(), String> {
     database.with_connection(|connection| {
+        let warning: Option<String> = connection.query_row(
+            "SELECT error FROM downloads WHERE id = ?1", [id], |row| row.get(0)
+        ).map_err(database_error)?;
+        let prefix = format!("{STAGE_CLEANUP}: ");
+        let remaining = warning.as_deref().unwrap_or_default().lines()
+            .filter(|line| !line.starts_with(&prefix)).collect::<Vec<_>>().join("\n");
         connection
             .execute(
-                "UPDATE downloads SET staged_path = NULL, error = NULL, updated_at = ?2 WHERE id = ?1 AND status = ?3",
-                params![id, now_seconds()?, DownloadStatus::Installed],
+                "UPDATE downloads SET staged_path = NULL, error = NULLIF(?4, ''), updated_at = ?2 WHERE id = ?1 AND status = ?3",
+                params![id, now_seconds()?, DownloadStatus::Installed, remaining],
             )
             .map_err(database_error)?;
         Ok(())

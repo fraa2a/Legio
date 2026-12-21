@@ -279,15 +279,8 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
             let root = database.storage_root(&data_dir)?;
             let published = finalize_install::retry(database, &root, id)
                 .inspect_err(|_| crate::disk_usage::invalidate(app, id))?;
-            return super::staging::complete_install(
-                app,
-                database,
-                &root,
-                id,
-                id,
-                published.as_ref(),
-            )
-            .map(|_| ());
+            super::staging::complete_install(app, database, &root, id, id, published.as_ref());
+            return Ok(());
         }
         DownloadStatus::Failed | DownloadStatus::Downloaded => {}
         _ => return Err(format!("Cannot retry a {status} download")),

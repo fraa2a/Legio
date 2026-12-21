@@ -171,22 +171,29 @@ pub(super) fn complete_install<R: Runtime>(
     job_id: &str,
     game_id: &str,
     published: Option<&crate::game_library::PublishedRoot>,
-) -> Result<Duration, String> {
+) -> Duration {
     crate::disk_usage::invalidate(app, game_id);
     let started = Instant::now();
-    crate::game_library::sync_storage(database, root, published)?;
+    crate::game_library::sync_storage(database, root, published, job_id);
     let elapsed = started.elapsed();
-    finalize_install::create_install_shortcut(app, database, game_id, job_id)?;
+    if let Err(error) = finalize_install::create_install_shortcut(app, database, game_id) {
+        store::install_warning(database, job_id, "Application menu shortcut", &error);
+    }
     match completion_notification(database, job_id) {
         Ok(Some((title, name))) => {
             if let Err(error) = app.notification().builder().title(title).body(name).show() {
-                crate::application_log::failure("show_download_notification", error);
+                store::install_warning(
+                    database,
+                    job_id,
+                    "Completion notification",
+                    &error.to_string(),
+                );
             }
         }
         Ok(None) => {}
-        Err(error) => crate::application_log::failure("read_download_notification", error),
+        Err(error) => store::install_warning(database, job_id, "Completion notification", &error),
     }
-    Ok(elapsed)
+    elapsed
 }
 
 fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
@@ -257,7 +264,7 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 &job_id,
                 &game_id,
                 published.as_ref(),
-            )?;
+            );
             Ok::<_, String>(true)
         };
         let (outcome, timings) = match tauri::async_runtime::spawn_blocking(move || {

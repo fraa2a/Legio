@@ -1386,17 +1386,28 @@ fn check_clean_revision(
 }
 
 pub(crate) fn publish(database: &Database, root: &Path) -> Option<PublishedRoot> {
-    publish_with_timings(database, root, None)
+    publish_with_timings(database, root, None).ok().flatten()
+}
+
+pub(crate) fn publish_install(
+    database: &Database,
+    root: &Path,
+    job: &str,
+) -> Option<PublishedRoot> {
+    publish_with_timings(database, root, None).unwrap_or_else(|error| {
+        store::install_warning(database, job, "Library sync", &error);
+        None
+    })
 }
 
 fn publish_with_timings(
     database: &Database,
     root: &Path,
     timings: Option<&mut crate::startup_recovery::RecoveryTimings>,
-) -> Option<PublishedRoot> {
+) -> Result<Option<PublishedRoot>, String> {
     let (root, error) = match dunce::canonicalize(root) {
         Ok(root) => match sync_with_timings(database, &root, timings) {
-            Ok(revision) => return revision.map(|revision| PublishedRoot { root, revision }),
+            Ok(revision) => return Ok(revision.map(|revision| PublishedRoot { root, revision })),
             Err(error) => (root, error),
         },
         Err(error) => (root.to_path_buf(), error.to_string()),
@@ -1408,7 +1419,7 @@ fn publish_with_timings(
         crate::application_log::failure("library_registration", register_error);
     }
     record_library_warning(database, &root, &error);
-    None
+    Err(error)
 }
 
 fn record_library_warning(database: &Database, root: &Path, warning: &str) {
@@ -1435,7 +1446,8 @@ pub(crate) fn sync_storage(
     database: &Database,
     storage: &Path,
     published: Option<&PublishedRoot>,
-) -> Result<(), String> {
+    job: &str,
+) {
     match crate::finalize_install::install_root(database, storage) {
         Ok(root) => {
             let current = published.is_some_and(|published| {
@@ -1449,27 +1461,38 @@ pub(crate) fn sync_storage(
                         }
                     })
                     .unwrap_or_else(|error| {
-                        crate::application_log::failure("install_library_revision", error);
+                        store::install_warning(database, job, "Library revision check", &error);
                         false
                     })
             });
             if !current {
-                publish(database, &root);
+                publish_install(database, &root, job);
             }
         }
-        Err(error) => crate::application_log::failure("library_directory", error),
+        Err(error) => store::install_warning(database, job, "Library sync", &error),
     }
-    flush_registered(database);
-    Ok(())
+    flush_install(database, job);
+}
+
+pub(crate) fn flush_install(database: &Database, job: &str) {
+    if let Err(error) = flush_dirty(database, false, |root| {
+        publish_install(database, root, job);
+    }) {
+        store::install_warning(database, job, "Library sync", &error);
+    }
 }
 
 pub(crate) fn flush_registered(database: &Database) {
-    flush_dirty(database, false, |root| {
+    let _ = flush_dirty(database, false, |root| {
         publish(database, root);
     });
 }
 
-fn flush_dirty(database: &Database, skip_recovering: bool, mut flush: impl FnMut(&Path)) {
+fn flush_dirty(
+    database: &Database,
+    skip_recovering: bool,
+    mut flush: impl FnMut(&Path),
+) -> Result<(), String> {
     let pending = database.with_connection(|c| {
         let mut query = c
             .prepare("SELECT root FROM game_libraries WHERE dirty != 0 AND (?1 = 0 OR warning IS NOT ?2) ORDER BY root")
@@ -1480,14 +1503,12 @@ fn flush_dirty(database: &Database, skip_recovering: bool, mut flush: impl FnMut
             .collect::<Result<Vec<_>, _>>()
             .map_err(database_error)
     });
-    match pending {
-        Ok(roots) => {
-            for root in roots {
-                flush(Path::new(&root));
-            }
-        }
-        Err(error) => crate::application_log::failure("library_index", error),
+    for root in
+        pending.inspect_err(|error| crate::application_log::failure("library_index", error))?
+    {
+        flush(Path::new(&root));
     }
+    Ok(())
 }
 
 fn refresh_locked(
@@ -1576,10 +1597,10 @@ pub(crate) fn initialize(
         Err(error) => crate::application_log::failure("library_index", error),
     }
     if let Some(root) = &default_root {
-        publish_with_timings(database, root, Some(timings));
+        let _ = publish_with_timings(database, root, Some(timings));
     }
     // Do not immediately retry a dirty root that already timed out in this pass.
-    flush_dirty(database, true, |root| {
+    let _ = flush_dirty(database, true, |root| {
         refresh_on_startup(database, root, default_root.as_deref(), timings);
     });
     count
