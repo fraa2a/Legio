@@ -1276,6 +1276,7 @@ mod tests {
             .unwrap();
         let state = wait_for_native_status(&manager, &game.id, GameStatus::Running);
         assert_eq!(state.error, None);
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         let active = database
             .playtime_summaries(crate::database::now_milliseconds().unwrap())
             .unwrap()
@@ -1515,7 +1516,7 @@ mod tests {
             );
         });
         wait_for_status(&manager, &game.id, GameStatus::Running);
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         manager.stop(&game.id).unwrap();
         worker.join().unwrap();
         assert_eq!(manager.list().unwrap()[0].status, GameStatus::Idle);
@@ -1601,6 +1602,7 @@ mod tests {
         assert_eq!(manager.list().unwrap()[0].status, GameStatus::Launching);
         fs::write(&gate, b"start").unwrap();
         wait_for_status(&manager, &game.id, GameStatus::Running);
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         assert_eq!(
             database
                 .playtime_summaries(crate::database::now_milliseconds().unwrap())
@@ -1788,6 +1790,7 @@ mod tests {
             launch_error.unwrap_or_default()
         );
 
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         let typed_option_evidence =
             typed_options.then(|| game_process_option_evidence(&manager, &game.id));
         let proton_log_evidence = proton_logging.then(|| {
