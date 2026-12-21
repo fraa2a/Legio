@@ -249,21 +249,22 @@ fn removes_a_downloaded_entry_after_staging_failed() {
 
 #[test]
 fn retry_restarts_missing_archives() {
-    let (database, queue, job, directory) = downloaded_fixture();
-    fs::remove_file(queue.path(&job.id, "archive").unwrap()).unwrap();
-    let app = test_app(&directory);
     for status in [DownloadStatus::Downloaded, DownloadStatus::Failed] {
+        let (database, queue, job, directory) = downloaded_fixture();
+        fs::remove_file(queue.path(&job.id, "archive").unwrap()).unwrap();
+        let app = test_app(&directory);
+        assert!(list(&database).unwrap()[0].downloaded_bytes > 0);
         set_status(&database, &job.id, status);
         set_error(&database, &job.id, "Corrupt archive removed");
         retry_job(app.handle(), &job.id).unwrap();
         let retried = list(&database).unwrap().remove(0);
         assert_eq!(retried.status, DownloadStatus::Queued);
         assert_eq!(retried.downloaded_bytes, 0);
+        crate::database::close_test_database(&app.state::<DatabaseState>());
+        drop(app);
+        drop(database);
+        remove_directory(directory);
     }
-    crate::database::close_test_database(&app.state::<DatabaseState>());
-    drop(app);
-    drop(database);
-    remove_directory(directory);
 }
 
 #[test]
