@@ -19,6 +19,20 @@ export function updateToast(entryId: number, message: string, detail: string): v
   toast.update((notices) => notices.map((notice) => notice.entryId === entryId ? { ...notice, message, detail } : notice));
 }
 
+// Turns a recorded notification into another one, showing it again if its toast is gone.
+export function replaceToast(entryId: number, message: string, tone: ToastTone, detail: string): number {
+  if (!get(notifications).some((entry) => entry.id === entryId)) return showToast(message, tone, { detail });
+  updateNotification(entryId, message, detail, tone);
+  const shown = get(toast).find((notice) => notice.entryId === entryId);
+  const id = shown?.id ?? ++nextId;
+  // With a detail it stays until dismissed.
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  const next: Toast = { id, entryId, message, tone, detail };
+  toast.update((notices) => shown === undefined ? [...notices, next] : notices.map((notice) => notice.id === id ? next : notice));
+  return entryId;
+}
+
 // Every shown toast is also kept in the notification history, with its technical detail.
 export function showToast(message: string, tone: ToastTone = "info", action?: { onRetry?: () => void; retryLabel?: string; persistent?: boolean; detail?: string }): number {
   if (action?.onRetry === undefined) {

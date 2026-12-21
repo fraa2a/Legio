@@ -130,11 +130,12 @@ test("background download and update outcomes show a toast and enter history", a
     publish("no shortcut");
     publish("no shortcut");
     publish("no shortcut\nno sync");
-    assert.deepEqual(get(history.notifications).slice(0, 3).map(entry => [entry.message, entry.tone, entry.detail]), [
+    assert.deepEqual(get(history.notifications).slice(0, 2).map(entry => [entry.message, entry.tone, entry.detail]), [
       ["D installato con un avviso.", "warning", "no shortcut"],
       ["A installato con un avviso.", "warning", "no shortcut\nno sync"],
-      ["A installato.", "success", null],
     ]);
+    assert.ok(!get(history.notifications).some(entry => entry.message === "A installato."), "the warning replaces the success");
+    assert.deepEqual(get(toast.toast).filter(notice => notice.message.startsWith("A installato")).map(notice => [notice.tone, notice.detail]), [["warning", "no shortcut\nno sync"]]);
     assert.ok(get(toast.toast).every(notice => notice.tone !== "warning" || notice.onRetry === undefined));
 
     updateState.set({ version: "2.0.0" });
