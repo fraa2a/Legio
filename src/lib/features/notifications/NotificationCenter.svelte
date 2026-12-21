@@ -16,6 +16,7 @@
   } from "../../stores/notifications";
   import { failureReport, technicalDetail } from "../../utils/error-message";
   import { formatDateTime, formatRelativeTime } from "../../utils/format";
+  import { windowVisible } from "../../stores/window-activity";
 
   const panelId = $props.id();
 
@@ -39,7 +40,8 @@
   });
 
   $effect(() => {
-    if (!surface.open) return;
+    if (!surface.open || !$windowVisible) return;
+    now = Date.now();
     const timer = setInterval(() => { now = Date.now(); }, 30000);
     return () => clearInterval(timer);
   });

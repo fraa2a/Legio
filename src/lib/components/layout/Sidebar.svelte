@@ -2,8 +2,7 @@
   import { get } from "svelte/store";
   import { t, language } from "../../i18n";
   import { activeDownloadCount } from "../../stores/downloads";
-  import { games } from "../../stores/games";
-  import { playtime, recentGameIds } from "../../stores/playtime";
+  import { recentGamesList } from "../../stores/playtime";
   import { settings, updateSettings } from "../../stores/settings";
   import { showToast } from "../../stores/toast";
   import {
@@ -24,7 +23,6 @@
   import SidebarGameItem from "./SidebarGameItem.svelte";
   import { fadeDuration } from "../../utils/motion";
   import { toMessage } from "../../utils/errors";
-  import { recentGames } from "../../features/home/home-model";
 
 
   const icons: Record<Section, "home" | "library" | "store" | "mods" | "downloads"> = {
@@ -50,7 +48,7 @@
     });
   }
 
-  const gamesList = $derived(recentGames($games.data, $playtime.data, $recentGameIds.data).slice(0, 5).map(({ game }) => game));
+  const gamesList = $derived($recentGamesList.slice(0, 5).map(({ game }) => game));
 
   let gamesScroller: HTMLElement | undefined = $state();
   let gamesContent: HTMLElement | undefined = $state();

@@ -11,8 +11,9 @@ import { startModLinks } from "./mod-links";
 import { source, refreshSource } from "./source";
 import { checkConnectivity, network } from "./network";
 import { hasPendingLaunch, launchError, launchStates, startLaunchEvents } from "./launch";
-import { playtime } from "./playtime";
+import { playtime, recentGameIds } from "./playtime";
 import { importSteamLibrary } from "./steam-library";
+import { windowVisible } from "./window-activity";
 import { get } from "svelte/store";
 import { showToast } from "./toast";
 import { t } from "../i18n";
@@ -32,7 +33,7 @@ export function configureSteamScanInterval(minutes: number): void {
   steamScanTimer = null;
   if (!get(settings).data.syncSteamGames) return;
   steamScanTimer = setInterval(() => {
-    if (get(settings).data.syncSteamGames && !get(hasPendingLaunch)) void importSteamLibrary();
+    if (get(settings).data.syncSteamGames && !get(hasPendingLaunch) && get(windowVisible)) void importSteamLibrary();
   }, minutes * 60 * 1000);
 }
 
@@ -68,8 +69,10 @@ export async function hydrateApp(): Promise<void> {
     return;
   }
   await startLaunchEvents();
-  if (get(settings).status !== "ready") await settings.load();
-  if (get(appInfo).status !== "ready") await appInfo.load();
+  await Promise.all([
+    get(settings).status !== "ready" ? settings.load() : Promise.resolve(),
+    get(appInfo).status !== "ready" ? appInfo.load() : Promise.resolve(),
+  ]);
   const startup = await getStartupRecoveryStatus();
   markStartup("recovery-ready");
   if (startup.recoveryError !== null) showToast(startup.recoveryError, "error", { persistent: true });
@@ -88,6 +91,7 @@ export async function hydrateApp(): Promise<void> {
     network.load(),
     launchStates.load(),
     playtime.load(),
+    recentGameIds.load(),
   ]);
   startDownloadProgressPolling();
   await startAppEvents().catch((error: unknown) => {

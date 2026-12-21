@@ -49,7 +49,7 @@ import { installNotice, launchNotice } from "../features/modding/modding-model";
 import { showModdingFailure, showModdingResult } from "../features/modding/modding-feedback";
 import { showToast } from "./toast";
 import { toMessage } from "../utils/errors";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 
 type Resource<T> = ReturnType<typeof createResource<T>>;
 
@@ -71,7 +71,7 @@ function modResource<T>(initial: T, load: () => Promise<T>, isEmpty?: (data: T) 
 
 export const moddableGames = modResource<ModdableGame[]>([], listModdableGames, (games) => games.length === 0);
 
-export const moddableGameById = derived(moddableGames, (state) => new Map(state.data.map((game) => [game.gameId, game])));
+export const moddableGameById = derivedData(moddableGames, (data) => new Map(data.map((game) => [game.gameId, game])));
 
 // The list needs the Thunderstore game list, so it is read once and then kept in sync by the actions below.
 export function loadModdableGames(): Promise<void> {

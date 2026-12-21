@@ -1,17 +1,16 @@
-import { derived } from "svelte/store";
 import { listGameUpdates, type GameUpdate } from "../services/game-updates";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 
 export const gameUpdates = createResource<GameUpdate[]>([], listGameUpdates);
 
-export const gameUpdatesByGameId = derived(gameUpdates, (state) => {
+export const gameUpdatesByGameId = derivedData(gameUpdates, (data) => {
   const index = new Set<string>();
-  for (const update of state.data) index.add(update.gameId);
+  for (const update of data) index.add(update.gameId);
   return index;
 });
 
-export const gameUpdatesBySteamAppId = derived(gameUpdates, (state) => {
+export const gameUpdatesBySteamAppId = derivedData(gameUpdates, (data) => {
   const index = new Set<number>();
-  for (const update of state.data) index.add(update.steamAppId);
+  for (const update of data) index.add(update.steamAppId);
   return index;
 });

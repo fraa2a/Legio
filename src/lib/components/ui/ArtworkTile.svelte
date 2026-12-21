@@ -83,6 +83,8 @@
      rounded shape; the card keeps overflow-hidden as the fallback elsewhere. */
   .tile {
     clip-path: inset(0 round var(--radius-panel));
+    content-visibility: auto;
+    contain-intrinsic-size: auto 18rem;
   }
 
   .tile::after {

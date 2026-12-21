@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { onDestroy, tick, type Snippet } from "svelte";
   import { fade } from "svelte/transition";
   import { fadeDuration } from "../../utils/motion";
 
@@ -38,6 +38,8 @@
     clearTimeout(timer);
     visible = false;
   }
+
+  onDestroy(() => clearTimeout(timer));
 </script>
 
 <svelte:window onkeydown={(event) => { if (event.key === "Escape") hide(); }} />

@@ -18,6 +18,7 @@
   import { abortGameLaunch, cancelPendingGameId, launchStateByGame, pendingGameId, playGame, stopGameProcess } from "../../stores/launch";
   import { openGame } from "../../stores/navigation";
   import { toMessage } from "../../utils/errors";
+  import { windowVisible } from "../../stores/window-activity";
   import { markStartupCover } from "../../utils/startup-metrics";
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
@@ -36,6 +37,8 @@
   let bannerUrl = $state<string | null>(null);
 
   $effect(() => {
+    if (!$windowVisible) return;
+    now = Date.now();
     const timer = setInterval(() => { now = Date.now(); }, 60000);
     return () => clearInterval(timer);
   });

@@ -1,7 +1,7 @@
 import { showToast } from "./toast";
 import { windowActive, windowVisible } from "./window-activity";
 import { t } from "../i18n";
-import { derived, get, writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import {
   cancelGameLaunch,
   inspectSteamGameLaunch,
@@ -13,7 +13,7 @@ import {
 } from "../services/steam-accounts";
 import type { Game } from "../services/local-state";
 import { toMessage } from "../utils/errors";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 import { appInfo } from "./app-info";
 import { launchGame, type LaunchProfileChoice } from "../services/launch";
 import { getCompatibilityLogsDirectory, usesCompatibilityRunner } from "../services/game-settings";
@@ -24,18 +24,18 @@ import { createRetryingSubscriptions } from "./event-subscriptions";
 
 export const launchStates = createResource<GameLaunchState[]>([], listGameLaunchStates);
 
-export const launchStateByGame = derived(launchStates, (state) => {
+export const launchStateByGame = derivedData(launchStates, (data) => {
   const index = new Map<string, GameLaunchState>();
-  for (const launch of state.data) index.set(launch.gameId, launch);
+  for (const launch of data) index.set(launch.gameId, launch);
   return index;
 });
 
-export const hasPendingLaunch = derived(launchStates, (state) =>
-  state.data.some((launch) => launch.status !== "idle"),
+export const hasPendingLaunch = derivedData(launchStates, (data) =>
+  data.some((launch) => launch.status !== "idle"),
 );
 
-export const hasRunningGame = derived(launchStates, (state) =>
-  state.data.some((launch) => launch.status === "running"),
+export const hasRunningGame = derivedData(launchStates, (data) =>
+  data.some((launch) => launch.status === "running"),
 );
 
 export const launchError = writable<string | null>(null);

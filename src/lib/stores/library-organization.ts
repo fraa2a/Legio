@@ -1,4 +1,4 @@
-import { derived, get } from "svelte/store";
+import { get } from "svelte/store";
 import {
   createCollection,
   deleteCollection,
@@ -12,15 +12,15 @@ import {
   type LibraryOrganization,
   type PlayStatus,
 } from "../services/library-organization";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 import { notifyLibraryLoad } from "./library-notices";
 
 export const libraryOrganization = createResource<LibraryOrganization>({ games: [], collections: [] }, getLibraryOrganization);
 notifyLibraryLoad(libraryOrganization, "Impossibile caricare le raccolte della libreria.");
 
-export const organizationByGame = derived(
+export const organizationByGame = derivedData(
   libraryOrganization,
-  ($organization) => new Map<string, GameOrganization>($organization.data.games.map((game) => [game.gameId, game])),
+  (data) => new Map<string, GameOrganization>(data.games.map((game) => [game.gameId, game])),
 );
 
 async function apply(task: Promise<LibraryOrganization>): Promise<void> {

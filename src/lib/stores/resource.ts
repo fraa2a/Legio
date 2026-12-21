@@ -1,12 +1,28 @@
-import { get, writable, type Readable } from "svelte/store";
+import { derived, get, writable, type Readable } from "svelte/store";
 import { toMessage } from "../utils/errors";
 
 export type LoadStatus = "idle" | "loading" | "ready" | "empty" | "error";
 
-interface LoadState<T> {
+export interface LoadState<T> {
   status: LoadStatus;
   data: T;
   error: string | null;
+}
+
+// Memoizes a projection on the resource's data reference so status-only transitions
+// (e.g. ready -> loading) do not rebuild maps or derived indexes.
+export function derivedData<T, U>(resource: Readable<LoadState<T>>, project: (data: T) => U): Readable<U> {
+  let initialized = false;
+  let lastData: T;
+  let lastValue: U;
+  return derived(resource, (state) => {
+    if (!initialized || state.data !== lastData) {
+      initialized = true;
+      lastData = state.data;
+      lastValue = project(state.data);
+    }
+    return lastValue;
+  });
 }
 
 type Resource<T> = Readable<LoadState<T>> & {
