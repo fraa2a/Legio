@@ -630,14 +630,7 @@ pub(crate) fn recover_profile_swaps(
                         target_dir.display()
                     ));
                 }
-                if let Err(error) =
-                    cleanup_staging_profile(database, &swap.built_profile_id, &built_dir)
-                {
-                    crate::application_log::failure("cleanup_staging_profile", &error);
-                    first_error.get_or_insert(error);
-                    continue;
-                }
-                database.delete_profile_swap(&swap.target_profile_id)?;
+                database.finish_profile_rollback(&swap)?;
             }
             crate::database::SwapPhase::Committed => match fs::remove_dir_all(&backup) {
                 Ok(()) => {
@@ -932,10 +925,16 @@ mod tests {
         };
         let blocked = stage("Blocked");
         let other = stage("Other");
+        fs::remove_dir(env.profile_dir()).unwrap();
+        db.insert_profile_swap(&env.profile.id, &env.game_id, &blocked.id, false)
+            .unwrap();
+        let built_dir = env.paths.profile_dir(&env.game_id, &blocked.id).unwrap();
+        fs::create_dir_all(&built_dir).unwrap();
         db.with_connection(|connection| {
             connection
                 .execute_batch(
-                    "CREATE TEMP TRIGGER block_delete BEFORE DELETE ON mod_profiles
+                    "UPDATE mod_profiles SET staging_kind = NULL WHERE name = 'Blocked';
+                 CREATE TEMP TRIGGER block_delete BEFORE DELETE ON mod_profiles
                  WHEN OLD.name = 'Blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
                 )
                 .map_err(crate::database::database_error)
@@ -945,6 +944,19 @@ mod tests {
         assert!(recover_profile_swaps(db, &env.paths).is_err());
         assert!(db.mod_profile(&blocked.id).unwrap().is_some());
         assert!(db.mod_profile(&other.id).unwrap().is_none());
+        assert!(db.list_profile_swaps().unwrap().is_empty());
+        assert!(!built_dir.exists());
+        db.with_connection(|db| {
+            db.execute_batch("DROP TRIGGER block_delete")
+                .map_err(crate::database::database_error)
+        })
+        .unwrap();
+        let new_file = env.profile_dir().join("new.txt");
+        fs::create_dir_all(env.profile_dir()).unwrap();
+        fs::write(&new_file, "new").unwrap();
+        recover_profile_swaps(db, &env.paths).unwrap();
+        assert!(db.mod_profile(&blocked.id).unwrap().is_none());
+        assert!(new_file.exists());
     }
 
     #[test]

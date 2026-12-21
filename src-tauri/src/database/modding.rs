@@ -366,6 +366,24 @@ impl Database {
         })
     }
 
+    pub(crate) fn finish_profile_rollback(&self, swap: &ModProfileSwap) -> Result<(), String> {
+        self.with_connection(|connection| {
+            let tx = connection.unchecked_transaction().map_err(database_error)?;
+            // Legacy swaps have no staging kind. Only the built profile needs cleanup now.
+            tx.execute(
+                "UPDATE mod_profiles SET staging_kind = 'update' WHERE id = ?1 AND is_staging = 1",
+                [&swap.built_profile_id],
+            )
+            .map_err(database_error)?;
+            tx.execute(
+                "DELETE FROM mod_profile_swaps WHERE target_profile_id = ?1",
+                [&swap.target_profile_id],
+            )
+            .map_err(database_error)?;
+            tx.commit().map_err(database_error)
+        })
+    }
+
     pub(crate) fn delete_profile_swap(&self, target_profile_id: &str) -> Result<(), String> {
         let target_profile_id = parse_profile_id(target_profile_id)?;
         self.with_connection(|connection| {
