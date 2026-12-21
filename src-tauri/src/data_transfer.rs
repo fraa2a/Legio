@@ -704,9 +704,7 @@ fn require_absolute(path: &str) -> Result<PathBuf, String> {
 async fn run_blocking(
     task: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| format!("Data transfer task failed: {error}"))?
+    crate::commands::run_blocking("Data transfer", task).await
 }
 
 #[tauri::command]

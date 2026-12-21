@@ -183,14 +183,20 @@ pub async fn uninstall_profile_mod(
     .await
 }
 
-/// Switches `full_names` with the mods `mode` adds. Mods that could not be
-/// switched are listed in the outcome and stay as they were.
-#[tauri::command]
-pub async fn set_profile_mods_enabled(
+enum ModToggleRequest {
+    Selected {
+        full_names: Vec<String>,
+        mode: ModSwitch,
+    },
+    All {
+        enabled: bool,
+    },
+}
+
+async fn run_profile_mod_toggle(
     app: AppHandle,
     profile_id: String,
-    full_names: Vec<String>,
-    mode: ModSwitch,
+    request: ModToggleRequest,
 ) -> Result<ToggleOutcome, String> {
     let schema = local_schema(&app).await?;
     run_modding(app, move |app, database, paths, locks| {
@@ -204,13 +210,39 @@ pub async fn set_profile_mods_enabled(
             |ctx, community| {
                 // Enabling copies from the package cache, so a lost cache
                 // is downloaded once and the attempt repeated.
-                set_mods_enabled(ctx, &profile_id, &full_names, mode, |package| {
-                    redownload_package(app, ctx, community, &profile_id, package)
-                })
-                .map_err(|error| error.to_string())
+                let result = match request {
+                    ModToggleRequest::Selected { full_names, mode } => {
+                        set_mods_enabled(ctx, &profile_id, &full_names, mode, |package| {
+                            redownload_package(app, ctx, community, &profile_id, package)
+                        })
+                    }
+                    ModToggleRequest::All { enabled } => {
+                        set_all_mods_enabled(ctx, &profile_id, enabled, |package| {
+                            redownload_package(app, ctx, community, &profile_id, package)
+                        })
+                    }
+                };
+                result.map_err(|error| error.to_string())
             },
         )
     })
+    .await
+}
+
+/// Switches `full_names` with the mods `mode` adds. Mods that could not be
+/// switched are listed in the outcome and stay as they were.
+#[tauri::command]
+pub async fn set_profile_mods_enabled(
+    app: AppHandle,
+    profile_id: String,
+    full_names: Vec<String>,
+    mode: ModSwitch,
+) -> Result<ToggleOutcome, String> {
+    run_profile_mod_toggle(
+        app,
+        profile_id,
+        ModToggleRequest::Selected { full_names, mode },
+    )
     .await
 }
 
@@ -222,24 +254,7 @@ pub async fn set_all_profile_mods_enabled(
     profile_id: String,
     enabled: bool,
 ) -> Result<ToggleOutcome, String> {
-    let schema = local_schema(&app).await?;
-    run_modding(app, move |app, database, paths, locks| {
-        require_profile_not_running(app, database, paths, &profile_id)?;
-        with_game_rules(
-            database,
-            paths,
-            locks,
-            &schema,
-            &profile_id,
-            |ctx, community| {
-                set_all_mods_enabled(ctx, &profile_id, enabled, |package| {
-                    redownload_package(app, ctx, community, &profile_id, package)
-                })
-                .map_err(|error| error.to_string())
-            },
-        )
-    })
-    .await
+    run_profile_mod_toggle(app, profile_id, ModToggleRequest::All { enabled }).await
 }
 
 #[tauri::command]

@@ -175,7 +175,7 @@ pub(crate) fn file_name(file: &ResolvedFile) -> String {
     })
 }
 
-fn is_archive_name(name: &str) -> bool {
+pub(crate) fn is_archive_name(name: &str) -> bool {
     std::path::Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())

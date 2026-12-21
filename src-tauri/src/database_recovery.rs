@@ -145,9 +145,7 @@ fn failed_data_directory(app: &AppHandle) -> Result<PathBuf, String> {
 async fn run_blocking<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| format!("Database recovery task failed: {error}"))?
+    crate::commands::run_blocking("Database recovery", task).await
 }
 
 #[tauri::command]

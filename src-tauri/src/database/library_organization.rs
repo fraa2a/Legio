@@ -168,6 +168,7 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn create_collection(&self, name: &str) -> Result<LibraryOrganization, String> {
         self.create_collection_with_games(name, &[])
             .map(|created| created.organization)

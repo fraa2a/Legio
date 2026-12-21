@@ -6,7 +6,7 @@ use reqwest::{
     Client, StatusCode, Url,
     header::{CONTENT_TYPE, HeaderMap, HeaderValue, REFERER},
 };
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 const FILE_PAGE: &str = "https://1fichier.com/";
 const LINK_CHECKER: &str = "https://1fichier.com/check_links.pl";
@@ -57,14 +57,7 @@ fn parse_file_info(report: &str, id: &str) -> Result<FileInfo, String> {
 }
 
 fn has_archive_extension(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["zip", "7z", "rar"]
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
+    crate::download_selection::is_archive_name(name)
 }
 
 /// Reads size and name from the public link checker. Requesting the download

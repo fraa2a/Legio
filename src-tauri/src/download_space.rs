@@ -230,7 +230,11 @@ pub(crate) fn forecast(
         {
             target.2 = target.2.saturating_add(reservation.demand.library.estimate);
         } else if size_bytes == Some(0) {
-            volumes.push((&reservation.library, None, reservation.demand.library.estimate));
+            volumes.push((
+                &reservation.library,
+                None,
+                reservation.demand.library.estimate,
+            ));
         }
     }
     let volumes: Vec<VolumeSpace> = volumes
