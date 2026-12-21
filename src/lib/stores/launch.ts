@@ -20,6 +20,7 @@ import { getCompatibilityLogsDirectory, usesCompatibilityRunner } from "../servi
 import { settings } from "./settings";
 import { hideWindow, showWindow } from "../services/window";
 import { describeModdingError } from "../utils/modding-errors";
+import { createRetryingSubscriptions } from "./event-subscriptions";
 
 export const launchStates = createResource<GameLaunchState[]>([], listGameLaunchStates);
 
@@ -45,7 +46,6 @@ export const accountSwitchGame = writable<Game | null>(null);
 let accountSwitchProfile: LaunchProfileChoice = { kind: "last_used" };
 
 let eventsReady = false;
-let listening: Promise<void> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let gameGroupActive = false;
 let restoreOnExit = false;
@@ -94,33 +94,48 @@ windowVisible.subscribe((visible) => {
 
 function configureLaunchPolling(): void {
   if (pollTimer !== null) clearInterval(pollTimer);
-  pollTimer = get(hasPendingLaunch) && (!eventsReady || get(windowActive))
-    ? setInterval(() => void launchStates.load(), eventsReady ? 30000 : 2000)
-    : null;
+  if (get(hasPendingLaunch) && (!eventsReady || get(windowActive))) {
+    pollTimer = setInterval(() => void launchStates.load(), eventsReady ? 30000 : 2000);
+  } else if (!eventsReady && get(windowActive)) {
+    // Fallback polling to detect external launches while native launch events are unavailable.
+    pollTimer = setInterval(() => void launchStates.load(), 5000);
+  } else {
+    pollTimer = null;
+  }
 }
 
 hasPendingLaunch.subscribe(configureLaunchPolling);
 windowActive.subscribe((active) => {
-  if (active && eventsReady) void launchStates.load();
+  if (active) void launchStates.load();
   configureLaunchPolling();
 });
 
+const launchEventSubscriptions = createRetryingSubscriptions(
+  [
+    {
+      subscribe: () => onGameLaunchStates((states) => launchStates.set(states)),
+      onReady: () => {
+        eventsReady = true;
+        configureLaunchPolling();
+      },
+      onError: (error) => {
+        console.warn("Game activity events unavailable; polling remains enabled", error);
+      },
+    },
+    {
+      subscribe: () => onShortcutLaunchFailure((message) => launchError.set(message)),
+      onError: (error) => {
+        console.warn("Shortcut failure events unavailable", error);
+      },
+    },
+  ],
+  { retryWarning: "Retrying launch event subscriptions failed" },
+);
+
 export function startLaunchEvents(): Promise<void> {
-  listening ??= (async () => {
-    try {
-      await onGameLaunchStates((states) => launchStates.set(states));
-      eventsReady = true;
-      configureLaunchPolling();
-    } catch (error) {
-      console.warn("Game activity events unavailable; polling remains enabled", error);
-    }
-    try {
-      await onShortcutLaunchFailure((message) => launchError.set(message));
-    } catch (error) {
-      console.warn("Shortcut failure events unavailable", error);
-    }
-  })();
-  return listening;
+  return launchEventSubscriptions.start().catch(() => {
+    configureLaunchPolling();
+  });
 }
 
 export async function playGame(game: Game, profile: LaunchProfileChoice = { kind: "last_used" }): Promise<void> {

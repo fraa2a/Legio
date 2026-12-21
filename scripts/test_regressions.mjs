@@ -265,7 +265,9 @@ test("catalog requests the next remote page after local pages", async () => {
 });
 
 test("library groups preserve matching versions and sum all installations through the summary index", async () => {
-  const { libraryGroups, libraryItems } = await loadModule("../src/lib/features/library/library-model.ts");
+  const { libraryGroups, libraryItems } = await loadModule("../src/lib/features/library/library-model.ts", {
+    "../../utils/text-search.js": new URL("../src/lib/utils/text-search.js", import.meta.url).href,
+  });
   const games = [
     { id: "first", name: "Portal original", steamAppId: 400, steamInstallPath: "/steam" },
     { id: "second", name: "Portal modded", steamAppId: 400, steamInstallPath: null },
@@ -279,6 +281,14 @@ test("library groups preserve matching versions and sum all installations throug
   assert.equal(modded[0].totalMilliseconds, 300);
   const original = libraryItems(libraryGroups(games, "original"), "original", summaries, launches);
   assert.equal(original[0].game.id, "first", "running versions do not override a different query match");
+
+  // Unified search matches diacritics and ordered subsequences like Ctrl+K palette.
+  const unicodeGames = [
+    { id: "pk", name: "Pokémon Legends", steamAppId: null, steamInstallPath: null },
+    { id: "hk", name: "Hollow Knight", steamAppId: null, steamInstallPath: null },
+  ];
+  assert.equal(libraryGroups(unicodeGames, "pokemon").length, 1);
+  assert.equal(libraryGroups(unicodeGames, "hk").length, 1);
 });
 
 test("source indexing preserves verified precedence and release order", async () => {
@@ -319,6 +329,7 @@ test("native launch events invalidate stale reads and reduce polling during game
       "../services/steam-accounts": service,
       "../utils/errors": errors,
       "./resource": await load("src/lib/stores/resource.ts"),
+      "./event-subscriptions": await load("src/lib/stores/event-subscriptions.ts"),
       "./toast": dataModule("export const showToast = (message, tone, action) => globalThis.legioLaunchEvents.toasts.push([message, tone, action?.detail]);"),
       "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchEvents.active; export const windowVisible = globalThis.legioLaunchEvents.visible;"),
       "./app-info": dataModule("export const appInfo = globalThis.legioLaunchEvents.info;"),
@@ -719,5 +730,82 @@ test("bootstrap keeps successful listeners and retries only the failed subscript
     globalThis.setTimeout = originalSetTimeout;
     globalThis.clearTimeout = originalClearTimeout;
     delete globalThis.legioBootstrapRetry;
+  }
+});
+
+test("launch events poll for external launches while unavailable and retry failed subscriptions", async () => {
+  let stateAttempts = 0;
+  let stateListener = null;
+  const intervals = [];
+  const timeouts = [];
+  let listCalls = 0;
+  globalThis.legioLaunchRetry = {
+    settings: writable({ data: { hideOnGameStart: false } }),
+    info: writable({ data: { trayAvailable: false } }),
+    active: writable(true),
+    visible: writable(true),
+    list: async () => { listCalls += 1; return []; },
+    states: async (cb) => {
+      stateAttempts += 1;
+      if (stateAttempts === 1) throw new Error("ipc unavailable");
+      stateListener = cb;
+      return () => {};
+    },
+    failure: async () => () => {},
+  };
+  const service = dataModule(`
+    export const listGameLaunchStates = () => globalThis.legioLaunchRetry.list();
+    export const onGameLaunchStates = cb => globalThis.legioLaunchRetry.states(cb);
+    export const onShortcutLaunchFailure = cb => globalThis.legioLaunchRetry.failure(cb);
+    export const cancelGameLaunch = async () => {};
+    export const inspectSteamGameLaunch = async () => ({});
+    export const stopGame = async () => {};
+  `);
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  globalThis.setInterval = (_cb, ms) => { const timer = { ms, cleared: false }; intervals.push(timer); return timer; };
+  globalThis.clearInterval = (timer) => { if (timer) timer.cleared = true; };
+  globalThis.setTimeout = (fn) => { const handle = { fn, cleared: false }; timeouts.push(handle); return handle; };
+  globalThis.clearTimeout = (handle) => { if (handle) handle.cleared = true; };
+  try {
+    const { load } = createModuleLoader({ "src/lib/utils/errors": errors });
+    const launch = await loadModule("../src/lib/stores/launch.ts", {
+      "../services/steam-accounts": service,
+      "../utils/errors": errors,
+      "./resource": await load("src/lib/stores/resource.ts"),
+      "./event-subscriptions": await load("src/lib/stores/event-subscriptions.ts"),
+      "./toast": dataModule("export const showToast = () => {};"),
+      "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchRetry.active; export const windowVisible = globalThis.legioLaunchRetry.visible;"),
+      "./app-info": dataModule("export const appInfo = globalThis.legioLaunchRetry.info;"),
+      "./settings": dataModule("export const settings = globalThis.legioLaunchRetry.settings;"),
+      "../services/launch": dataModule("export const launchGame = async () => {};"),
+      "../services/game-settings": dataModule("export const getCompatibilityLogsDirectory = async () => ''; export const usesCompatibilityRunner = () => false;"),
+      "../services/window": dataModule("export const hideWindow = async () => {}; export const showWindow = async () => {};"),
+      "../utils/modding-errors": dataModule("export const describeModdingError = (m) => m;"),
+    });
+    await launch.startLaunchEvents();
+    assert.equal(intervals.at(-1)?.ms, 5000, "fallback idle polling runs while events are unavailable");
+    assert.equal(timeouts.length, 1, "failed launch subscription schedules retry");
+
+    // Window focus refreshes even while eventsReady is false.
+    const callsBeforeFocus = listCalls;
+    globalThis.legioLaunchRetry.active.set(false);
+    globalThis.legioLaunchRetry.active.set(true);
+    assert.equal(listCalls, callsBeforeFocus + 1);
+
+    // Retry succeeds and stops idle fallback polling.
+    await timeouts[0].fn();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(stateAttempts, 2);
+    assert.ok(stateListener !== null);
+    assert.equal(intervals.at(-1)?.cleared, true);
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    delete globalThis.legioLaunchRetry;
   }
 });

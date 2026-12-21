@@ -1,14 +1,38 @@
 import type { Game } from "../../services/local-state";
 import type { PlaytimeSummary } from "../../services/playtime";
 
-// The backend orders and deduplicates the recent games; this pairs its ids with the loaded data.
+// The backend orders and deduplicates the recent games; this pairs its ids with aggregated playtime.
 export function recentGames(games: Game[], summaries: PlaytimeSummary[], recentIds: readonly string[]) {
-  const gameById = new Map(games.map((game) => [game.id, game]));
+  const gameById = new Map<string, Game>();
+  const gamesBySteamAppId = new Map<number, Game[]>();
+  for (const game of games) {
+    gameById.set(game.id, game);
+    if (game.steamAppId !== null) {
+      const peers = gamesBySteamAppId.get(game.steamAppId);
+      if (peers === undefined) gamesBySteamAppId.set(game.steamAppId, [game]);
+      else peers.push(game);
+    }
+  }
   const summaryById = new Map(summaries.map((summary) => [summary.gameId, summary]));
   return recentIds.flatMap((id) => {
     const game = gameById.get(id);
-    const summary = summaryById.get(id);
-    return game === undefined || summary === undefined ? [] : [{ game, summary }];
+    if (game === undefined) return [];
+    const peers = game.steamAppId === null ? [game] : (gamesBySteamAppId.get(game.steamAppId) ?? [game]);
+    let totalMilliseconds = 0;
+    let activeSessions = 0;
+    let lastPlayedAt: number | null = null;
+    let foundSummary = false;
+    for (const peer of peers) {
+      const peerSummary = summaryById.get(peer.id);
+      if (peerSummary === undefined) continue;
+      foundSummary = true;
+      totalMilliseconds += peerSummary.totalMilliseconds;
+      activeSessions += peerSummary.activeSessions;
+      if (peerSummary.lastPlayedAt !== null && (lastPlayedAt === null || peerSummary.lastPlayedAt > lastPlayedAt)) {
+        lastPlayedAt = peerSummary.lastPlayedAt;
+      }
+    }
+    return foundSummary ? [{ game, summary: { gameId: game.id, totalMilliseconds, activeSessions, lastPlayedAt } }] : [];
   });
 }
 

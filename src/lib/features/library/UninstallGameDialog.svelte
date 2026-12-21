@@ -54,7 +54,7 @@
 >
   {#if directory !== null}
     <p class="select-text break-all rounded-control bg-legio-fill p-3 font-mono text-xs text-legio-fg" data-selectable>{directory}</p>
-    <Callout tone="danger" message={t("Verranno eliminati anche eventuali salvataggi e mod presenti in questa cartella. L'operazione non può essere annullata.", $language)} />
+    <Callout tone="danger" message={t("Verranno eliminati anche eventuali salvataggi e mod presenti in questa cartella. La cronologia delle sessioni e il tempo di gioco restano conservati nelle statistiche. L'operazione non può essere annullata.", $language)} />
   {:else if checking}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Verifica della cartella del gioco...", $language)}</p>
   {/if}

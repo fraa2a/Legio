@@ -15,7 +15,7 @@
 </script>
 
 <SettingsGroup icon="package" title={t("Dati", $language)}>
-  <SettingsRow label={t("Esporta i dati", $language)} description={t("Salva libreria, tempi di gioco, impostazioni e immagini personalizzate in un unico file, come backup o per spostarli su un altro PC.", $language)}>
+  <SettingsRow label={t("Esporta i dati", $language)} description={t("Salva libreria, tempi di gioco, impostazioni e immagini personalizzate in un unico file. Restano esclusi i file dei giochi installati, i salvataggi, i file delle mod e le chiavi salvate nel portachiavi di sistema.", $language)}>
     <Button label={t("Esporta", $language)} variant="secondary" disabled={busy} onClick={() => void runExport()} />
   </SettingsRow>
   <SettingsRow label={t("Importa i dati", $language)} description={t("Sostituisce i dati attuali con quelli di un file esportato da Legio.", $language)}>
