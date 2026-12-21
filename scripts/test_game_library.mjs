@@ -61,7 +61,7 @@ test("transfer asks only for a destination library and stays disabled while the 
     "src/lib/i18n": dataModule(storeImport + 'export const language=writable("it"); export const t=value=>value;'),
     "src/lib/stores/app-info": dataModule(storeImport + 'export const appInfo=writable({data:{platform:"windows"}});'),
     "src/lib/stores/launch": dataModule('export const launchStateByGame=globalThis.libraryFixture.launch;'),
-    "src/lib/stores/playtime": dataModule(storeImport + 'export const playtime=writable({data:[{gameId:"game",totalMilliseconds:3600000,activeSessions:0}]}); playtime.load=async()=>{}; playtime.reload=async()=>{};'),
+    "src/lib/stores/playtime": dataModule(storeImport + 'export const playtime=writable({data:[{gameId:"game",totalMilliseconds:3600000,activeSessions:0}]}); playtime.load=async()=>{}; playtime.reload=async()=>{}; export const playtimeByGame=writable(new Map([["game",{gameId:"game",totalMilliseconds:3600000,activeSessions:0}]])); export const startActivePlaytimeRefresh=()=>()=>{};'),
     "src/lib/services/playtime": dataModule('export const setGamePlaytime=async(...args)=>{globalThis.libraryFixture.calls.push(args);};'),
     "src/lib/stores/games": dataModule('export const reconcileGame=()=>{};'),
     "src/lib/stores/game-libraries": dataModule(storeImport + 'export const gameLibraries=writable({data:[{id:"current",root:"/old",games:[{id:"game",name:"My Game"}]}]}); gameLibraries.load=async()=>{}; gameLibraries.reload=async()=>{};'),
