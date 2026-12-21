@@ -21,6 +21,9 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+// On Windows, monotonic Instant advances during OS sleep/hibernate. Any single
+// heartbeat gap beyond this threshold is treated as a suspend jump and clamped.
+const MAX_HEARTBEAT_DELTA: Duration = Duration::from_secs(90);
 
 impl GameLaunchManager {
     /// Starts the game with `launch`, waits for its process and follows it until it exits.
@@ -472,7 +475,7 @@ impl Drop for LaunchMonitor<'_> {
 struct SessionTracking {
     database: Arc<Database>,
     session: GameSession,
-    started: Instant,
+    accumulated_ms: i64,
     last_heartbeat: Instant,
 }
 
@@ -483,29 +486,42 @@ impl SessionTracking {
         Ok(Self {
             database,
             session,
-            started,
+            accumulated_ms: 0,
             last_heartbeat: started,
         })
     }
 
-    // Only the start is a wall-clock reading. Clock corrections must not
-    // change the duration recorded by this monitor.
+    fn advance_by(&mut self, delta: Duration) {
+        let bounded = if delta > MAX_HEARTBEAT_DELTA {
+            SESSION_HEARTBEAT_INTERVAL
+        } else {
+            delta
+        };
+        let millis = i64::try_from(bounded.as_millis()).unwrap_or(i64::MAX);
+        self.accumulated_ms = self.accumulated_ms.saturating_add(millis);
+    }
+
+    // Only the start is a wall-clock reading. Clock corrections and suspend gaps
+    // must not inflate the duration recorded by this monitor.
     fn timestamp(&self) -> i64 {
-        let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
-        self.session.started_at.saturating_add(elapsed)
+        self.session.started_at.saturating_add(self.accumulated_ms)
     }
 
     fn heartbeat_if_due(&mut self) -> Result<(), String> {
-        if self.last_heartbeat.elapsed() < SESSION_HEARTBEAT_INTERVAL {
+        let delta = self.last_heartbeat.elapsed();
+        if delta < SESSION_HEARTBEAT_INTERVAL {
             return Ok(());
         }
+        self.advance_by(delta);
+        self.last_heartbeat = Instant::now();
         self.database
             .heartbeat_game_session(&self.session, self.timestamp())?;
-        self.last_heartbeat = Instant::now();
         Ok(())
     }
 
-    fn finish(self) -> Result<(), String> {
+    fn finish(mut self) -> Result<(), String> {
+        let delta = self.last_heartbeat.elapsed();
+        self.advance_by(delta);
         self.database
             .end_game_session(&self.session, self.timestamp())
     }
@@ -593,8 +609,7 @@ mod tests {
             })
             .unwrap();
         let mut tracking = SessionTracking::start(Arc::clone(&database), &game.id).unwrap();
-        tracking.started -= SESSION_HEARTBEAT_INTERVAL;
-        tracking.last_heartbeat = tracking.started;
+        tracking.last_heartbeat -= SESSION_HEARTBEAT_INTERVAL;
         tracking.heartbeat_if_due().unwrap();
         let start = tracking.session.started_at;
         let active = database.playtime_summaries(start - 10_000).unwrap();
@@ -603,6 +618,29 @@ mod tests {
         let closed = database.playtime_summaries(start - 10_000).unwrap();
         assert!(closed[0].total_milliseconds >= active[0].total_milliseconds);
         assert_eq!(closed[0].active_sessions, 0);
+    }
+
+    #[test]
+    fn suspend_gap_is_clamped_instead_of_inflating_playtime() {
+        let directory = crate::test_support::TempDir::new();
+        let database = Arc::new(Database::open(&directory).unwrap());
+        let game = database
+            .create_game(crate::database::CreateGameInput {
+                name: "Suspended".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let mut tracking = SessionTracking::start(Arc::clone(&database), &game.id).unwrap();
+        let start = tracking.session.started_at;
+        // Simulate a 4-hour sleep/hibernate jump between heartbeats.
+        tracking.advance_by(Duration::from_secs(4 * 3600));
+        assert_eq!(
+            tracking.accumulated_ms,
+            SESSION_HEARTBEAT_INTERVAL.as_millis() as i64
+        );
+        tracking.finish().unwrap();
+        let closed = database.playtime_summaries(start).unwrap();
+        assert!(closed[0].total_milliseconds < 60_000);
     }
 
     #[test]

@@ -156,4 +156,28 @@ mod tests {
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }
+
+    #[test]
+    fn activity_preserves_sessions_after_game_removal() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-activity-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&directory).unwrap();
+        let game = database
+            .create_game(CreateGameInput {
+                name: "Removed".to_owned(),
+                steam_app_id: Some(400),
+            })
+            .unwrap();
+        let hour = 3_600_000;
+        let session = database.start_game_session(&game.id, 10 * hour).unwrap();
+        database.end_game_session(&session, 12 * hour).unwrap();
+        database.remove_game(&game.id).unwrap();
+
+        assert_eq!(
+            daily_playtime(&database, &[0, 24 * hour], 24 * hour).unwrap(),
+            vec![2 * hour]
+        );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

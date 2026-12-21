@@ -26,12 +26,17 @@ impl Database {
         self.with_connection(|connection| {
             let id = connection
                 .query_row(
-                    "INSERT INTO game_sessions (game_id, started_at, last_seen_at)
-                 VALUES (?1, ?2, ?2) RETURNING id",
+                    "INSERT INTO game_sessions (game_id, game_name, steam_app_id, started_at, last_seen_at)
+                 SELECT id, COALESCE(name_override, automatic_name), steam_app_id, ?2, ?2
+                 FROM games WHERE id = ?1
+                 RETURNING id",
                     params![game_id, now],
                     |row| row.get(0),
                 )
-                .map_err(database_error)?;
+                .map_err(|error| match error {
+                    rusqlite::Error::QueryReturnedNoRows => "game was not found".to_owned(),
+                    other => database_error(other),
+                })?;
             Ok(GameSession {
                 id,
                 game_id,

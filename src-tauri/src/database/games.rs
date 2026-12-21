@@ -240,13 +240,25 @@ impl Database {
         }
 
         self.with_connection(|connection| {
-            let changed = connection
+            let transaction = connection.unchecked_transaction().map_err(database_error)?;
+            transaction
+                .execute(
+                    "UPDATE game_sessions
+                     SET game_name = COALESCE((SELECT COALESCE(name_override, automatic_name) FROM games WHERE id = ?1), game_name),
+                         steam_app_id = COALESCE((SELECT steam_app_id FROM games WHERE id = ?1), steam_app_id),
+                         ended_at = COALESCE(ended_at, last_seen_at),
+                         end_reason = COALESCE(end_reason, 'interrupted')
+                     WHERE game_id = ?1",
+                    [&id],
+                )
+                .map_err(database_error)?;
+            let changed = transaction
                 .execute("DELETE FROM games WHERE id = ?1", [&id])
                 .map_err(database_error)?;
             if changed == 0 {
                 return Err("game was not found".to_owned());
             }
-            Ok(())
+            transaction.commit().map_err(database_error)
         })?;
         crate::game_library::flush_registered(self);
         Ok(())

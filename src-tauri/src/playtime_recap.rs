@@ -154,6 +154,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 }
 
 struct GameTotal {
+    game_id: String,
     name: String,
     milliseconds: i64,
 }
@@ -179,9 +180,12 @@ pub(crate) fn playtime_recap(
     database.with_connection(|connection| {
         let mut statement = connection
             .prepare(
-                "SELECT s.game_id, COALESCE(g.name_override, g.automatic_name), s.started_at,
+                "SELECT COALESCE(s.game_id, ''),
+                     COALESCE(g.name_override, g.automatic_name, s.game_name, 'Removed game'),
+                     COALESCE(g.steam_app_id, s.steam_app_id),
+                     s.started_at,
                      MIN(COALESCE(s.ended_at, ?3), ?3)
-                 FROM game_sessions s JOIN games g ON g.id = s.game_id
+                 FROM game_sessions s LEFT JOIN games g ON g.id = s.game_id
                  WHERE s.started_at < ?2 AND COALESCE(s.ended_at, ?3) > ?1
                  ORDER BY s.started_at, s.id",
             )
@@ -191,13 +195,14 @@ pub(crate) fn playtime_recap(
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             })
             .map_err(read_error)?;
         for row in rows {
-            let (game_id, name, start, end) = row.map_err(read_error)?;
+            let (game_id, name, steam_app_id, start, end) = row.map_err(read_error)?;
             let (start, end) = (start.max(period_start), end.min(period_end));
             if end <= start {
                 continue;
@@ -218,10 +223,22 @@ pub(crate) fn playtime_recap(
                     milliseconds: duration,
                 });
             }
-            let entry = games.entry(game_id).or_insert(GameTotal {
-                name,
+            let group_key = if let Some(app_id) = steam_app_id {
+                format!("steam:{app_id}")
+            } else if !game_id.is_empty() {
+                game_id.clone()
+            } else {
+                format!("removed:{name}")
+            };
+            let entry = games.entry(group_key).or_insert_with(|| GameTotal {
+                game_id: game_id.clone(),
+                name: name.clone(),
                 milliseconds: 0,
             });
+            if entry.game_id.is_empty() && !game_id.is_empty() {
+                entry.game_id = game_id;
+                entry.name = name;
+            }
             entry.milliseconds = entry
                 .milliseconds
                 .checked_add(duration)
@@ -241,14 +258,14 @@ pub(crate) fn playtime_recap(
             .milliseconds
             .cmp(&left.1.milliseconds)
             .then_with(|| left.1.name.cmp(&right.1.name))
-            .then_with(|| left.0.cmp(&right.0))
+            .then_with(|| left.1.game_id.cmp(&right.1.game_id))
     });
     let game_count = ranked.len() as u32;
     let top_games = ranked
         .into_iter()
         .take(TOP_GAMES)
-        .map(|(game_id, game)| TopGame {
-            game_id,
+        .map(|(_, game)| TopGame {
+            game_id: game.game_id,
             name: game.name,
             milliseconds: game.milliseconds,
             share: game.milliseconds as f64 / total_milliseconds as f64,
@@ -655,6 +672,57 @@ mod tests {
             .is_err()
         );
         assert!(playtime_recap(&fixture.database, 2024, Some(5), &[], 0).is_err());
+    }
+
+    #[test]
+    fn uninstall_and_multi_install_preserve_and_aggregate_history() {
+        let fixture = Fixture::new();
+        let first = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Portal".to_owned(),
+                steam_app_id: Some(400),
+            })
+            .unwrap();
+        let second = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Portal Modded".to_owned(),
+                steam_app_id: Some(400),
+            })
+            .unwrap();
+        fixture.session(&first.id, at(2024, 6, 1) + HOUR, at(2024, 6, 1) + 3 * HOUR);
+        fixture.session(&second.id, at(2024, 6, 2) + HOUR, at(2024, 6, 2) + 2 * HOUR);
+        fixture.database.remove_game(&first.id).unwrap();
+
+        let recap = playtime_recap(
+            &fixture.database,
+            2024,
+            Some(6),
+            &boundaries(2024, Some(6)),
+            at(2024, 7, 1),
+        )
+        .unwrap();
+        assert_eq!(recap.total_milliseconds, 3 * HOUR);
+        assert_eq!(recap.session_count, 2);
+        assert_eq!(recap.game_count, 1);
+        assert_eq!(recap.top_games.len(), 1);
+        assert_eq!(recap.top_games[0].game_id, second.id);
+        assert_eq!(recap.top_games[0].milliseconds, 3 * HOUR);
+
+        // Removing the last installation still preserves historical recap data.
+        fixture.database.remove_game(&second.id).unwrap();
+        let after_all_removed = playtime_recap(
+            &fixture.database,
+            2024,
+            Some(6),
+            &boundaries(2024, Some(6)),
+            at(2024, 7, 1),
+        )
+        .unwrap();
+        assert_eq!(after_all_removed.total_milliseconds, 3 * HOUR);
+        assert_eq!(after_all_removed.game_count, 1);
+        assert_eq!(after_all_removed.top_games[0].name, "Portal");
     }
 
     #[test]
