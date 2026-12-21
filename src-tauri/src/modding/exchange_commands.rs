@@ -593,60 +593,9 @@ pub(crate) fn recover_profile_swaps(
     let swap_count = swaps.len();
     let mut first_error = None;
     for swap in swaps {
-        let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
-        let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
-        let backup = target_dir.with_file_name(format!("{}.replaced", swap.target_profile_id));
-        match swap.phase {
-            crate::database::SwapPhase::Pending => {
-                // Only treat `target_dir` as the staging folder with positive evidence:
-                // either the original folder is still at `backup`, or `target_dir` had no
-                // folder before and the staging profile record still exists.
-                let target_is_staging = if swap.had_folder {
-                    backup.exists() && target_dir.exists() && !built_dir.exists()
-                } else {
-                    target_dir.exists()
-                        && !built_dir.exists()
-                        && database.mod_profile(&swap.built_profile_id)?.is_some()
-                };
-                if target_is_staging {
-                    fs::rename(&target_dir, &built_dir).map_err(|error| {
-                        format!(
-                            "Cannot restore staging profile folder {}: {error}",
-                            built_dir.display()
-                        )
-                    })?;
-                }
-                if swap.had_folder && backup.exists() && !target_dir.exists() {
-                    fs::rename(&backup, &target_dir).map_err(|error| {
-                        format!(
-                            "Cannot restore previous profile folder {}: {error}",
-                            target_dir.display()
-                        )
-                    })?;
-                }
-                if swap.had_folder && !target_dir.exists() {
-                    return Err(format!(
-                        "Active profile folder {} could not be verified after swap recovery",
-                        target_dir.display()
-                    ));
-                }
-                database.finish_profile_rollback(&swap)?;
-            }
-            crate::database::SwapPhase::Committed => match fs::remove_dir_all(&backup) {
-                Ok(()) => {
-                    database.delete_profile_swap(&swap.target_profile_id)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    database.delete_profile_swap(&swap.target_profile_id)?;
-                }
-                Err(error) => {
-                    let message = format!(
-                        "Cannot remove replaced profile folder {}: {error}",
-                        backup.display()
-                    );
-                    crate::application_log::failure("remove_replaced_profile_directory", &message);
-                }
-            },
+        if let Err(error) = recover_swap(database, paths, &swap) {
+            crate::application_log::failure("recover_profile_swap", &error);
+            first_error.get_or_insert(error);
         }
     }
     let orphans = database.orphaned_staging_profiles()?;
@@ -659,6 +608,64 @@ pub(crate) fn recover_profile_swaps(
     match first_error {
         Some(error) => Err(error),
         None => Ok(swap_count + orphans.len()),
+    }
+}
+
+fn recover_swap(
+    database: &Database,
+    paths: &ModdingPaths,
+    swap: &crate::database::ModProfileSwap,
+) -> Result<(), String> {
+    let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
+    let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
+    let backup = target_dir.with_file_name(format!("{}.replaced", swap.target_profile_id));
+    match swap.phase {
+        crate::database::SwapPhase::Pending => {
+            // Only treat `target_dir` as the staging folder with positive evidence:
+            // either the original folder is still at `backup`, or `target_dir` had no
+            // folder before and the staging profile record still exists.
+            let target_is_staging = if swap.had_folder {
+                backup.exists() && target_dir.exists() && !built_dir.exists()
+            } else {
+                target_dir.exists()
+                    && !built_dir.exists()
+                    && database.mod_profile(&swap.built_profile_id)?.is_some()
+            };
+            if target_is_staging {
+                fs::rename(&target_dir, &built_dir).map_err(|error| {
+                    format!(
+                        "Cannot restore staging profile folder {}: {error}",
+                        built_dir.display()
+                    )
+                })?;
+            }
+            if swap.had_folder && backup.exists() && !target_dir.exists() {
+                fs::rename(&backup, &target_dir).map_err(|error| {
+                    format!(
+                        "Cannot restore previous profile folder {}: {error}",
+                        target_dir.display()
+                    )
+                })?;
+            }
+            if swap.had_folder && !target_dir.exists() {
+                return Err(format!(
+                    "Active profile folder {} could not be verified after swap recovery",
+                    target_dir.display()
+                ));
+            }
+            database.finish_profile_rollback(swap)
+        }
+        crate::database::SwapPhase::Committed => {
+            if let Err(error) = fs::remove_dir_all(&backup)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(format!(
+                    "Cannot remove replaced profile folder {}: {error}",
+                    backup.display()
+                ));
+            }
+            database.delete_profile_swap(&swap.target_profile_id)
+        }
     }
 }
 
@@ -913,6 +920,26 @@ mod tests {
         recover_profile_swaps(db, &env.paths).unwrap();
         assert!(db.mod_profile(&hidden.id).unwrap().is_none());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn failed_swap_does_not_block_orphans() {
+        let env = Env::new();
+        let db = &env.database;
+        let stage = |name: &str| {
+            db.insert_mod_profile(&env.game_id, name, 0, Some(StagingKind::Update))
+                .unwrap()
+        };
+        let built = stage("Built");
+        let orphan = stage("Other");
+        fs::remove_dir(env.profile_dir()).unwrap();
+        db.insert_profile_swap(&env.profile.id, &env.game_id, &built.id, true)
+            .unwrap();
+
+        assert!(recover_profile_swaps(db, &env.paths).is_err());
+        assert_eq!(db.list_profile_swaps().unwrap().len(), 1);
+        assert!(db.mod_profile(&built.id).unwrap().is_some());
+        assert!(db.mod_profile(&orphan.id).unwrap().is_none());
     }
 
     #[test]

@@ -14,7 +14,8 @@ pub(crate) use launch_profiles::{LaunchOverrides, LaunchProfiles};
 pub(crate) use library_organization::{CreatedCollection, LibraryOrganization, PlayStatus};
 use migrations::migrate;
 pub(crate) use modding::{
-    GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ProfileMod, StagingKind, SwapPhase,
+    GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ModProfileSwap, ProfileMod, StagingKind,
+    SwapPhase,
 };
 pub(crate) use sessions::GameSession;
 #[cfg(test)]
