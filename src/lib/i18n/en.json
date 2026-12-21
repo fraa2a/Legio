@@ -1278,6 +1278,8 @@
   "Copia il percorso": "Copy the path",
   "Copia l'indirizzo": "Copy the address",
   "Impossibile avviare il gioco.": "Could not start the game.",
+  "Impossibile verificare lo stato del gioco.": "Could not check the game status.",
+  "Il tempo di gioco è in pausa finché il controllo non torna a funzionare.": "Playtime is paused until the check works again.",
   "Impossibile aggiornare le sorgenti.": "Could not refresh the sources.",
   "Impossibile modificare le sorgenti.": "Could not change the sources.",
   "Impossibile salvare le impostazioni.": "Could not save the settings.",

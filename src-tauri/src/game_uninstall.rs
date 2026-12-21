@@ -326,10 +326,7 @@ pub(crate) fn uninstall(
     invalidate_usage: impl FnOnce(),
 ) -> Result<UninstallResult, String> {
     crate::startup_recovery::require_ready(app)?;
-    let manager = app.state::<GameLaunchManager>();
-    let operation = manager.operation()?;
-    let _reservation = manager.reserve_transfer(id)?;
-    drop(operation);
+    let _reservation = crate::queue_shutdown::admit_transfer(app, id, |_| Ok(()))?;
     let state = app.state::<DatabaseState>();
     let database = state.database()?;
     let protected = protected_directories(app)?;

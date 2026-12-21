@@ -21,9 +21,9 @@ use super::profile_exchange::{
     ExportedMod, ProfileImport, apply_import_files, export_profile, export_profile_to_file,
     read_r2z, read_r2z_file,
 };
-use super::profiles::{create_profile, create_staging_profile, delete_profile, profile_for_game};
+use super::profiles::{create_profile_with_kind, profile_for_game};
 use super::thunderstore_http::ThunderstoreHttp;
-use crate::database::{Database, MAX_PROFILE_NAME_CHARS, ModProfile};
+use crate::database::{Database, ModProfile, StagingKind};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -314,10 +314,22 @@ fn import_profile(
     is_available: impl Fn(&PackageVersionId) -> Result<bool, String>,
     install: impl FnOnce(&[InstallRequest], &str) -> Result<InstallOutcome, String>,
 ) -> Result<ProfileImportOutcome, String> {
-    let name = match requested_name {
-        Some(name) => name.to_owned(),
-        None => unused_profile_name(&ctx.database.mod_profiles(game_id)?, &import.profile_name),
+    let (name, kind) = match requested_name {
+        Some(name) => (name.to_owned(), StagingKind::Import),
+        None => (import.profile_name.clone(), StagingKind::AutoNamedImport),
     };
+    build_profile(ctx, game_id, import, &name, kind, is_available, install)
+}
+
+fn build_profile(
+    ctx: &ModdingContext<'_>,
+    game_id: &str,
+    import: ProfileImport,
+    name: &str,
+    kind: StagingKind,
+    is_available: impl Fn(&PackageVersionId) -> Result<bool, String>,
+    install: impl FnOnce(&[InstallRequest], &str) -> Result<InstallOutcome, String>,
+) -> Result<ProfileImportOutcome, String> {
     let mut available = Vec::new();
     let mut missing_packages = Vec::new();
     for imported in &import.mods {
@@ -328,11 +340,7 @@ fn import_profile(
         }
     }
 
-    let profile = if requested_name.is_some() {
-        create_staging_profile(ctx.database, ctx.paths, game_id, &name)?
-    } else {
-        create_profile(ctx.database, ctx.paths, game_id, &name)?
-    };
+    let profile = create_profile_with_kind(ctx.database, ctx.paths, game_id, name, Some(kind))?;
     let requests: Vec<InstallRequest> = available
         .iter()
         .map(|imported| InstallRequest {
@@ -350,6 +358,10 @@ fn import_profile(
         }
         let directory = ctx.paths.profile_dir(game_id, &profile.id)?;
         apply_import_files(&import, &directory)?;
+        if matches!(kind, StagingKind::Import | StagingKind::AutoNamedImport) {
+            ctx.database
+                .publish_profile(&profile.id, Some(&profile.name))?;
+        }
         Ok(outcome)
     });
     match populated {
@@ -360,10 +372,7 @@ fn import_profile(
             missing_packages,
             warnings: outcome.warnings,
         }),
-        Err(error) => Err(match discard_profile(ctx, &profile.id) {
-            Some(cleanup) => format!("{error}; {cleanup}"),
-            None => error,
-        }),
+        Err(error) => Err(discard_staged_profile(ctx, &profile, error)),
     }
 }
 
@@ -403,11 +412,12 @@ fn update_profile(
     }
 
     let temporary_name = format!("import-{}", uuid::Uuid::new_v4());
-    let mut outcome = import_profile(
+    let mut outcome = build_profile(
         ctx,
         game_id,
         import,
-        Some(&temporary_name),
+        &temporary_name,
+        StagingKind::Update,
         is_available,
         install,
     )?;
@@ -421,10 +431,7 @@ fn update_profile(
         Err((error, keep_participants)) => Err(if keep_participants {
             error
         } else {
-            match discard_profile(ctx, &built.id) {
-                Some(cleanup) => format!("{error}; {cleanup}"),
-                None => error,
-            }
+            discard_staged_profile(ctx, &built, error)
         }),
     }
 }
@@ -571,94 +578,130 @@ pub(crate) fn recover_profile_swaps(
 ) -> Result<usize, String> {
     let swaps = database.list_profile_swaps()?;
     let swap_count = swaps.len();
+    let mut first_error = None;
     for swap in swaps {
-        let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
-        let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
-        let backup = target_dir.with_file_name(format!("{}.replaced", swap.target_profile_id));
-        match swap.phase {
-            crate::database::SwapPhase::Pending => {
-                // Only treat `target_dir` as the staging folder with positive evidence:
-                // either the original folder is still at `backup`, or `target_dir` had no
-                // folder before and the staging profile record still exists.
-                let target_is_staging = if swap.had_folder {
-                    backup.exists() && target_dir.exists() && !built_dir.exists()
-                } else {
-                    target_dir.exists()
-                        && !built_dir.exists()
-                        && database.mod_profile(&swap.built_profile_id)?.is_some()
-                };
-                if target_is_staging {
-                    fs::rename(&target_dir, &built_dir).map_err(|error| {
+        if let Err(error) = recover_swap(database, paths, &swap) {
+            crate::application_log::failure("recover_profile_swap", &error);
+            first_error.get_or_insert(error);
+        }
+    }
+    let orphans = database.orphaned_staging_profiles()?;
+    for (orphan, legacy) in &orphans {
+        if let Err(error) = recover_orphan(database, paths, orphan, *legacy) {
+            crate::application_log::failure("recover_orphan_profile", &error);
+            first_error.get_or_insert(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(swap_count + orphans.len()),
+    }
+}
+
+fn recover_swap(
+    database: &Database,
+    paths: &ModdingPaths,
+    swap: &crate::database::ModProfileSwap,
+) -> Result<(), String> {
+    let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
+    let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
+    let backup = target_dir.with_file_name(format!("{}.replaced", swap.target_profile_id));
+    match swap.phase {
+        crate::database::SwapPhase::Pending => {
+            // Only treat `target_dir` as the staging folder with positive evidence:
+            // either the original folder is still at `backup`, or `target_dir` had no
+            // folder before and the staging profile record still exists.
+            let target_is_staging = if swap.had_folder {
+                backup.exists() && target_dir.exists() && !built_dir.exists()
+            } else {
+                target_dir.exists()
+                    && !built_dir.exists()
+                    && database.mod_profile(&swap.built_profile_id)?.is_some()
+            };
+            if target_is_staging {
+                fs::rename(&target_dir, &built_dir).map_err(|error| {
+                    format!(
+                        "Cannot restore staging profile folder {}: {error}",
+                        built_dir.display()
+                    )
+                })?;
+            }
+            if swap.had_folder && backup.exists() {
+                // Opening the profile can recreate its folder empty. Only an empty one is removed.
+                if target_dir.exists() {
+                    fs::remove_dir(&target_dir).map_err(|error| {
                         format!(
-                            "Cannot restore staging profile folder {}: {error}",
-                            built_dir.display()
-                        )
-                    })?;
-                }
-                if swap.had_folder && backup.exists() && !target_dir.exists() {
-                    fs::rename(&backup, &target_dir).map_err(|error| {
-                        format!(
-                            "Cannot restore previous profile folder {}: {error}",
+                            "Cannot replace profile folder {} with its backup: {error}",
                             target_dir.display()
                         )
                     })?;
                 }
-                if swap.had_folder && !target_dir.exists() {
-                    return Err(format!(
-                        "Active profile folder {} could not be verified after swap recovery",
+                fs::rename(&backup, &target_dir).map_err(|error| {
+                    format!(
+                        "Cannot restore previous profile folder {}: {error}",
                         target_dir.display()
-                    ));
-                }
-                database.delete_profile_swap(&swap.target_profile_id)?;
-                cleanup_staging_profile(database, &swap.built_profile_id, &built_dir);
+                    )
+                })?;
             }
-            crate::database::SwapPhase::Committed => match fs::remove_dir_all(&backup) {
-                Ok(()) => {
-                    database.delete_profile_swap(&swap.target_profile_id)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    database.delete_profile_swap(&swap.target_profile_id)?;
-                }
-                Err(error) => {
-                    let message = format!(
-                        "Cannot remove replaced profile folder {}: {error}",
-                        backup.display()
-                    );
-                    crate::application_log::failure("remove_replaced_profile_directory", &message);
-                }
-            },
+            if swap.had_folder && !target_dir.exists() {
+                return Err(format!(
+                    "Active profile folder {} could not be verified after swap recovery",
+                    target_dir.display()
+                ));
+            }
+            database.finish_profile_rollback(swap)
+        }
+        crate::database::SwapPhase::Committed => {
+            if let Err(error) = fs::remove_dir_all(&backup)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(format!(
+                    "Cannot remove replaced profile folder {}: {error}",
+                    backup.display()
+                ));
+            }
+            database.delete_profile_swap(&swap.target_profile_id)
         }
     }
-    let orphans = database.orphaned_staging_profiles()?;
-    for orphan in &orphans {
-        if let Ok(dir) = paths.profile_dir(&orphan.game_id, &orphan.id) {
-            cleanup_staging_profile(database, &orphan.id, &dir);
-        }
+}
+
+fn recover_orphan(
+    database: &Database,
+    paths: &ModdingPaths,
+    orphan: &ModProfile,
+    legacy: bool,
+) -> Result<(), String> {
+    let dir = paths.profile_dir(&orphan.game_id, &orphan.id)?;
+    if !legacy {
+        return cleanup_staging_profile(database, &orphan.id, &dir);
     }
-    Ok(swap_count + orphans.len())
+    // Legacy rows cannot distinguish user imports from abandoned updates.
+    database.publish_profile(&orphan.id, None)?;
+    fs::create_dir_all(&dir).map_err(|error| {
+        format!(
+            "Cannot restore the profile folder {}: {error}",
+            dir.display()
+        )
+    })
 }
 
 fn cleanup_staging_profile(
     database: &crate::database::Database,
     profile_id: &str,
     directory: &std::path::Path,
-) {
+) -> Result<(), String> {
     if let Err(error) = fs::remove_dir_all(directory)
         && error.kind() != io::ErrorKind::NotFound
     {
-        crate::application_log::failure(
-            "remove_staging_profile_directory",
-            format!(
-                "Cannot remove staging folder {}: {error}",
-                directory.display()
-            ),
-        );
+        return Err(format!(
+            "Cannot remove staging folder {}: {error}",
+            directory.display()
+        ));
     }
-    if database.mod_profile(profile_id).ok().flatten().is_some()
-        && let Err(error) = database.delete_mod_profile(profile_id)
-    {
-        crate::application_log::failure("delete_staging_profile_record", &error);
+    if database.mod_profile(profile_id)?.is_some() {
+        database.delete_mod_profile(profile_id)?;
     }
+    Ok(())
 }
 
 fn with_restore_error(error: String, restored: io::Result<()>) -> String {
@@ -668,35 +711,14 @@ fn with_restore_error(error: String, restored: io::Result<()>) -> String {
     }
 }
 
-fn discard_profile(ctx: &ModdingContext<'_>, profile_id: &str) -> Option<String> {
-    match delete_profile(ctx.database, ctx.paths, ctx.locks, profile_id) {
-        Ok(outcome) => outcome.directory_error,
-        Err(error) => Some(format!(
-            "the unfinished profile could not be removed: {error}"
-        )),
-    }
-}
-
-/// `wanted`, or `wanted (2)`, `wanted (3)` and so on when the name is taken.
-fn unused_profile_name(existing: &[ModProfile], wanted: &str) -> String {
-    let is_taken = |name: &str| {
-        existing
-            .iter()
-            .any(|profile| profile.name.eq_ignore_ascii_case(name))
-    };
-    if !is_taken(wanted) {
-        return wanted.to_owned();
-    }
-    let mut number = 2_u32;
-    loop {
-        let suffix = format!(" ({number})");
-        let room = MAX_PROFILE_NAME_CHARS - suffix.chars().count();
-        let base: String = wanted.chars().take(room).collect();
-        let candidate = format!("{}{suffix}", base.trim_end());
-        if !is_taken(&candidate) {
-            return candidate;
-        }
-        number += 1;
+fn discard_staged_profile(ctx: &ModdingContext<'_>, profile: &ModProfile, error: String) -> String {
+    let cleanup = ctx.locks.lock(&profile.id).and_then(|_guard| {
+        let dir = ctx.paths.profile_dir(&profile.game_id, &profile.id)?;
+        cleanup_staging_profile(ctx.database, &profile.id, &dir)
+    });
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => format!("{error}; the unfinished profile could not be removed: {cleanup}"),
     }
 }
 
@@ -778,6 +800,200 @@ mod tests {
                 .map_err(|error| error.to_string())
             },
         )
+    }
+
+    #[test]
+    fn named_import_stays_visible() {
+        let env = Env::new();
+        let repo = repo();
+        let outcome = run(
+            &env,
+            &repo,
+            import(vec![
+                imported(LOADER, true),
+                imported("Owner-Mod-1.0.0", true),
+            ]),
+            Some("My profile"),
+        )
+        .unwrap();
+        let listed = || {
+            env.database
+                .mod_profiles(&env.game_id)
+                .unwrap()
+                .contains(&outcome.profile)
+        };
+        assert!(listed());
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+        assert!(listed());
+    }
+
+    #[test]
+    fn rescues_legacy_import() {
+        let env = Env::new();
+        let name = format!("import-{}", uuid::Uuid::new_v4());
+        let profile = run(
+            &env,
+            &repo(),
+            import(vec![imported(LOADER, true)]),
+            Some(&name),
+        )
+        .unwrap()
+        .profile;
+        env.database
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE mod_profiles SET is_staging = 1 WHERE id = ?1",
+                    [&profile.id],
+                )
+                .map_err(crate::database::database_error)?;
+                Ok(())
+            })
+            .unwrap();
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+
+        assert!(
+            env.database
+                .mod_profiles(&env.game_id)
+                .unwrap()
+                .contains(&profile)
+        );
+        let dir = env.paths.profile_dir(&env.game_id, &profile.id).unwrap();
+        assert_eq!(
+            fs::read(dir.join("BepInEx/config/Mod.cfg")).unwrap(),
+            b"imported config"
+        );
+    }
+
+    #[test]
+    fn interrupted_import_reserves_name_until_recovery() {
+        let env = Env::new();
+        let db = &env.database;
+        let hidden = create_profile_with_kind(
+            db,
+            &env.paths,
+            &env.game_id,
+            "Pack",
+            Some(StagingKind::Import),
+        )
+        .unwrap();
+        let dir = env.paths.profile_dir(&env.game_id, &hidden.id).unwrap();
+        let taken = "A mod profile named \"pack\" already exists";
+        assert_eq!(
+            db.create_mod_profile(&env.game_id, "pack", 0).unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            db.rename_mod_profile(&env.profile.id, "pack").unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            run(&env, &repo(), import(vec![]), Some("pack")).unwrap_err(),
+            taken
+        );
+        assert!(!db.mod_profiles(&env.game_id).unwrap().contains(&hidden));
+        recover_profile_swaps(db, &env.paths).unwrap();
+        assert!(db.mod_profile(&hidden.id).unwrap().is_none());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn failed_swap_does_not_block_orphans() {
+        let env = Env::new();
+        let db = &env.database;
+        let stage = |name: &str| {
+            db.insert_mod_profile(&env.game_id, name, 0, Some(StagingKind::Update))
+                .unwrap()
+        };
+        let built = stage("Built");
+        let orphan = stage("Other");
+        fs::remove_dir(env.profile_dir()).unwrap();
+        db.insert_profile_swap(&env.profile.id, &env.game_id, &built.id, true)
+            .unwrap();
+        // The second swap has its original folder in the backup and an empty one in its place.
+        let target = db.create_mod_profile(&env.game_id, "Target", 0).unwrap();
+        let second = stage("Second");
+        let dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let backup = dir.with_file_name(format!("{}.replaced", target.id));
+        let built_dir = env.paths.profile_dir(&env.game_id, &second.id).unwrap();
+        for folder in [&dir, &backup, &built_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(backup.join("original.txt"), "original").unwrap();
+        db.insert_profile_swap(&target.id, &env.game_id, &second.id, true)
+            .unwrap();
+
+        assert!(recover_profile_swaps(db, &env.paths).is_err());
+        let pending = db.list_profile_swaps().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].target_profile_id, env.profile.id);
+        assert!(dir.join("original.txt").exists());
+        assert!(!backup.exists());
+        assert!(db.mod_profile(&second.id).unwrap().is_none());
+        assert!(db.mod_profile(&built.id).unwrap().is_some());
+        assert!(db.mod_profile(&orphan.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn continues_after_orphan_failure() {
+        let env = Env::new();
+        let db = &env.database;
+        let stage = |name: &str| {
+            db.insert_mod_profile(&env.game_id, name, 0, Some(StagingKind::Import))
+                .unwrap()
+        };
+        let blocked = stage("Blocked");
+        let other = stage("Other");
+        fs::remove_dir(env.profile_dir()).unwrap();
+        db.insert_profile_swap(&env.profile.id, &env.game_id, &blocked.id, false)
+            .unwrap();
+        let built_dir = env.paths.profile_dir(&env.game_id, &blocked.id).unwrap();
+        fs::create_dir_all(&built_dir).unwrap();
+        db.with_connection(|connection| {
+            connection
+                .execute_batch(
+                    "UPDATE mod_profiles SET staging_kind = NULL WHERE name = 'Blocked';
+                 CREATE TEMP TRIGGER block_delete BEFORE DELETE ON mod_profiles
+                 WHEN OLD.name = 'Blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(crate::database::database_error)
+        })
+        .unwrap();
+
+        assert!(recover_profile_swaps(db, &env.paths).is_err());
+        assert!(db.mod_profile(&blocked.id).unwrap().is_some());
+        assert!(db.mod_profile(&other.id).unwrap().is_none());
+        assert!(db.list_profile_swaps().unwrap().is_empty());
+        assert!(!built_dir.exists());
+        db.with_connection(|db| {
+            db.execute_batch("DROP TRIGGER block_delete")
+                .map_err(crate::database::database_error)
+        })
+        .unwrap();
+        let new_file = env.profile_dir().join("new.txt");
+        fs::create_dir_all(env.profile_dir()).unwrap();
+        fs::write(&new_file, "new").unwrap();
+        recover_profile_swaps(db, &env.paths).unwrap();
+        assert!(db.mod_profile(&blocked.id).unwrap().is_none());
+        assert!(new_file.exists());
+    }
+
+    #[test]
+    fn removes_abandoned_update() {
+        let env = Env::new();
+        let name = format!("import-{}", uuid::Uuid::new_v4());
+        let built = create_profile_with_kind(
+            &env.database,
+            &env.paths,
+            &env.game_id,
+            &name,
+            Some(StagingKind::Update),
+        )
+        .unwrap();
+        let dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
+        recover_profile_swaps(&env.database, &env.paths).unwrap();
+
+        assert!(env.database.mod_profile(&built.id).unwrap().is_none());
+        assert!(!dir.exists());
     }
 
     #[test]
@@ -1017,15 +1233,16 @@ mod tests {
     }
 
     #[test]
-    fn numbers_names_within_the_length_limit() {
+    fn numbers_imports_around_hidden_names() {
+        use crate::database::MAX_PROFILE_NAME_CHARS;
+        let env = Env::new();
         let long = "x".repeat(MAX_PROFILE_NAME_CHARS);
-        let existing = [ModProfile {
-            id: "id".to_owned(),
-            game_id: "game".to_owned(),
-            name: long.clone(),
-            created_at: 0,
-        }];
-        let name = unused_profile_name(&existing, &long);
+        env.database
+            .insert_mod_profile(&env.game_id, &long, 0, Some(StagingKind::Import))
+            .unwrap();
+        let mut archive = import(vec![imported(LOADER, true)]);
+        archive.profile_name = long.to_ascii_uppercase();
+        let name = run(&env, &repo(), archive, None).unwrap().profile.name;
         assert_eq!(name.chars().count(), MAX_PROFILE_NAME_CHARS);
         assert!(name.ends_with(" (2)"));
     }
@@ -1068,7 +1285,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         assert_eq!(env.database.mod_profiles(&env.game_id).unwrap().len(), 1);
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
@@ -1103,7 +1320,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
@@ -1168,7 +1385,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
