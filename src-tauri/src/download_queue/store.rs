@@ -865,12 +865,12 @@ pub(super) fn delete(database: &Database, id: &str) -> Result<(), String> {
 /// Rewrites the queue order; every listed job must be in one of `allowed`.
 pub(super) fn reorder(
     database: &Database,
-    ids: &[String],
+    requested: &[String],
     allowed: &[DownloadStatus],
 ) -> Result<(), String> {
     database.with_connection(|connection| {
         let transaction = connection.unchecked_transaction().map_err(database_error)?;
-        for id in ids {
+        for id in requested {
             let status: Option<DownloadStatus> = transaction
                 .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
                     row.get(0)
@@ -884,7 +884,21 @@ pub(super) fn reorder(
                 return Err(format!("Cannot reorder a {status} download"));
             }
         }
-        for (index, id) in ids.iter().enumerate() {
+        // Only replace the requested slots, including when old positions tie.
+        let mut order = ids(
+            &transaction,
+            "SELECT id FROM downloads ORDER BY queue_position, created_at, id",
+            [],
+        )?;
+        let mut replacements = requested.iter();
+        for id in &mut order {
+            if requested.contains(id)
+                && let Some(next) = replacements.next()
+            {
+                id.clone_from(next);
+            }
+        }
+        for (index, id) in order.iter().enumerate() {
             let position =
                 i64::try_from(index).map_err(|_| "The queue is too long to reorder".to_owned())?;
             transaction
