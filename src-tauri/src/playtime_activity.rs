@@ -72,9 +72,13 @@ pub(crate) fn daily_playtime(
     database.with_connection(|connection| {
         let mut statement = connection
             .prepare(
-                "SELECT started_at, MIN(COALESCE(ended_at, ?3), ?3)
+                "SELECT started_at,
+                     CASE WHEN game_id IS NULL THEN COALESCE(ended_at, last_seen_at)
+                          ELSE MIN(COALESCE(ended_at, ?3), ?3) END
                  FROM game_sessions
-                 WHERE started_at < ?2 AND COALESCE(ended_at, ?3) > ?1",
+                 WHERE started_at < ?2
+                   AND CASE WHEN game_id IS NULL THEN COALESCE(ended_at, last_seen_at)
+                            ELSE COALESCE(ended_at, ?3) END > ?1",
             )
             .map_err(|error| format!("could not read playtime activity: {error}"))?;
         let rows = statement

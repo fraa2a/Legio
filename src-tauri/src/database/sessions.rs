@@ -12,7 +12,7 @@ pub(crate) struct RunningGamePresence {
 
 pub(crate) struct GameSession {
     id: i64,
-    game_id: String,
+    pub(crate) game_id: String,
     pub(crate) started_at: i64,
 }
 
@@ -26,8 +26,8 @@ impl Database {
         self.with_connection(|connection| {
             let id = connection
                 .query_row(
-                    "INSERT INTO game_sessions (game_id, game_name, steam_app_id, started_at, last_seen_at)
-                 SELECT id, COALESCE(name_override, automatic_name), steam_app_id, ?2, ?2
+                    "INSERT INTO game_sessions (game_id, historical_game_id, game_name, steam_app_id, started_at, last_seen_at)
+                 SELECT id, id, COALESCE(name_override, automatic_name), steam_app_id, ?2, ?2
                  FROM games WHERE id = ?1
                  RETURNING id",
                     params![game_id, now],

@@ -181,12 +181,16 @@ pub(crate) fn playtime_recap(
         let mut statement = connection
             .prepare(
                 "SELECT COALESCE(s.game_id, ''),
+                     COALESCE(s.historical_game_id, s.game_id, CAST(s.id AS TEXT)),
                      COALESCE(g.name_override, g.automatic_name, s.game_name, 'Removed game'),
                      COALESCE(g.steam_app_id, s.steam_app_id),
                      s.started_at,
-                     MIN(COALESCE(s.ended_at, ?3), ?3)
+                     CASE WHEN s.game_id IS NULL THEN COALESCE(s.ended_at, s.last_seen_at)
+                          ELSE MIN(COALESCE(s.ended_at, ?3), ?3) END
                  FROM game_sessions s LEFT JOIN games g ON g.id = s.game_id
-                 WHERE s.started_at < ?2 AND COALESCE(s.ended_at, ?3) > ?1
+                 WHERE s.started_at < ?2
+                   AND CASE WHEN s.game_id IS NULL THEN COALESCE(s.ended_at, s.last_seen_at)
+                            ELSE COALESCE(s.ended_at, ?3) END > ?1
                  ORDER BY s.started_at, s.id",
             )
             .map_err(read_error)?;
@@ -195,18 +199,30 @@ pub(crate) fn playtime_recap(
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             })
             .map_err(read_error)?;
         for row in rows {
-            let (game_id, name, steam_app_id, start, end) = row.map_err(read_error)?;
+            let (live_game_id, historical_id, name, steam_app_id, start, end) =
+                row.map_err(read_error)?;
             let (start, end) = (start.max(period_start), end.min(period_end));
             if end <= start {
                 continue;
             }
+            let group_key = if let Some(app_id) = steam_app_id {
+                format!("steam:{app_id}")
+            } else {
+                format!("game:{historical_id}")
+            };
+            let display_id = if !live_game_id.is_empty() {
+                live_game_id.clone()
+            } else {
+                group_key.clone()
+            };
             session_count += 1;
             let duration = end - start;
             if longest_session
@@ -217,26 +233,19 @@ pub(crate) fn playtime_recap(
                     .next()
                     .map_or(0, |(index, _)| index);
                 longest_session = Some(LongestSession {
-                    game_id: game_id.clone(),
+                    game_id: display_id.clone(),
                     name: name.clone(),
                     date: calendar.date(day),
                     milliseconds: duration,
                 });
             }
-            let group_key = if let Some(app_id) = steam_app_id {
-                format!("steam:{app_id}")
-            } else if !game_id.is_empty() {
-                game_id.clone()
-            } else {
-                format!("removed:{name}")
-            };
             let entry = games.entry(group_key).or_insert_with(|| GameTotal {
-                game_id: game_id.clone(),
+                game_id: display_id.clone(),
                 name: name.clone(),
                 milliseconds: 0,
             });
-            if entry.game_id.is_empty() && !game_id.is_empty() {
-                entry.game_id = game_id;
+            if !live_game_id.is_empty() && entry.game_id != live_game_id {
+                entry.game_id = live_game_id;
                 entry.name = name;
             }
             entry.milliseconds = entry
@@ -723,6 +732,82 @@ mod tests {
         assert_eq!(after_all_removed.total_milliseconds, 3 * HOUR);
         assert_eq!(after_all_removed.game_count, 1);
         assert_eq!(after_all_removed.top_games[0].name, "Portal");
+        assert!(!after_all_removed.top_games[0].game_id.is_empty());
+    }
+
+    #[test]
+    fn removed_titles_and_same_named_manual_games_keep_distinct_recap_keys() {
+        let fixture = Fixture::new();
+        let steam_a = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Alpha".to_owned(),
+                steam_app_id: Some(100),
+            })
+            .unwrap();
+        let steam_b = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Beta".to_owned(),
+                steam_app_id: Some(200),
+            })
+            .unwrap();
+        let manual_1 = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Same Name".to_owned(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let manual_2 = fixture
+            .database
+            .create_game(CreateGameInput {
+                name: "Same Name".to_owned(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        fixture.session(
+            &steam_a.id,
+            at(2024, 6, 1) + HOUR,
+            at(2024, 6, 1) + 4 * HOUR,
+        );
+        fixture.session(
+            &steam_b.id,
+            at(2024, 6, 2) + HOUR,
+            at(2024, 6, 2) + 3 * HOUR,
+        );
+        fixture.session(
+            &manual_1.id,
+            at(2024, 6, 3) + HOUR,
+            at(2024, 6, 3) + 2 * HOUR,
+        );
+        fixture.session(
+            &manual_2.id,
+            at(2024, 6, 4) + HOUR,
+            at(2024, 6, 4) + 2 * HOUR,
+        );
+
+        for id in [&steam_a.id, &steam_b.id, &manual_1.id, &manual_2.id] {
+            fixture.database.remove_game(id).unwrap();
+        }
+
+        let recap = playtime_recap(
+            &fixture.database,
+            2024,
+            Some(6),
+            &boundaries(2024, Some(6)),
+            at(2024, 7, 1),
+        )
+        .unwrap();
+        assert_eq!(recap.game_count, 4);
+        assert_eq!(recap.top_games.len(), 4);
+        let ids: std::collections::HashSet<&str> = recap
+            .top_games
+            .iter()
+            .map(|entry| entry.game_id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.iter().all(|id| !id.is_empty()));
     }
 
     #[test]

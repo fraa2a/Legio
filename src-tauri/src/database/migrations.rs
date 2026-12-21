@@ -493,6 +493,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
             "CREATE TABLE game_sessions_v49 (
                 id INTEGER PRIMARY KEY,
                 game_id TEXT REFERENCES games(id) ON DELETE SET NULL,
+                historical_game_id TEXT,
                 game_name TEXT,
                 steam_app_id INTEGER CHECK (steam_app_id IS NULL OR steam_app_id > 0),
                 started_at INTEGER NOT NULL,
@@ -502,8 +503,8 @@ const MIGRATIONS: &[(i64, Migration)] = &[
                 CHECK (last_seen_at >= started_at),
                 CHECK (ended_at IS NULL OR ended_at >= started_at)
              );
-             INSERT INTO game_sessions_v49 (id, game_id, game_name, steam_app_id, started_at, last_seen_at, ended_at, end_reason)
-             SELECT s.id, s.game_id, COALESCE(g.name_override, g.automatic_name), g.steam_app_id,
+             INSERT INTO game_sessions_v49 (id, game_id, historical_game_id, game_name, steam_app_id, started_at, last_seen_at, ended_at, end_reason)
+             SELECT s.id, s.game_id, s.game_id, COALESCE(g.name_override, g.automatic_name), g.steam_app_id,
                     s.started_at, s.last_seen_at, s.ended_at, s.end_reason
              FROM game_sessions s LEFT JOIN games g ON g.id = s.game_id;
              DROP TABLE game_sessions;
