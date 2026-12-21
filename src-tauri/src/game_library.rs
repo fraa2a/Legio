@@ -1234,16 +1234,24 @@ fn import_locked(
         return Err("This library is already registered at another location".into());
     }
     let manifest_hash = fingerprint(&library)?;
-    let existing_hash: Option<Option<String>> = database.with_connection(|c| {
-        c.query_row(
-            "SELECT manifest_hash FROM game_libraries WHERE root=?1 AND dirty=0",
-            [root.to_string_lossy()],
+    let unchanged = database.with_connection(|c| {
+        let has_warning: Option<bool> = c.query_row(
+            "SELECT warning IS NOT NULL FROM game_libraries WHERE root=?1 AND dirty=0 AND manifest_hash=?2",
+            params![root.to_string_lossy(), manifest_hash],
             |r| r.get(0),
         )
         .optional()
-        .map_err(database_error)
+        .map_err(database_error)?;
+        if has_warning == Some(true) {
+            c.execute(
+                "UPDATE game_libraries SET warning=NULL WHERE root=?1",
+                [root.to_string_lossy()],
+            )
+            .map_err(database_error)?;
+        }
+        Ok(has_warning.is_some())
     })?;
-    if existing_hash.flatten().as_deref() == Some(manifest_hash.as_str()) {
+    if unchanged {
         return Ok(());
     }
     index(database, root, &library, true)?;
@@ -2089,6 +2097,35 @@ mod tests {
         );
         assert!(database.games().unwrap().is_empty());
         assert!(manifest::read(&root).unwrap().unwrap().games.is_empty());
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn returning_library_clears_warning() {
+        let (directory, database, _) = installed_fixture();
+        let root = dunce::canonicalize(directory.join("games")).unwrap();
+        sync(&database, &root).unwrap();
+        let away = directory.join("away");
+        let mut timings = crate::startup_recovery::RecoveryTimings::default();
+        fs::rename(&root, &away).unwrap();
+        refresh_on_startup(&database, &root, None, &mut timings);
+        assert!(libraries(&database).unwrap()[0].warning.is_some());
+        fs::rename(away, &root).unwrap();
+        refresh_on_startup(&database, &root, None, &mut timings);
+        assert!(libraries(&database).unwrap()[0].warning.is_none());
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn repair_clears_recovery_warning() {
+        let (directory, database, _) = installed_fixture();
+        let root = dunce::canonicalize(directory.join("games")).unwrap();
+        sync(&database, &root).unwrap();
+        record_library_warning(&database, &root, RECOVERING_LIBRARY);
+        repair(&database, &root).unwrap();
+        assert!(libraries(&database).unwrap()[0].warning.is_none());
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
