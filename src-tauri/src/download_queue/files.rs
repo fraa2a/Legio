@@ -19,7 +19,42 @@ pub(super) struct JobFiles {
     id: Uuid,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum ArchiveState {
+    Missing,
+    Partial,
+    Complete,
+}
+
 impl JobFiles {
+    pub(super) fn archive_state(
+        &self,
+        layout: Option<&PartLayout>,
+    ) -> Result<ArchiveState, String> {
+        let exists = |path: PathBuf| {
+            path.try_exists()
+                .map_err(|error| format!("Cannot inspect download: {error}"))
+        };
+        if let Some(layout) = layout {
+            for index in 0..layout.parts.len() {
+                if !exists(self.part_path(index, true))? {
+                    return Ok(if index > 0 || exists(self.part_path(index, false))? {
+                        ArchiveState::Partial
+                    } else {
+                        ArchiveState::Missing
+                    });
+                }
+            }
+            Ok(ArchiveState::Complete)
+        } else if exists(self.path("archive"))? {
+            Ok(ArchiveState::Complete)
+        } else if exists(self.path("part"))? {
+            Ok(ArchiveState::Partial)
+        } else {
+            Ok(ArchiveState::Missing)
+        }
+    }
+
     pub(super) fn path(&self, extension: &str) -> PathBuf {
         self.directory.join(format!("{}.{extension}", self.id))
     }

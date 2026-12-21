@@ -452,7 +452,11 @@ pub(super) fn save_mirror_state(
 }
 
 /// Starts every link of a failed job's mirror plan again.
-pub(super) fn restart_mirror_plan(database: &Database, id: &str) -> Result<(), String> {
+pub(super) fn restart_mirror_plan(
+    database: &Database,
+    id: &str,
+    reset: bool,
+) -> Result<(), String> {
     database.with_connection(|connection| {
         let stored: Option<String> = connection
             .query_row(
@@ -461,16 +465,21 @@ pub(super) fn restart_mirror_plan(database: &Database, id: &str) -> Result<(), S
                 |row| row.get(0),
             )
             .map_err(database_error)?;
-        if let Some(stored) = stored {
-            let mut plan = MirrorPlan::load(&stored)?;
+        let mut plan = stored.as_deref().map(MirrorPlan::load).transpose()?;
+        if let Some(plan) = &mut plan {
             plan.restart();
-            connection
-                .execute(
-                    "UPDATE downloads SET mirror_plan = ?2 WHERE id = ?1",
-                    params![id, plan.save()?],
-                )
-                .map_err(database_error)?;
+            if reset {
+                plan.parts = None;
+            }
         }
+        connection
+            .execute(
+                "UPDATE downloads SET mirror_plan = ?2,
+             downloaded_bytes = CASE WHEN ?3 THEN 0 ELSE downloaded_bytes END,
+             etag = CASE WHEN ?3 THEN NULL ELSE etag END WHERE id = ?1",
+                params![id, plan.as_ref().map(MirrorPlan::save).transpose()?, reset],
+            )
+            .map_err(database_error)?;
         Ok(())
     })
 }

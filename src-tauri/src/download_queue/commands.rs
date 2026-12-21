@@ -5,9 +5,12 @@ use uuid::Uuid;
 use super::{
     DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
     enqueue,
-    files::{PartFiles, remove_cancelled_files, remove_part_files, remove_partial},
+    files::{
+        ArchiveState, PartFiles, remove_cancelled_files, remove_part_files, remove_partial,
+        stored_layout,
+    },
     has_unfinished_work, kick, store,
-    store::{change_status, list, status},
+    store::{change_status, list},
 };
 use crate::{
     commands::run_blocking,
@@ -256,9 +259,8 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
     let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
     let _operation = manager.operation()?;
     crate::download_policy::require_resumable(database, &manager, id)?;
-    match status(database, id)? {
-        // Clearing the error lets schedule_installations stage the archive again.
-        DownloadStatus::Downloaded => return store::clear_error(database, id),
+    let (status, has_error) = store::status_and_error(database, id)?;
+    match status {
         DownloadStatus::Staged => {
             crate::overlay_update::recover(database)?;
             if let Some(game) = crate::game_updates::target(database, id)? {
@@ -287,20 +289,22 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
             )
             .map(|_| ());
         }
-        _ => {}
+        DownloadStatus::Failed | DownloadStatus::Downloaded => {}
+        _ => return Err(format!("Cannot retry a {status} download")),
     }
-    change_status(
-        database,
-        id,
-        &[DownloadStatus::Failed],
-        DownloadStatus::Queued,
-    )?;
-    store::restart_mirror_plan(database, id)?;
+    let queue = app.state::<DownloadQueueState>();
+    let archive = queue
+        .job_files(id)?
+        .archive_state(stored_layout(database, id)?.as_ref())?;
+    if status == DownloadStatus::Downloaded && (!has_error || archive == ArchiveState::Complete) {
+        return store::clear_error(database, id);
+    }
+    store::restart_mirror_plan(database, id, archive == ArchiveState::Missing)?;
+    change_status(database, id, &[status], DownloadStatus::Queued)?;
     let canonical = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    app.state::<DownloadQueueState>()
-        .advance_attempt(&canonical)?;
+    queue.advance_attempt(&canonical)?;
     Ok(())
 }
 
