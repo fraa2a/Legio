@@ -1128,6 +1128,8 @@ pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Resu
 }
 
 pub(crate) const STAGE_CLEANUP: &str = "Staging cleanup";
+pub(crate) const METADATA_CLEANUP: &str = "Install metadata cleanup";
+pub(crate) const BACKUP_CLEANUP: &str = "Update backup cleanup";
 
 /// One line per warning lets startup retire only the cleanup warning.
 pub(crate) fn install_warning(database: &Database, id: &str, step: &str, error: &str) {
@@ -1148,15 +1150,44 @@ pub(crate) fn install_warning(database: &Database, id: &str, step: &str, error: 
     }
 }
 
+/// The job's warnings without the lines of `step`.
+fn warnings_without(connection: &Connection, id: &str, step: &str) -> Result<String, String> {
+    let warning: Option<String> = connection
+        .query_row("SELECT error FROM downloads WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .map_err(database_error)?;
+    let prefix = format!("{step}: ");
+    Ok(warning
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with(&prefix))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Retires the warning of a step that has since succeeded.
+pub(crate) fn clear_install_warning(database: &Database, id: &str, step: &str) {
+    if let Err(error) = database.with_connection(|connection| {
+        let remaining = warnings_without(connection, id, step)?;
+        connection
+            .execute(
+                "UPDATE downloads SET error = NULLIF(?2, ''), updated_at = ?3
+                 WHERE id = ?1 AND status = ?4 AND error IS NOT NULLIF(?2, '')",
+                params![id, remaining, now_seconds()?, DownloadStatus::Installed],
+            )
+            .map_err(database_error)?;
+        Ok(())
+    }) {
+        crate::application_log::failure("clear_install_warning", error);
+    }
+}
+
 /// Forgets the staged files of an installed job once they are removed.
 pub(crate) fn finish_stage_cleanup(database: &Database, id: &str) -> Result<(), String> {
     database.with_connection(|connection| {
-        let warning: Option<String> = connection.query_row(
-            "SELECT error FROM downloads WHERE id = ?1", [id], |row| row.get(0)
-        ).map_err(database_error)?;
-        let prefix = format!("{STAGE_CLEANUP}: ");
-        let remaining = warning.as_deref().unwrap_or_default().lines()
-            .filter(|line| !line.starts_with(&prefix)).collect::<Vec<_>>().join("\n");
+        let remaining = warnings_without(connection, id, STAGE_CLEANUP)?;
         connection
             .execute(
                 "UPDATE downloads SET staged_path = NULL, error = NULLIF(?4, ''), updated_at = ?2 WHERE id = ?1 AND status = ?3",

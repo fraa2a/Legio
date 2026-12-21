@@ -465,7 +465,7 @@ fn finish(database: &Database, intent: &Intent) -> Result<Option<PublishedRoot>,
     })?;
     let published = publish_install(database, &intent.id, &intent.target);
     if let Err(error) = remove_install_markers(&intent.target, &intent.token) {
-        store::install_warning(database, &intent.id, "Install metadata cleanup", &error);
+        store::install_warning(database, &intent.id, store::METADATA_CLEANUP, &error);
     }
     clean_installed_stage(database, &intent.id, &intent.stage);
     Ok(published)
@@ -689,12 +689,13 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String
                 })?;
                 if let Some(token) = token {
                     remove_install_markers(target, &token)?;
+                    store::clear_install_warning(database, &id, store::METADATA_CLEANUP);
                 }
             }
             Ok(())
         })();
         if let Err(error) = result {
-            store::install_warning(database, &id, "Install metadata cleanup", &error);
+            store::install_warning(database, &id, store::METADATA_CLEANUP, &error);
         }
         clean_installed_stage(
             database,
@@ -1263,6 +1264,7 @@ mod tests {
         assert_eq!(state(&database, &id).0, "installed");
         assert!(state(&database, &id).1.unwrap().contains("Staged path"));
         store::install_warning(&database, &id, "Shortcut", "Unavailable");
+        store::install_warning(&database, &id, store::METADATA_CLEANUP, "Unavailable");
         fs::remove_file(&stage).unwrap();
         fs::rename(&moved, &stage).unwrap();
         recover(&database, &data_dir).unwrap();
