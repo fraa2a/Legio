@@ -136,6 +136,26 @@ fn temporary(destination: &Path, job: &str) -> Result<PathBuf, String> {
         .join(format!(".legio-update-{job}.tmp")))
 }
 
+#[cfg(windows)]
+fn set_readonly(path: &Path, readonly: bool) -> Result<(), String> {
+    if let Some(file) = metadata(path)?
+        && file.is_file()
+        && file.permissions().readonly() != readonly
+    {
+        let mut permissions = file.permissions();
+        permissions.set_readonly(readonly);
+        fs::set_permissions(path, permissions)
+            .map_err(|error| format!("Could not change update file attributes: {error}"))?;
+    }
+    Ok(())
+}
+
+fn remove_file(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    set_readonly(path, false)?;
+    fs::remove_file(path).map_err(|error| error.to_string())
+}
+
 fn atomic_copy(source: &Path, destination: &Path, job: &str) -> Result<(), String> {
     if !metadata(source)?.is_some_and(|value| value.is_file()) {
         return Err("Update copy source is not a regular file".into());
@@ -160,6 +180,8 @@ fn atomic_copy(source: &Path, destination: &Path, job: &str) -> Result<(), Strin
         .sync_all()
         .map_err(|error| format!("Could not flush replacement file: {error}"))?;
     drop(output);
+    #[cfg(windows)]
+    set_readonly(destination, false)?;
     fs::rename(&temporary, destination)
         .map_err(|error| format!("Could not publish replacement file: {error}"))?;
     crate::finalize_install::sync_directory(
@@ -201,15 +223,25 @@ fn rollback(target: &Path, backup: &Path, overlay: &Overlay, job: &str) -> Resul
         let destination = checked(target, &file.path)?;
         let temp = temporary(&destination, job)?;
         if metadata(&temp)?.is_some() {
-            fs::remove_file(&temp).map_err(|error| error.to_string())?;
+            remove_file(&temp)?;
         }
         if file.existed {
             let saved = checked(backup, &file.path)?;
-            if !equal_files(&destination, &saved)? {
-                atomic_copy(&saved, &destination, job)?;
+            if equal_files(&destination, &saved)? {
+                // A crash can leave the original file writable just before rename.
+                #[cfg(windows)]
+                set_readonly(
+                    &destination,
+                    metadata(&saved)?
+                        .ok_or("Missing update backup")?
+                        .permissions()
+                        .readonly(),
+                )?;
+                continue;
             }
+            atomic_copy(&saved, &destination, job)?;
         } else if metadata(&destination)?.is_some() {
-            fs::remove_file(&destination).map_err(|error| error.to_string())?;
+            remove_file(&destination)?;
         }
     }
     for name in overlay.directories.iter().rev() {
@@ -227,10 +259,58 @@ fn rollback(target: &Path, backup: &Path, overlay: &Overlay, job: &str) -> Resul
     crate::finalize_install::sync_directory(target)
 }
 
+fn remove_backup(backup: &Path) -> Result<(), String> {
+    directory(backup)?;
+    #[cfg(windows)]
+    {
+        // An interrupted backup may predate the current inventory.
+        let mut pending = vec![backup.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(folder).map_err(|error| error.to_string())? {
+                let path = entry.map_err(|error| error.to_string())?.path();
+                if let Some(item) = metadata(&path)? {
+                    if item.is_dir() {
+                        pending.push(path);
+                    } else if item.permissions().readonly() {
+                        set_readonly(&path, false)?;
+                    }
+                }
+            }
+        }
+    }
+    crate::finalize_install::remove_stage_directory(backup)
+}
+
+/// Removes the backup a failed preparation left in the game.
+/// The caller must know the job has no journal.
+pub(crate) fn remove_abandoned_backup(database: &Database, job: &str) -> Result<(), String> {
+    let root: Option<String> = database.with_connection(|connection| {
+        connection
+            .query_row(
+                "SELECT games.installation_root FROM downloads
+                 JOIN games ON games.id = downloads.target_game_id WHERE downloads.id = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(database_error)
+    })?;
+    let Some(root) = root else {
+        return Ok(());
+    };
+    let root = Path::new(&root);
+    let backup = root.join(format!(".legio-update-{job}"));
+    if metadata(&backup)?.is_none() {
+        return Ok(());
+    }
+    directory(root)?;
+    remove_backup(&backup)
+}
+
 fn cleanup(database: &Database, job: &str, backup: &Path) -> Result<(), String> {
     if metadata(backup)?.is_some() {
-        directory(backup)?;
-        crate::finalize_install::remove_stage_directory(backup)?;
+        remove_backup(backup)?;
     }
     database.with_connection(|connection| {
         connection
@@ -345,6 +425,21 @@ pub(crate) fn apply(
         return Err("No valid game executable is available after the update".into());
     }
     let backup = target.join(format!(".legio-update-{job}"));
+    if metadata(&backup)?.is_some() {
+        let journaled: bool = database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = ?1)",
+                    [&job],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)
+        })?;
+        if journaled {
+            return Err("Recover the previous update before retrying".into());
+        }
+        remove_backup(&backup)?;
+    }
     fs::create_dir(&backup).map_err(|error| format!("Could not create update backup: {error}"))?;
     let prepared = (|| {
         for file in overlay.files.iter().filter(|file| file.existed) {
@@ -375,10 +470,11 @@ pub(crate) fn apply(
         }
         crate::finalize_install::sync_directory(&backup)?;
         let manifest = serde_json::to_string(&overlay).map_err(|error| error.to_string())?;
-        database.with_connection(|connection| { connection.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game_id,target.to_string_lossy(),backup.to_string_lossy(),manifest]).map_err(database_error)?; Ok(()) })
+        // The journal must be on disk before any game file changes.
+        database.with_durable_connection(|connection| { connection.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game_id,target.to_string_lossy(),backup.to_string_lossy(),manifest]).map_err(database_error)?; Ok(()) })
     })();
     if let Err(error) = prepared {
-        crate::finalize_install::remove_stage_directory(&backup)
+        remove_backup(&backup)
             .map_err(|cleanup| format!("{error}; backup cleanup failed: {cleanup}"))?;
         return Err(error);
     }
@@ -394,7 +490,8 @@ pub(crate) fn apply(
                 &job,
             )?;
         }
-        database.with_connection(|connection| {
+        // Durable so the backup is never deleted for a commit a power loss could undo.
+        database.with_durable_connection(|connection| {
             let transaction = connection.unchecked_transaction().map_err(database_error)?;
             if !store::mark_installed(&transaction, &job, DownloadStatus::Staged)? {
                 return Err("Update state changed before commit".into());
@@ -421,8 +518,10 @@ pub(crate) fn apply(
                 "{error}; update rollback failed: {restore}. Installation is locked until recovery"
             ));
         }
+        let message = format!("{error}; previous game files restored");
+        store::restore_staged(database, &job, &message)?;
         cleanup(database, &job, &backup)?;
-        return Err(format!("{error}; previous game files restored"));
+        return Err(message);
     }
     if let Err(error) = cleanup(database, &job, &backup) {
         store::install_warning(database, &job, store::BACKUP_CLEANUP, &error);
@@ -528,12 +627,37 @@ mod tests {
     #[test]
     fn overlays_only_archive_files_and_keeps_game_identity() {
         let (root, database, game, job) = fixture();
+        let leftover = root.join("game").join(format!(".legio-update-{job}"));
+        fs::create_dir_all(leftover.join("assets")).unwrap();
+        fs::write(leftover.join("assets/old.dat"), b"partial").unwrap();
+        #[cfg(windows)]
+        set_readonly(&leftover.join("assets/old.dat"), true).unwrap();
+        #[cfg(windows)]
+        set_readonly(&root.join("game/game.exe"), true).unwrap();
         apply(&database, &job, &root.join("stage"), "game.exe").unwrap();
+        assert!(!leftover.exists());
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"new");
         assert_eq!(fs::read(root.join("game/keep.ini")).unwrap(), b"custom");
         assert_eq!(fs::read(root.join("game/assets/new.dat")).unwrap(), b"data");
         assert_eq!(database.games().unwrap().len(), 1);
         assert_eq!(database.games().unwrap()[0].id, game);
+        drop(database);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn removal_deletes_abandoned_backup() {
+        let (root, database, _, job) = fixture();
+        let leftover = root.join("game").join(format!(".legio-update-{job}"));
+        fs::create_dir(&leftover).unwrap();
+        fs::write(leftover.join("game.exe"), b"old").unwrap();
+        store::set_error(&database, &job, "backup cleanup failed").unwrap();
+        let queue =
+            crate::download_queue::DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+        crate::download_queue::remove_entry(&queue, &database, &job).unwrap();
+        // A second cleanup of the same job finds nothing left to do.
+        crate::download_queue::remove_entry(&queue, &database, &job).unwrap();
+        assert!(!leftover.exists());
+        assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
         drop(database);
         fs::remove_dir_all(root).unwrap();
     }
@@ -559,9 +683,41 @@ mod tests {
     #[test]
     fn commit_failure_restores_old_files_and_removes_only_new_files() {
         let (root, database, _, job) = fixture();
+        #[cfg(windows)]
+        {
+            set_readonly(&root.join("game/game.exe"), true).unwrap();
+            set_readonly(&root.join("stage/assets/new.dat"), true).unwrap();
+        }
         database.with_connection(|connection| { connection.execute_batch("CREATE TRIGGER fail_update BEFORE UPDATE OF status ON downloads WHEN NEW.status = 'installed' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap(); Ok(()) }).unwrap();
-        assert!(apply(&database, &job, &root.join("stage"), "game.exe").is_err());
+        let error = apply(&database, &job, &root.join("stage"), "game.exe").unwrap_err();
+        assert!(error.contains("injected"), "{error}");
+        assert!(error.contains("previous game files restored"), "{error}");
+        let saved: String = database
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT error FROM downloads WHERE id=?1 AND status='staged'",
+                    [&job],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(saved, error);
+        let synchronous: i64 = database
+            .with_connection(|c| {
+                c.query_row("PRAGMA synchronous", [], |row| row.get(0))
+                    .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(synchronous, 1);
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
+        #[cfg(windows)]
+        {
+            let exe = root.join("game/game.exe");
+            assert!(exe.metadata().unwrap().permissions().readonly());
+            set_readonly(&exe, false).unwrap();
+            set_readonly(&root.join("stage/assets/new.dat"), false).unwrap();
+        }
         assert_eq!(fs::read(root.join("game/keep.ini")).unwrap(), b"custom");
         assert!(!root.join("game/assets/new.dat").exists());
         assert!(!root.join("game/assets").exists());
@@ -573,10 +729,17 @@ mod tests {
         let (root, database, game, job) = fixture();
         let target = dunce::canonicalize(root.join("game")).unwrap();
         let stage = root.join("stage");
+        #[cfg(windows)]
+        fs::write(stage.join("keep.ini"), b"replacement").unwrap();
         let overlay = inventory(&stage, &target).unwrap();
         let backup = target.join(format!(".legio-update-{job}"));
         fs::create_dir(&backup).unwrap();
         fs::copy(target.join("game.exe"), backup.join("game.exe")).unwrap();
+        #[cfg(windows)]
+        {
+            fs::copy(target.join("keep.ini"), backup.join("keep.ini")).unwrap();
+            set_readonly(&backup.join("keep.ini"), true).unwrap();
+        }
         database.with_connection(|c| {
             c.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game,target.to_string_lossy(),backup.to_string_lossy(),serde_json::to_string(&overlay).unwrap()]).map_err(database_error)?;
             Ok(())
@@ -590,6 +753,12 @@ mod tests {
         recover(&database).unwrap();
         assert_eq!(fs::read(target.join("game.exe")).unwrap(), b"old");
         assert_eq!(fs::read(target.join("keep.ini")).unwrap(), b"custom");
+        #[cfg(windows)]
+        {
+            let ini = target.join("keep.ini");
+            assert!(ini.metadata().unwrap().permissions().readonly());
+            set_readonly(&ini, false).unwrap();
+        }
         assert!(!target.join("assets").exists());
         ensure_launchable(&database, &game).unwrap();
         drop(database);

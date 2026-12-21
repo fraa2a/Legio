@@ -163,6 +163,7 @@ fn refuses_to_remove_an_entry_that_can_still_progress() {
 
 #[test]
 fn job_actions_follow_the_command_rules() {
+    use crate::download_queue::DownloadActions;
     use DownloadStatus::*;
     let actions = |status, error, processing| {
         let DownloadActions {
@@ -217,6 +218,10 @@ fn job_actions_follow_the_command_rules() {
     );
     assert_eq!(
         actions(Staged, true, false),
+        [false, false, true, false, true, false]
+    );
+    assert_eq!(
+        actions(Staged, true, true),
         [false, false, true, false, false, false]
     );
     assert_eq!(
@@ -238,6 +243,13 @@ fn removes_a_downloaded_entry_after_staging_failed() {
     queue.processing.lock().unwrap().insert(job.id.clone());
     assert!(remove_entry(&queue, &database, &job.id).is_err());
     queue.processing.lock().unwrap().clear();
+
+    cancel_for_removal(&queue, &database, &job.id).unwrap();
+    assert_eq!(
+        status_of(&database, &job.id),
+        Some(DownloadStatus::Cancelled)
+    );
+    assert!(queue.path(&job.id, "archive").unwrap().exists());
 
     remove_entry(&queue, &database, &job.id).unwrap();
 

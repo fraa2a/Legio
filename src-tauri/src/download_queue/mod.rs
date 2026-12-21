@@ -94,8 +94,7 @@ struct DownloadActions {
 }
 
 impl DownloadActions {
-    /// `processing` tells whether a staging task still holds the job.
-    fn new(status: DownloadStatus, has_error: bool, processing: bool) -> Self {
+    fn new(status: DownloadStatus, has_error: bool, removal_blocked: bool) -> Self {
         Self {
             pause: PAUSABLE.contains(&status),
             resume: RESUMABLE.contains(&status),
@@ -109,7 +108,7 @@ impl DownloadActions {
                             | DownloadStatus::Finalizing
                     )),
             cancel: CANCELLABLE.contains(&status),
-            remove: is_removable(status, has_error, processing),
+            remove: is_removable(status, has_error, removal_blocked),
             reorder: REORDERABLE.contains(&status),
         }
     }

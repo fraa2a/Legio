@@ -169,6 +169,7 @@ impl DownloadOffer {
 pub(crate) struct UpdateTarget<'a> {
     pub game_id: &'a str,
     pub automatic: bool,
+    pub replaces: Option<&'a str>,
 }
 
 pub(crate) struct NewDownload<'a> {

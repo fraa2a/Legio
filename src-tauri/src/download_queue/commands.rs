@@ -3,8 +3,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use uuid::Uuid;
 
 use super::{
-    DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
-    enqueue,
+    DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload, enqueue,
     files::{
         ArchiveState, PartFiles, remove_cancelled_files, remove_part_files, remove_partial,
         stored_layout,
@@ -36,11 +35,7 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
         let database = database.database()?;
         let mut jobs = list(database)?;
         for job in &mut jobs {
-            job.actions = DownloadActions::new(
-                job.status,
-                job.error.is_some(),
-                queue.is_processing(&job.id)?,
-            );
+            job.actions.remove &= !queue.is_processing(&job.id)?;
         }
         queue.apply_attempt_ids(&mut jobs)?;
         Ok(DownloadQueueSnapshot {
@@ -259,7 +254,8 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
     let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
     let _operation = manager.operation()?;
     crate::download_policy::require_resumable(database, &manager, id)?;
-    let (status, has_error) = store::status_and_error(database, id)?;
+    let (status, has_error, _) =
+        store::removal_state(database, id)?.ok_or("Download was not found")?;
     match status {
         DownloadStatus::Staged => {
             crate::overlay_update::recover(database)?;
@@ -369,20 +365,66 @@ const REMOVABLE: [DownloadStatus; 3] = [
     DownloadStatus::Installed,
 ];
 
-/// Nothing is removable while an installation task holds it, so its warnings are kept.
-/// A downloaded job whose staging failed before it started is no longer scheduled.
-pub(super) fn is_removable(status: DownloadStatus, has_error: bool, processing: bool) -> bool {
-    !processing
-        && (REMOVABLE.contains(&status) || (status == DownloadStatus::Downloaded && has_error))
+/// An installation task or an update journal still needs the job, its files and its warnings.
+pub(super) fn is_removable(status: DownloadStatus, has_error: bool, blocked: bool) -> bool {
+    !blocked
+        && (REMOVABLE.contains(&status)
+            || (matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged) && has_error))
 }
 
-fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Result<(), String> {
+/// The status of a job that can be removed now, or `None` if it is already gone.
+fn removable_status(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<Option<DownloadStatus>, String> {
+    let Some((status, has_error, journal)) = store::removal_state(database, id)? else {
+        return Ok(None);
+    };
+    if !is_removable(status, has_error, journal || queue.is_processing(id)?) {
+        return Err(format!("Cannot remove a {status} download"));
+    }
+    Ok(Some(status))
+}
+
+/// Retires the job, so its files can be deleted without the game operation lock.
+fn cancel_for_removal(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<(), String> {
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (status, has_error) = store::status_and_error(database, &id)?;
-    if !is_removable(status, has_error, queue.is_processing(&id)?) {
-        return Err(format!("Cannot remove a {status} download"));
+    // An installed entry is already final, and deleting it relies on that status.
+    if let Some(status) = removable_status(queue, database, &id)?
+        && !matches!(
+            status,
+            DownloadStatus::Cancelled | DownloadStatus::Installed
+        )
+    {
+        change_status(database, &id, &[status], DownloadStatus::Cancelled)?;
+    }
+    Ok(())
+}
+
+/// Two cleanups can reach the same cancelled job, so file deletion runs one at a time.
+static REMOVAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn remove_entry(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<(), String> {
+    let id = Uuid::parse_str(id)
+        .map_err(|_| "Download ID is invalid".to_owned())?
+        .to_string();
+    let _removal = REMOVAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A missing row was already removed by the other cleanup.
+    if removable_status(queue, database, &id)?.is_none() {
+        return Ok(());
     }
     // Files are removed before the row so a cleanup failure keeps the entry and
     // its error visible instead of leaking files silently. The installed game
@@ -393,6 +435,8 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
     }
     remove_part_files(&queue.directory()?, &id, PartFiles::All, false)?;
     finalize_install::remove_stage_directory(&queue.path(&id, "stage")?)?;
+    // is_removable has ruled out a journal, so this backup protects nothing.
+    crate::overlay_update::remove_abandoned_backup(database, &id)?;
     store::delete(database, &id)?;
     queue.remove_attempt(&id);
     Ok(())
@@ -402,11 +446,15 @@ fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Re
 pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Remove", move || {
-        remove_entry(
-            &app.state::<DownloadQueueState>(),
-            app.state::<DatabaseState>().database()?,
-            &id,
-        )
+        let queue = app.state::<DownloadQueueState>();
+        let state = app.state::<DatabaseState>();
+        let database = state.database()?;
+        {
+            let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+            let _operation = manager.operation()?;
+            cancel_for_removal(&queue, database, &id)?;
+        }
+        remove_entry(&queue, database, &id)
     })
     .await
 }

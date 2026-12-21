@@ -77,7 +77,7 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadJob> {
             .transpose()?,
         // Rows cannot see staging tasks or runtime attempt ids; `list_downloads` adds them.
         attempt_id: 0,
-        actions: DownloadActions::new(status, error.is_some(), false),
+        actions: DownloadActions::new(status, error.is_some(), row.get(19)?),
         status,
         error,
         updated_at,
@@ -95,7 +95,8 @@ pub(super) fn list(database: &Database) -> Result<Vec<DownloadJob>, String> {
         let mut statement = connection
             .prepare(
                 "SELECT id, steam_app_id, name, release_version, size_bytes, downloaded_bytes,
-                    speed_bps, eta_seconds, status, error, sha256, url, updated_at, target_game_id, pause_reason, automatic_update, source_id, source_entry_id, mirror_plan
+                    speed_bps, eta_seconds, status, error, sha256, url, updated_at, target_game_id, pause_reason, automatic_update, source_id, source_entry_id, mirror_plan,
+                    EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = downloads.id)
                  FROM downloads ORDER BY queue_position, created_at, id",
             )
             .map_err(database_error)?;
@@ -141,7 +142,23 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
                 return Err(crate::game_library::UNAVAILABLE_LIBRARY.to_owned());
             }
         }
-        connection
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        if let Some(target) = row.update
+            && let Some(old) = target.replaces
+        {
+            // Release the unique active-update slot only if the failed job is unchanged.
+            let changed = transaction.execute(
+                "UPDATE downloads SET status = ?1 WHERE id = ?2 AND target_game_id = ?3
+                 AND release_version <> ?4 AND (status = ?5 OR (status IN (?6, ?7) AND error IS NOT NULL))
+                 AND NOT EXISTS (SELECT 1 FROM game_update_journals WHERE job_id = ?2)",
+                params![DownloadStatus::Cancelled, old, target.game_id, row.release_version,
+                    DownloadStatus::Failed, DownloadStatus::Downloaded, DownloadStatus::Staged],
+            ).map_err(database_error)?;
+            if changed != 1 {
+                return Err("Update changed before replacement".into());
+            }
+        }
+        transaction
             .execute(
                 "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256,
              size_bytes, status, created_at, updated_at, source_verified, queue_position, source_id, source_entry_id, target_game_id, automatic_update, mirror_plan, published_size_bytes, library_id)
@@ -167,7 +184,7 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
                 ],
             )
             .map_err(database_error)?;
-        Ok(())
+        transaction.commit().map_err(database_error)
     })
 }
 
@@ -186,17 +203,19 @@ pub(super) fn find_status(database: &Database, id: &str) -> Result<Option<Downlo
     })
 }
 
-pub(super) fn status_and_error(
+pub(super) fn removal_state(
     database: &Database,
     id: &str,
-) -> Result<(DownloadStatus, bool), String> {
+) -> Result<Option<(DownloadStatus, bool, bool)>, String> {
     database.with_connection(|connection| {
         connection
             .query_row(
-                "SELECT status, error IS NOT NULL FROM downloads WHERE id = ?1",
+                "SELECT status, error IS NOT NULL, EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = ?1)
+                 FROM downloads WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
+            .optional()
             .map_err(database_error)
     })
 }
@@ -805,6 +824,30 @@ pub(crate) fn open_update(database: &Database, game_id: &str) -> Result<Option<S
     })
 }
 
+pub(crate) fn can_replace_update(
+    database: &Database,
+    queue: &super::DownloadQueueState,
+    id: &str,
+    version: &str,
+) -> Result<bool, String> {
+    let (status, has_error, eligible): (DownloadStatus, bool, bool) =
+        database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT status, error IS NOT NULL, release_version <> ?2
+                     AND NOT EXISTS (SELECT 1 FROM game_update_journals WHERE job_id = ?1)
+                     FROM downloads WHERE id = ?1",
+                    params![id, version],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(database_error)
+        })?;
+    let failed = status == DownloadStatus::Failed
+        || (has_error && matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged));
+    let processing = queue.is_processing(id)?;
+    Ok(eligible && failed && super::is_removable(status, has_error, processing))
+}
+
 /// Whether any job can be paused, and whether any was paused by the user.
 pub(crate) fn pause_overview(database: &Database) -> Result<(bool, bool), String> {
     database.with_connection(|connection| {
@@ -1114,16 +1157,27 @@ pub(crate) fn mark_installed(
     Ok(changed == 1)
 }
 
-/// Returns an interrupted update to staged with `error`, so it can be installed again.
+/// Recovery may discard backups only once the staged job cannot automatically retry.
 pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
-        connection
+    // Durable because the caller deletes the backup next.
+    database.with_durable_connection(|connection| {
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        let changed = transaction
             .execute(
-                "UPDATE downloads SET status = ?2, error = ?3 WHERE id = ?1 AND status = ?2",
+                "UPDATE downloads SET error = ?3 WHERE id = ?1 AND status = ?2",
                 params![id, DownloadStatus::Staged, error],
             )
             .map_err(database_error)?;
-        Ok(())
+        if changed != 1 {
+            return Err("Update state changed during rollback".into());
+        }
+        transaction
+            .execute(
+                "UPDATE game_update_journals SET committed = 1 WHERE job_id = ?1 AND committed = 0",
+                [id],
+            )
+            .map_err(database_error)?;
+        transaction.commit().map_err(database_error)
     })
 }
 
