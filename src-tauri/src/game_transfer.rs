@@ -242,10 +242,20 @@ fn require_not_running(source: &Path) -> Result<(), String> {
 
 fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<TransferResult, String> {
     crate::startup_recovery::require_ready(app)?;
-    let _reservation = crate::queue_shutdown::admit_transfer(app, game_id, |manager| {
-        let database_state = app.state::<DatabaseState>();
-        let database = database_state.database()?;
-        manager.require_modifiable(database, game_id)?;
+    let database = app.state::<DatabaseState>();
+    {
+        // Recovery can remove an entire installation. Release the operation lock before admission.
+        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+        let _operation = manager.operation()?;
+        manager.require_modifiable(database.database()?, game_id)?;
+    }
+    let _reservation = crate::queue_shutdown::admit_transfer(app, game_id, |_| {
+        let database = database.database()?;
+        crate::game_uninstall::ensure_launchable(database, game_id)?;
+        crate::overlay_update::ensure_launchable(database, game_id)?;
+        if !pending_transfers(database, Some(game_id))?.is_empty() {
+            return Err("Retry after the interrupted game transfer is recovered".into());
+        }
         let blocked = database.with_connection(|connection| {
             crate::download_queue::store::blocks_game_change(connection, game_id)
         })?;
@@ -256,7 +266,6 @@ fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<Transfer
         }
         Ok(())
     })?;
-    let database = app.state::<DatabaseState>();
     let game = database.database()?.game(game_id)?;
     if game.steam_install_path.is_some() {
         return Err("Steam-managed games must be transferred through Steam".to_owned());
