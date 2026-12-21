@@ -5,7 +5,7 @@
   import { gameUpdates } from "../../stores/game-updates";
   import { downloads } from "../../stores/downloads";
   import { launchStateByGame } from "../../stores/launch";
-  import { queueGameUpdate } from "../../services/game-updates";
+  import { canReplaceUpdate, queueGameUpdate } from "../../services/game-updates";
   import { selectSection } from "../../stores/navigation";
   import { toMessage } from "../../utils/errors";
   import Button from "../../components/ui/Button.svelte";
@@ -19,8 +19,10 @@
   let confirming = $state(false);
   const update = $derived($gameUpdates.data.find(update => update.gameId === gameId));
   const job = $derived($downloads.data.find(job => job.targetGameId === gameId && job.status !== "installed" && job.status !== "cancelled"));
+  // A replaceable job gives way to the update button.
+  const shownJob = $derived(job !== undefined && update !== undefined && canReplaceUpdate(job, update) ? undefined : job);
   const running = $derived(($launchStateByGame.get(gameId)?.status ?? "idle") !== "idle");
-  const percent = $derived(job === undefined ? 0 : downloadProgressPercent(job));
+  const percent = $derived(shownJob === undefined ? 0 : downloadProgressPercent(shownJob));
   onMount(() => { void gameUpdates.load(); });
   async function queue(accepted = false): Promise<void> {
     pending = true; confirming = false;
@@ -30,9 +32,9 @@
   }
 </script>
 
-{#if job !== undefined}
+{#if shownJob !== undefined}
   <DownloadProgressButton
-    label={job.pauseReason === "game_running" ? t("GIOCO APERTO", $language) : describeDownloadStatus(job.status).toUpperCase()}
+    label={shownJob.pauseReason === "game_running" ? t("GIOCO APERTO", $language) : describeDownloadStatus(shownJob.status).toUpperCase()}
     value={percent}
     progressLabel={t("Avanzamento aggiornamento", $language)}
     onClick={() => selectSection("downloads")}
