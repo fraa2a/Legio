@@ -440,16 +440,19 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn stop(&self, game_id: &str) -> Result<(), String> {
-        let process_target = {
+        let (process_target, cancel) = {
             let state = self.lock()?;
             let entry = state
                 .entries
                 .get(game_id)
                 .filter(|entry| entry.status == GameStatus::Running)
                 .ok_or_else(|| "This game is not running".to_owned())?;
-            entry.process_target.clone()
+            (entry.process_target.clone(), Arc::clone(&entry.cancel))
         };
-        game_process::stop(&process_target)
+        game_process::stop(&process_target)?;
+        // The independent stop check confirmed exit even if the launch monitor cannot.
+        cancel.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn reserve_launch(

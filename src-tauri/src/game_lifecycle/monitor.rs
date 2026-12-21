@@ -51,6 +51,7 @@ impl GameLaunchManager {
             cancel,
             child: None,
             processes: game_process::ProcessMonitor::new(),
+            watch: ProcessWatch::default(),
             session: None,
             finished: false,
             #[cfg(target_os = "linux")]
@@ -137,6 +138,39 @@ impl LaunchEnd {
     }
 }
 
+#[derive(Default)]
+struct ProcessWatch {
+    missing_since: Option<Instant>,
+    failed: bool,
+}
+
+impl ProcessWatch {
+    fn record_failure(&mut self, error: String) {
+        self.missing_since = None;
+        if !self.failed {
+            crate::application_log::failure("game_process_monitor", error);
+            self.failed = true;
+        }
+    }
+
+    fn observe(&mut self, result: Result<Vec<u32>, String>, now: Instant) -> Option<LaunchEnd> {
+        let pids = match result {
+            Ok(pids) => pids,
+            Err(error) => {
+                self.record_failure(error);
+                return None;
+            }
+        };
+        self.failed = false;
+        if !pids.is_empty() {
+            self.missing_since = None;
+            return None;
+        }
+        let since = self.missing_since.get_or_insert(now);
+        (now.duration_since(*since) >= EXIT_GRACE).then(LaunchEnd::exited)
+    }
+}
+
 struct LaunchMonitor<'a> {
     manager: &'a GameLaunchManager,
     game_id: String,
@@ -146,6 +180,7 @@ struct LaunchMonitor<'a> {
     /// The launcher or runner process this launch started, until it exits.
     child: Option<Child>,
     processes: game_process::ProcessMonitor,
+    watch: ProcessWatch,
     session: Option<SessionTracking>,
     finished: bool,
     #[cfg(target_os = "linux")]
@@ -226,8 +261,9 @@ impl LaunchMonitor<'_> {
             return Ok(());
         };
         *launcher_pid = Some(pid);
-        game_process::matching_pids(&self.process_target)
-            .map_err(LaunchEnd::failed_without_stage)?;
+        if let Err(error) = game_process::matching_pids(&self.process_target) {
+            self.watch.record_failure(error);
+        }
         self.manager
             .set_process_target(&self.game_id, self.process_target.clone())
             .map_err(LaunchEnd::failed_without_stage)
@@ -254,14 +290,18 @@ impl LaunchMonitor<'_> {
             {
                 return Ok(());
             }
-            match self.processes.matching_pids(&self.process_target) {
+            let result = self.processes.matching_pids(&self.process_target);
+            // The child can already be the game, so a failed scan must not trigger cleanup.
+            let retry = result.is_err() && self.child.is_some();
+            match result {
                 Ok(pids) if !pids.is_empty() => {
                     if self.is_cancelled() {
                         return Err(LaunchEnd::stopping(Some("Stop")));
                     }
                     return Ok(());
                 }
-                Ok(_) => {}
+                Ok(_) => self.watch.failed = false,
+                Err(error) if retry => self.watch.record_failure(error),
                 Err(error) => return Err(LaunchEnd::failed("Monitor", error)),
             }
             if let (Some(log), LaunchStrategy::Steam { app_id }) = (&mut steam_log, self.strategy) {
@@ -324,7 +364,7 @@ impl LaunchMonitor<'_> {
             } else {
                 cancelled_without_process_since = None;
             }
-            if started.elapsed() >= START_TIMEOUT {
+            if !retry && started.elapsed() >= START_TIMEOUT {
                 return Err(self.start_timeout(&steam_progress));
             }
             thread::sleep(POLL_INTERVAL);
@@ -370,7 +410,6 @@ impl LaunchMonitor<'_> {
             // The launch was cancelled while the game started.
             return LaunchEnd::stopping(None);
         }
-        let mut missing_since = None;
         loop {
             let heartbeat_error = self
                 .session
@@ -387,15 +426,12 @@ impl LaunchMonitor<'_> {
                     )),
                 );
             }
-            match self.processes.matching_pids(&self.process_target) {
-                Ok(pids) if pids.is_empty() => {
-                    let since = missing_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= EXIT_GRACE {
-                        return LaunchEnd::exited();
-                    }
-                }
-                Ok(_) => missing_since = None,
-                Err(error) => return LaunchEnd::failed("Monitor", error),
+            let result = self.processes.matching_pids(&self.process_target);
+            if result.is_err() && self.is_cancelled() {
+                return LaunchEnd::exited();
+            }
+            if let Some(end) = self.watch.observe(result, Instant::now()) {
+                return end;
             }
             #[cfg(target_os = "linux")]
             if let Err(error) = self.poll_runner_exit() {
@@ -622,6 +658,21 @@ fn finish_session(session: &mut Option<SessionTracking>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_scan_restarts_exit_grace() {
+        let mut watch = ProcessWatch::default();
+        let start = Instant::now();
+        assert!(watch.observe(Ok(vec![]), start).is_none());
+        let retry = start + EXIT_GRACE;
+        assert!(watch.observe(Err("scan failed".into()), retry).is_none());
+        assert!(watch.observe(Ok(vec![]), retry).is_none());
+        assert!(watch.observe(Ok(vec![42]), retry).is_none());
+        assert!(watch.observe(Ok(vec![]), retry).is_none());
+        let end = watch.observe(Ok(vec![]), retry + EXIT_GRACE).unwrap();
+        assert!(!end.stop_process);
+        assert_eq!(end.message(None, None), None);
+    }
 
     #[test]
     fn tracking_records_monotonic_elapsed_time() {
