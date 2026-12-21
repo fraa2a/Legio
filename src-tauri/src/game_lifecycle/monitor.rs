@@ -311,8 +311,17 @@ impl LaunchMonitor<'_> {
                 return Ok(());
             }
             let result = self.processes.matching_pids(&self.process_target);
-            // The child can already be the game, so a failed scan must not trigger cleanup.
-            let retry = result.is_err() && self.child.is_some();
+            let retry = result.is_err();
+            if retry != self.watch.failed {
+                self.manager.set_state(
+                    &self.game_id,
+                    GameStatus::Launching,
+                    retry.then(|| UNVERIFIED.to_owned()),
+                );
+                if !retry {
+                    self.watch.failed = false;
+                }
+            }
             match result {
                 Ok(pids) if !pids.is_empty() => {
                     if self.is_cancelled() {
@@ -320,9 +329,18 @@ impl LaunchMonitor<'_> {
                     }
                     return Ok(());
                 }
-                Ok(_) => self.watch.failed = false,
-                Err(error) if retry => self.watch.record_failure(error),
-                Err(error) => return Err(LaunchEnd::failed("Monitor", error)),
+                Ok(_) => {}
+                Err(error) => {
+                    if self.child.is_none() {
+                        if self.is_cancelled() {
+                            return Err(LaunchEnd::cancelled());
+                        }
+                        if started.elapsed() >= START_TIMEOUT {
+                            return Err(LaunchEnd::failed("Monitor", error));
+                        }
+                    }
+                    self.watch.record_failure(error);
+                }
             }
             if let (Some(log), LaunchStrategy::Steam { app_id }) = (&mut steam_log, self.strategy) {
                 while let Some(event) = log.launch_event(app_id) {
@@ -367,7 +385,7 @@ impl LaunchMonitor<'_> {
             if self.is_cancelled() && !matches!(self.strategy, LaunchStrategy::Steam { .. }) {
                 return Err(LaunchEnd::stopping(Some("Cancel")));
             }
-            if launcher_exited_at.is_some_and(|exited| exited.elapsed() >= EXIT_GRACE) {
+            if !retry && launcher_exited_at.is_some_and(|exited| exited.elapsed() >= EXIT_GRACE) {
                 return Err(LaunchEnd::failed(
                     "Launch",
                     "native launcher exited without starting a detectable game process",
