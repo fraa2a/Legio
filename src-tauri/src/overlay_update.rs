@@ -270,12 +270,6 @@ fn remove_backup(backup: &Path, _overlay: &Overlay) -> Result<(), String> {
 fn cleanup(database: &Database, job: &str, backup: &Path, overlay: &Overlay) -> Result<(), String> {
     if metadata(backup)?.is_some() {
         directory(backup)?;
-        // After rollback, recovery must only retry cleanup once backup attributes change.
-        #[cfg(windows)]
-        database.with_connection(|connection| {
-            connection.execute("UPDATE game_update_journals SET committed = 1 WHERE job_id = ?1 AND committed = 0", [job]).map_err(database_error)?;
-            Ok(())
-        })?;
         remove_backup(backup, overlay)?;
     }
     database.with_connection(|connection| {
@@ -467,8 +461,10 @@ pub(crate) fn apply(
                 "{error}; update rollback failed: {restore}. Installation is locked until recovery"
             ));
         }
+        let message = format!("{error}; previous game files restored");
+        store::restore_staged(database, &job, &message)?;
         cleanup(database, &job, &backup, &overlay)?;
-        return Err(format!("{error}; previous game files restored"));
+        return Err(message);
     }
     cleanup(database, &job, &backup, &overlay)?;
     crate::game_library::flush_registered(database);
@@ -604,7 +600,19 @@ mod tests {
         }
         database.with_connection(|connection| { connection.execute_batch("CREATE TRIGGER fail_update BEFORE UPDATE OF status ON downloads WHEN NEW.status = 'installed' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap(); Ok(()) }).unwrap();
         let error = apply(&database, &job, &root.join("stage"), "game.exe").unwrap_err();
+        assert!(error.contains("injected"), "{error}");
         assert!(error.contains("previous game files restored"), "{error}");
+        let saved: String = database
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT error FROM downloads WHERE id=?1 AND status='staged'",
+                    [&job],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(saved, error);
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
         #[cfg(windows)]
         {

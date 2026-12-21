@@ -1128,16 +1128,26 @@ pub(crate) fn mark_installed(
     Ok(changed == 1)
 }
 
-/// Returns an interrupted update to staged with `error`, so it can be installed again.
+/// Recovery may discard backups only once the staged job cannot automatically retry.
 pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Result<(), String> {
     database.with_connection(|connection| {
-        connection
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        let changed = transaction
             .execute(
-                "UPDATE downloads SET status = ?2, error = ?3 WHERE id = ?1 AND status = ?2",
+                "UPDATE downloads SET error = ?3 WHERE id = ?1 AND status = ?2",
                 params![id, DownloadStatus::Staged, error],
             )
             .map_err(database_error)?;
-        Ok(())
+        if changed != 1 {
+            return Err("Update state changed during rollback".into());
+        }
+        transaction
+            .execute(
+                "UPDATE game_update_journals SET committed = 1 WHERE job_id = ?1 AND committed = 0",
+                [id],
+            )
+            .map_err(database_error)?;
+        transaction.commit().map_err(database_error)
     })
 }
 
