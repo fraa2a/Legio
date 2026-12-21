@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::game_lifecycle::{GameLaunchManager, TransferReservation};
 use crate::{database::DatabaseState, download_queue::DownloadQueueState};
 
 const COUNTDOWN: Duration = Duration::from_secs(30);
@@ -109,8 +110,7 @@ impl QueueShutdownState {
             .map_err(|_| "Shutdown schedule lock was poisoned".to_owned())
     }
 
-    /// Coordinates admitting new download work with the power-off commit
-    /// barrier so a download cannot be accepted once shutdown has committed.
+    /// Once power-off commits, no new work can start.
     pub(crate) fn admit_work<T>(
         &self,
         admit: impl FnOnce() -> Result<T, String>,
@@ -124,6 +124,19 @@ impl QueueShutdownState {
             schedule.phase = Phase::Waiting;
         }
         Ok(result)
+    }
+
+    fn reserve_transfer(
+        &self,
+        manager: &GameLaunchManager,
+        game_id: &str,
+        check: impl FnOnce(&GameLaunchManager) -> Result<(), String>,
+    ) -> Result<TransferReservation, String> {
+        self.admit_work(|| {
+            let _operation = manager.operation()?;
+            check(manager)?;
+            manager.reserve_transfer(game_id)
+        })
     }
 
     fn status(&self) -> Result<QueueShutdownStatus, String> {
@@ -154,6 +167,20 @@ impl QueueShutdownState {
             },
         })
     }
+}
+
+pub(crate) fn admit_transfer(
+    app: &AppHandle,
+    game_id: &str,
+    check: impl FnOnce(&GameLaunchManager) -> Result<(), String>,
+) -> Result<TransferReservation, String> {
+    let reservation = app.state::<QueueShutdownState>().reserve_transfer(
+        &app.state::<GameLaunchManager>(),
+        game_id,
+        check,
+    )?;
+    publish(app);
+    Ok(reservation)
 }
 
 /// True while downloads, game launches or reserved transfers block shutdown.
@@ -547,6 +574,31 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(!programs.is_empty());
+    }
+
+    #[test]
+    fn transfer_respects_shutdown_commit() {
+        let state = QueueShutdownState::default();
+        let manager = GameLaunchManager::new();
+        let reserve = || state.reserve_transfer(&manager, "game", |_| Ok(()));
+        state.lock().unwrap().phase = Phase::Firing;
+        let outcome = commit_power_off(
+            &state,
+            || manager.blocks_shutdown().unwrap(),
+            || {
+                assert!(reserve().is_err());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, FireOutcome::Fired);
+
+        state.lock().unwrap().phase = Phase::Firing;
+        let _reservation = reserve().unwrap();
+        assert!(manager.blocks_shutdown().unwrap());
+        let outcome = commit_power_off(&state, || false, || panic!("unexpected shutdown")).unwrap();
+        assert_eq!(outcome, FireOutcome::Cancelled);
+        assert_eq!(state.lock().unwrap().phase, Phase::Waiting);
     }
 
     #[test]
