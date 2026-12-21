@@ -402,8 +402,15 @@ pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadCleanup {
+    removed: Vec<String>,
+    error: Option<String>,
+}
+
 #[tauri::command]
-pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, String> {
+pub async fn remove_finished_downloads(app: AppHandle) -> Result<DownloadCleanup, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Cleanup", move || {
         let queue = app.state::<DownloadQueueState>();
@@ -411,11 +418,20 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, St
         let database = state.database()?;
         let ids = store::finished_ids(database)?;
         let mut removed = Vec::with_capacity(ids.len());
+        let mut first_error = None;
         for id in ids {
-            remove_entry(&queue, database, &id)?;
-            removed.push(id);
+            match remove_entry(&queue, database, &id) {
+                Ok(()) => removed.push(id),
+                Err(error) => {
+                    crate::application_log::failure("remove_finished_downloads", &error);
+                    first_error.get_or_insert(error);
+                }
+            }
         }
-        Ok(removed)
+        Ok(DownloadCleanup {
+            removed,
+            error: first_error,
+        })
     })
     .await
 }
