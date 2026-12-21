@@ -639,6 +639,24 @@ impl Database {
         operation(&connection)
     }
 
+    /// Like `with_connection`, but what `operation` commits survives a power loss.
+    pub(crate) fn with_durable_connection<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let connection = self.lock_connection()?;
+        // SQLite rejects this change inside a transaction, so it surrounds the whole operation.
+        connection
+            .execute_batch("PRAGMA synchronous = FULL;")
+            .map_err(database_error)?;
+        let result = operation(&connection);
+        // The result stands: staying on FULL only makes later writes slower.
+        if let Err(error) = connection.execute_batch("PRAGMA synchronous = NORMAL;") {
+            crate::application_log::failure("restore_database_sync", error);
+        }
+        result
+    }
+
     /// Runs a download-progress write without triggering a full-list reload notification.
     pub(crate) fn with_quiet_downloads_connection<T>(
         &self,

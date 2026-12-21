@@ -443,7 +443,8 @@ pub(crate) fn apply(
         }
         crate::finalize_install::sync_directory(&backup)?;
         let manifest = serde_json::to_string(&overlay).map_err(|error| error.to_string())?;
-        database.with_connection(|connection| { connection.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game_id,target.to_string_lossy(),backup.to_string_lossy(),manifest]).map_err(database_error)?; Ok(()) })
+        // The journal must be on disk before any game file changes.
+        database.with_durable_connection(|connection| { connection.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game_id,target.to_string_lossy(),backup.to_string_lossy(),manifest]).map_err(database_error)?; Ok(()) })
     })();
     if let Err(error) = prepared {
         remove_backup(&backup)
@@ -462,7 +463,8 @@ pub(crate) fn apply(
                 &job,
             )?;
         }
-        database.with_connection(|connection| {
+        // Durable so the backup is never deleted for a commit a power loss could undo.
+        database.with_durable_connection(|connection| {
             let transaction = connection.unchecked_transaction().map_err(database_error)?;
             if !store::mark_installed(&transaction, &job, DownloadStatus::Staged)? {
                 return Err("Update state changed before commit".into());
@@ -647,6 +649,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(saved, error);
+        let synchronous: i64 = database
+            .with_connection(|c| {
+                c.query_row("PRAGMA synchronous", [], |row| row.get(0))
+                    .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(synchronous, 1);
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
         #[cfg(windows)]
         {

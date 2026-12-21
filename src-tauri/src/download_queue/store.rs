@@ -1130,7 +1130,8 @@ pub(crate) fn mark_installed(
 
 /// Recovery may discard backups only once the staged job cannot automatically retry.
 pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    database.with_connection(|connection| {
+    // Durable because the caller deletes the backup next.
+    database.with_durable_connection(|connection| {
         let transaction = connection.unchecked_transaction().map_err(database_error)?;
         let changed = transaction
             .execute(
