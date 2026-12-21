@@ -21,7 +21,7 @@ use super::profile_exchange::{
     ExportedMod, ProfileImport, apply_import_files, export_profile, export_profile_to_file,
     read_r2z, read_r2z_file,
 };
-use super::profiles::{create_profile_with_kind, delete_profile, profile_for_game};
+use super::profiles::{create_profile_with_kind, profile_for_game};
 use super::thunderstore_http::ThunderstoreHttp;
 use crate::database::{Database, ModProfile, StagingKind};
 
@@ -372,10 +372,7 @@ fn build_profile(
             missing_packages,
             warnings: outcome.warnings,
         }),
-        Err(error) => Err(match discard_profile(ctx, &profile.id) {
-            Some(cleanup) => format!("{error}; {cleanup}"),
-            None => error,
-        }),
+        Err(error) => Err(discard_staged_profile(ctx, &profile, error)),
     }
 }
 
@@ -434,10 +431,7 @@ fn update_profile(
         Err((error, keep_participants)) => Err(if keep_participants {
             error
         } else {
-            match discard_profile(ctx, &built.id) {
-                Some(cleanup) => format!("{error}; {cleanup}"),
-                None => error,
-            }
+            discard_staged_profile(ctx, &built, error)
         }),
     }
 }
@@ -708,12 +702,14 @@ fn with_restore_error(error: String, restored: io::Result<()>) -> String {
     }
 }
 
-fn discard_profile(ctx: &ModdingContext<'_>, profile_id: &str) -> Option<String> {
-    match delete_profile(ctx.database, ctx.paths, ctx.locks, profile_id) {
-        Ok(outcome) => outcome.directory_error,
-        Err(error) => Some(format!(
-            "the unfinished profile could not be removed: {error}"
-        )),
+fn discard_staged_profile(ctx: &ModdingContext<'_>, profile: &ModProfile, error: String) -> String {
+    let cleanup = ctx.locks.lock(&profile.id).and_then(|_guard| {
+        let dir = ctx.paths.profile_dir(&profile.game_id, &profile.id)?;
+        cleanup_staging_profile(ctx.database, &profile.id, &dir)
+    });
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => format!("{error}; the unfinished profile could not be removed: {cleanup}"),
     }
 }
 
