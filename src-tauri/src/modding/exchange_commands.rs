@@ -21,9 +21,9 @@ use super::profile_exchange::{
     ExportedMod, ProfileImport, apply_import_files, export_profile, export_profile_to_file,
     read_r2z, read_r2z_file,
 };
-use super::profiles::{create_profile, create_staging_profile, delete_profile, profile_for_game};
+use super::profiles::{create_profile_with_kind, delete_profile, profile_for_game};
 use super::thunderstore_http::ThunderstoreHttp;
-use crate::database::{Database, MAX_PROFILE_NAME_CHARS, ModProfile};
+use crate::database::{Database, MAX_PROFILE_NAME_CHARS, ModProfile, StagingKind};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -322,7 +322,8 @@ fn import_profile(
         ctx,
         game_id,
         import,
-        || create_profile(ctx.database, ctx.paths, game_id, &name),
+        &name,
+        StagingKind::Import,
         is_available,
         install,
     )
@@ -332,7 +333,8 @@ fn build_profile(
     ctx: &ModdingContext<'_>,
     game_id: &str,
     import: ProfileImport,
-    create: impl FnOnce() -> Result<ModProfile, String>,
+    name: &str,
+    kind: StagingKind,
     is_available: impl Fn(&PackageVersionId) -> Result<bool, String>,
     install: impl FnOnce(&[InstallRequest], &str) -> Result<InstallOutcome, String>,
 ) -> Result<ProfileImportOutcome, String> {
@@ -346,7 +348,7 @@ fn build_profile(
         }
     }
 
-    let profile = create()?;
+    let profile = create_profile_with_kind(ctx.database, ctx.paths, game_id, name, Some(kind))?;
     let requests: Vec<InstallRequest> = available
         .iter()
         .map(|imported| InstallRequest {
@@ -364,6 +366,9 @@ fn build_profile(
         }
         let directory = ctx.paths.profile_dir(game_id, &profile.id)?;
         apply_import_files(&import, &directory)?;
+        if matches!(kind, StagingKind::Import) {
+            ctx.database.publish_profile(&profile.id, &profile.name)?;
+        }
         Ok(outcome)
     });
     match populated {
@@ -421,7 +426,8 @@ fn update_profile(
         ctx,
         game_id,
         import,
-        || create_staging_profile(ctx.database, ctx.paths, game_id, &temporary_name),
+        &temporary_name,
+        StagingKind::Update,
         is_available,
         install,
     )?;
@@ -644,20 +650,16 @@ pub(crate) fn recover_profile_swaps(
         }
     }
     let orphans = database.orphaned_staging_profiles()?;
-    for orphan in &orphans {
+    for (orphan, legacy) in &orphans {
         let dir = paths.profile_dir(&orphan.game_id, &orphan.id)?;
-        if orphan
-            .name
-            .strip_prefix("import-")
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-        {
-            cleanup_staging_profile(database, &orphan.id, &dir);
-        } else {
-            // Older versions also marked named imports as staging.
+        if *legacy {
+            // Legacy rows cannot distinguish user imports from abandoned updates.
             fs::create_dir_all(&dir)
                 .map_err(|error| format!("Cannot restore the profile folder: {error}"))?;
             let name = unused_profile_name(&database.mod_profiles(&orphan.game_id)?, &orphan.name);
-            database.restore_staging_profile(&orphan.id, &name)?;
+            database.publish_profile(&orphan.id, &name)?;
+        } else {
+            cleanup_staging_profile(database, &orphan.id, &dir);
         }
     }
     Ok(swap_count + orphans.len())
@@ -831,32 +833,86 @@ mod tests {
     }
 
     #[test]
-    fn rescues_hidden_imports() {
+    fn rescues_legacy_import() {
         let env = Env::new();
+        let name = format!("import-{}", uuid::Uuid::new_v4());
+        let profile = run(
+            &env,
+            &repo(),
+            import(vec![imported(LOADER, true)]),
+            Some(&name),
+        )
+        .unwrap()
+        .profile;
         env.database
-            .create_mod_profile(&env.game_id, "import-pack", 0)
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE mod_profiles SET is_staging = 1 WHERE id = ?1",
+                    [&profile.id],
+                )
+                .map_err(crate::database::database_error)?;
+                Ok(())
+            })
             .unwrap();
-        let hidden = env
-            .database
-            .create_staging_mod_profile(&env.game_id, "import-pack", 0)
-            .unwrap();
-        let dir = env.paths.profile_dir(&env.game_id, &hidden.id).unwrap();
         recover_profile_swaps(&env.database, &env.paths).unwrap();
 
-        let profiles = env.database.mod_profiles(&env.game_id).unwrap();
         assert!(
-            profiles
-                .iter()
-                .any(|p| p.id == hidden.id && p.name == "import-pack (2)")
+            env.database
+                .mod_profiles(&env.game_id)
+                .unwrap()
+                .contains(&profile)
         );
-        assert!(dir.is_dir());
+        let dir = env.paths.profile_dir(&env.game_id, &profile.id).unwrap();
+        assert_eq!(
+            fs::read(dir.join("BepInEx/config/Mod.cfg")).unwrap(),
+            b"imported config"
+        );
+    }
+
+    #[test]
+    fn interrupted_import_reserves_name_until_recovery() {
+        let env = Env::new();
+        let db = &env.database;
+        let hidden = create_profile_with_kind(
+            db,
+            &env.paths,
+            &env.game_id,
+            "Pack",
+            Some(StagingKind::Import),
+        )
+        .unwrap();
+        let dir = env.paths.profile_dir(&env.game_id, &hidden.id).unwrap();
+        let taken = "A mod profile named \"pack\" already exists";
+        assert_eq!(
+            db.create_mod_profile(&env.game_id, "pack", 0).unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            db.rename_mod_profile(&env.profile.id, "pack").unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            run(&env, &repo(), import(vec![]), Some("pack")).unwrap_err(),
+            taken
+        );
+        assert!(!db.mod_profiles(&env.game_id).unwrap().contains(&hidden));
+        recover_profile_swaps(db, &env.paths).unwrap();
+        assert!(db.mod_profile(&hidden.id).unwrap().is_none());
+        assert!(!dir.exists());
     }
 
     #[test]
     fn removes_abandoned_update() {
         let env = Env::new();
         let name = format!("import-{}", uuid::Uuid::new_v4());
-        let built = create_staging_profile(&env.database, &env.paths, &env.game_id, &name).unwrap();
+        let built = create_profile_with_kind(
+            &env.database,
+            &env.paths,
+            &env.game_id,
+            &name,
+            Some(StagingKind::Update),
+        )
+        .unwrap();
         let dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
         recover_profile_swaps(&env.database, &env.paths).unwrap();
 
@@ -1152,7 +1208,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         assert_eq!(env.database.mod_profiles(&env.game_id).unwrap().len(), 1);
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
@@ -1187,7 +1243,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         let built_dir = env.paths.profile_dir(&env.game_id, &built.id).unwrap();
@@ -1252,7 +1308,7 @@ mod tests {
             .unwrap();
         let built = env
             .database
-            .create_staging_mod_profile(&env.game_id, "Staging", 0)
+            .insert_mod_profile(&env.game_id, "Staging", 0, Some(StagingKind::Update))
             .unwrap();
         let target_dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();

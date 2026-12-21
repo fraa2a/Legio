@@ -25,6 +25,12 @@ pub struct ModProfile {
     pub created_at: i64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StagingKind {
+    Update,
+    Import,
+}
+
 /// A mod installed in a profile. `full_name` is the Thunderstore `Owner-Name`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -158,38 +164,31 @@ impl Database {
         name: &str,
         now: i64,
     ) -> Result<ModProfile, String> {
-        self.insert_mod_profile(game_id, name, now, false)
+        self.insert_mod_profile(game_id, name, now, None)
     }
 
-    pub(crate) fn create_staging_mod_profile(
+    pub(crate) fn insert_mod_profile(
         &self,
         game_id: &str,
         name: &str,
         now: i64,
-    ) -> Result<ModProfile, String> {
-        self.insert_mod_profile(game_id, name, now, true)
-    }
-
-    fn insert_mod_profile(
-        &self,
-        game_id: &str,
-        name: &str,
-        now: i64,
-        is_staging: bool,
+        staging: Option<StagingKind>,
     ) -> Result<ModProfile, String> {
         let game_id = parse_game_id(game_id)?;
         let name = validate_profile_name(name)?;
         self.with_connection(|connection| {
             let tx = connection.unchecked_transaction().map_err(database_error)?;
             require_game(&tx, &game_id)?;
-            if !is_staging {
-                ensure_unique_profile_name(&tx, &game_id, &name, None)?;
-            }
+            ensure_unique_profile_name(&tx, &game_id, &name, None)?;
+            let kind = staging.map(|kind| match kind {
+                StagingKind::Update => "update",
+                StagingKind::Import => "import",
+            });
             let id = Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO mod_profiles (id, game_id, name, created_at, is_staging)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, game_id, name, now, is_staging],
+                "INSERT INTO mod_profiles (id, game_id, name, created_at, is_staging, staging_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, game_id, name, now, kind.is_some(), kind],
             )
             .map_err(database_error)?;
             tx.commit().map_err(database_error)?;
@@ -202,38 +201,40 @@ impl Database {
         })
     }
 
-    pub(crate) fn orphaned_staging_profiles(&self) -> Result<Vec<ModProfile>, String> {
+    pub(crate) fn orphaned_staging_profiles(&self) -> Result<Vec<(ModProfile, bool)>, String> {
         self.with_connection(|connection| {
             let mut statement = connection
                 .prepare(
-                    "SELECT id, game_id, name, created_at FROM mod_profiles
+                    "SELECT id, game_id, name, created_at, staging_kind IS NULL FROM mod_profiles
                      WHERE is_staging = 1
                        AND id NOT IN (SELECT built_profile_id FROM mod_profile_swaps)
                        AND id NOT IN (SELECT target_profile_id FROM mod_profile_swaps)",
                 )
                 .map_err(database_error)?;
             statement
-                .query_map([], profile_from_row)
+                .query_map([], |row| Ok((profile_from_row(row)?, row.get(4)?)))
                 .map_err(database_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(database_error)
         })
     }
 
-    pub(crate) fn restore_staging_profile(
-        &self,
-        profile_id: &str,
-        name: &str,
-    ) -> Result<(), String> {
+    pub(crate) fn publish_profile(&self, profile_id: &str, name: &str) -> Result<(), String> {
         self.with_connection(|connection| {
-            connection
+            let tx = connection.unchecked_transaction().map_err(database_error)?;
+            let profile = read_profile(&tx, profile_id)?.ok_or_else(profile_not_found)?;
+            ensure_unique_profile_name(&tx, &profile.game_id, name, Some(profile_id))?;
+            let changed = tx
                 .execute(
-                    "UPDATE mod_profiles SET name = ?2, is_staging = 0
-                     WHERE id = ?1 AND is_staging = 1",
+                    "UPDATE mod_profiles SET name = ?2, is_staging = 0, staging_kind = NULL
+                     WHERE id = ?1 AND is_staging = 1 AND (staging_kind IS NULL OR staging_kind = 'import')",
                     params![profile_id, name],
                 )
                 .map_err(database_error)?;
-            Ok(())
+            if changed == 0 {
+                return Err(profile_not_found());
+            }
+            tx.commit().map_err(database_error)
         })
     }
 
@@ -758,7 +759,7 @@ fn ensure_unique_profile_name(
     let taken: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM mod_profiles
-                 WHERE game_id = ?1 AND is_staging = 0
+                 WHERE game_id = ?1
                    AND name = ?2 COLLATE NOCASE AND id IS NOT ?3)",
             params![game_id, name, except_id],
             |row| row.get(0),

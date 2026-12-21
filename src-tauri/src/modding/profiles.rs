@@ -10,7 +10,7 @@ use std::{
 use serde::Serialize;
 
 use super::paths::ModdingPaths;
-use crate::database::{Database, ModProfile, now_milliseconds};
+use crate::database::{Database, ModProfile, StagingKind, now_milliseconds};
 
 /// Serializes operations on one profile. Install, uninstall, enable, disable,
 /// duplicate and delete all hold the lock of the profile they change, and a
@@ -149,31 +149,18 @@ pub(crate) fn create_profile(
     game_id: &str,
     name: &str,
 ) -> Result<ModProfile, String> {
-    create_profile_inner(database, paths, game_id, name, false)
+    create_profile_with_kind(database, paths, game_id, name, None)
 }
 
-pub(crate) fn create_staging_profile(
+pub(crate) fn create_profile_with_kind(
     database: &Database,
     paths: &ModdingPaths,
     game_id: &str,
     name: &str,
-) -> Result<ModProfile, String> {
-    create_profile_inner(database, paths, game_id, name, true)
-}
-
-fn create_profile_inner(
-    database: &Database,
-    paths: &ModdingPaths,
-    game_id: &str,
-    name: &str,
-    staging: bool,
+    staging: Option<StagingKind>,
 ) -> Result<ModProfile, String> {
     let now = now_milliseconds()?;
-    let profile = if staging {
-        database.create_staging_mod_profile(game_id, name, now)?
-    } else {
-        database.create_mod_profile(game_id, name, now)?
-    };
+    let profile = database.insert_mod_profile(game_id, name, now, staging)?;
     let created = paths
         .profile_dir(&profile.game_id, &profile.id)
         .and_then(|directory| {
