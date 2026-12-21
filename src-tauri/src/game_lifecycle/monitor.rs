@@ -273,14 +273,21 @@ impl LaunchMonitor<'_> {
     /// Records the launcher process, so the game's processes can be found through it.
     #[cfg(windows)]
     fn track_launcher(&mut self) -> Result<(), LaunchEnd> {
-        let Some(pid) = self.child.as_ref().map(Child::id) else {
+        let Some(child) = self.child.as_ref() else {
             return Ok(());
         };
-        let game_process::ProcessTarget::Native { launcher_pid, .. } = &mut self.process_target
+        let game_process::ProcessTarget::Native {
+            launcher_pid,
+            known_pids,
+            ..
+        } = &mut self.process_target
         else {
             return Ok(());
         };
-        *launcher_pid = Some(pid);
+        *launcher_pid = Some(child.id());
+        if let Err(error) = game_process::record_native_launcher(child, known_pids) {
+            crate::application_log::failure("record_native_launcher", error);
+        }
         if let Err(error) = game_process::matching_pids(&self.process_target) {
             self.watch.record_failure(error);
         }
