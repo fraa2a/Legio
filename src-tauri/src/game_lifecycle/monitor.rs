@@ -294,6 +294,8 @@ impl LaunchMonitor<'_> {
         mut steam_log: Option<SteamLaunchLog>,
     ) -> Result<(), LaunchEnd> {
         let started = Instant::now();
+        let mut last_scan = started;
+        let mut verified_wait = Duration::ZERO;
         // On Linux a native game is tracked like a runner game, so only Windows waits for a launcher.
         let native_launcher = cfg!(windows) && self.strategy == LaunchStrategy::Native;
         let mut launcher_exited_at: Option<Instant> = None;
@@ -312,6 +314,12 @@ impl LaunchMonitor<'_> {
             }
             let result = self.processes.matching_pids(&self.process_target);
             let retry = result.is_err();
+            let now = Instant::now();
+            // Only consecutive successful checks establish how long the game was absent.
+            if !retry && !self.watch.failed {
+                verified_wait += now.duration_since(last_scan);
+            }
+            last_scan = now;
             if retry != self.watch.failed {
                 self.manager.set_state(
                     &self.game_id,
@@ -320,6 +328,9 @@ impl LaunchMonitor<'_> {
                 );
                 if !retry {
                     self.watch.failed = false;
+                    if launcher_exited_at.is_some() {
+                        launcher_exited_at = Some(now);
+                    }
                 }
             }
             match result {
@@ -402,7 +413,7 @@ impl LaunchMonitor<'_> {
             } else {
                 cancelled_without_process_since = None;
             }
-            if !retry && started.elapsed() >= START_TIMEOUT {
+            if !retry && verified_wait >= START_TIMEOUT {
                 return Err(self.start_timeout(&steam_progress));
             }
             thread::sleep(POLL_INTERVAL);
