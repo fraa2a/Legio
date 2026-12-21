@@ -383,6 +383,8 @@ pub(crate) fn remove_entry(
     }
     remove_part_files(&queue.directory()?, &id, PartFiles::All, false)?;
     finalize_install::remove_stage_directory(&queue.path(&id, "stage")?)?;
+    // is_removable has ruled out a journal, so this backup protects nothing.
+    crate::overlay_update::remove_abandoned_backup(database, &id)?;
     store::delete(database, &id)?;
     queue.remove_attempt(&id);
     Ok(())

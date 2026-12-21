@@ -281,6 +281,33 @@ fn remove_backup(backup: &Path) -> Result<(), String> {
     crate::finalize_install::remove_stage_directory(backup)
 }
 
+/// Removes the backup a failed preparation left in the game.
+/// The caller must know the job has no journal.
+pub(crate) fn remove_abandoned_backup(database: &Database, job: &str) -> Result<(), String> {
+    let root: Option<String> = database.with_connection(|connection| {
+        connection
+            .query_row(
+                "SELECT games.installation_root FROM downloads
+                 JOIN games ON games.id = downloads.target_game_id WHERE downloads.id = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(database_error)
+    })?;
+    let Some(root) = root else {
+        return Ok(());
+    };
+    let root = Path::new(&root);
+    let backup = root.join(format!(".legio-update-{job}"));
+    if metadata(&backup)?.is_none() {
+        return Ok(());
+    }
+    directory(root)?;
+    remove_backup(&backup)
+}
+
 fn cleanup(database: &Database, job: &str, backup: &Path) -> Result<(), String> {
     if metadata(backup)?.is_some() {
         remove_backup(backup)?;
@@ -604,6 +631,21 @@ mod tests {
         assert_eq!(fs::read(root.join("game/assets/new.dat")).unwrap(), b"data");
         assert_eq!(database.games().unwrap().len(), 1);
         assert_eq!(database.games().unwrap()[0].id, game);
+        drop(database);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn removal_deletes_abandoned_backup() {
+        let (root, database, _, job) = fixture();
+        let leftover = root.join("game").join(format!(".legio-update-{job}"));
+        fs::create_dir(&leftover).unwrap();
+        fs::write(leftover.join("game.exe"), b"old").unwrap();
+        store::set_error(&database, &job, "backup cleanup failed").unwrap();
+        let queue =
+            crate::download_queue::DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+        crate::download_queue::remove_entry(&queue, &database, &job).unwrap();
+        assert!(!leftover.exists());
+        assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
         drop(database);
         fs::remove_dir_all(root).unwrap();
     }
