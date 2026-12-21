@@ -1,4 +1,4 @@
-import { showToast } from "./toast";
+import { dismissToast, showToast, toast } from "./toast";
 import { windowActive, windowVisible } from "./window-activity";
 import { t } from "../i18n";
 import { get, writable } from "svelte/store";
@@ -56,6 +56,7 @@ const reportedLogErrors = new Map<string, string>();
 // Sent by the process monitor for a game that stays running; other errors may follow after "; ".
 const unverifiedStatus = "Game status cannot be verified. Playtime is paused until the check works again.";
 const unverifiedGames = new Set<string>();
+let unverifiedNotice: number | null = null;
 launchError.subscribe((message) => { if (message) showToast(t("Impossibile avviare il gioco."), "error", { detail: describeModdingError(message) }); });
 
 launchStates.subscribe((state) => {
@@ -65,7 +66,7 @@ launchStates.subscribe((state) => {
       launchFailure = launchFailure.slice(unverifiedStatus.length + 2);
       if (!unverifiedGames.has(launch.gameId)) {
         unverifiedGames.add(launch.gameId);
-        showToast(t("Impossibile verificare lo stato del gioco."), "warning", { detail: describeModdingError(unverifiedStatus) });
+        unverifiedNotice = showToast(t("Impossibile verificare lo stato del gioco."), "warning", { detail: describeModdingError(unverifiedStatus) });
       }
     } else unverifiedGames.delete(launch.gameId);
     if (launchFailure && reportedErrors.get(launch.gameId) !== launchFailure) {
@@ -78,6 +79,14 @@ launchStates.subscribe((state) => {
       reportedLogErrors.set(launch.gameId, launch.compatibilityLogError);
       showToast(launch.compatibilityLogError, "error");
     } else if (!launch.compatibilityLogError) reportedLogErrors.delete(launch.gameId);
+  }
+  // A closed game leaves the snapshot instead of turning idle.
+  for (const gameId of unverifiedGames) if (!state.data.some((launch) => launch.gameId === gameId)) unverifiedGames.delete(gameId);
+  // Games share one notice, which stays in the history after it leaves the screen.
+  if (unverifiedNotice !== null && unverifiedGames.size === 0) {
+    const shown = get(toast).find((notice) => notice.entryId === unverifiedNotice);
+    if (shown) dismissToast(shown.id);
+    unverifiedNotice = null;
   }
 
   // A single snapshot can both finish a game and start another one.
