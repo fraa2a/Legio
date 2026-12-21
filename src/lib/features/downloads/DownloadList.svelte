@@ -3,14 +3,13 @@
   import type { DownloadJob } from "../../services/downloads";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import CopyButton from "../../components/ui/CopyButton.svelte";
-  import Dialog from "../../components/ui/Dialog.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import IconButton from "../../components/ui/IconButton.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes } from "../../utils/format";
   import DownloadActions from "./DownloadActions.svelte";
   import DownloadCover from "./DownloadCover.svelte";
+  import DownloadDetailsDialog from "./DownloadDetailsDialog.svelte";
   import { hasActiveTransfer, isReorderable, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
   let {
@@ -186,13 +185,10 @@
 
 {#if failure !== null}
   {@const selected = failure}
-  <Dialog open title={t("Download di {0} non riuscito.", $language, [selected.name])} onClose={() => failure = null}>
-    {#snippet children(close)}
-      <pre class="whitespace-pre-wrap select-text [overflow-wrap:anywhere] text-sm" data-selectable>{selected.detail}</pre>
-      <div class="flex justify-end gap-2">
-        <CopyButton text={selected.detail} label={t("Copia l'errore", $language)} />
-        <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
-      </div>
-    {/snippet}
-  </Dialog>
+  <DownloadDetailsDialog
+    title={t("Download di {0} non riuscito.", $language, [selected.name])}
+    detail={selected.detail}
+    copyLabel={t("Copia l'errore", $language)}
+    onClose={() => failure = null}
+  />
 {/if}

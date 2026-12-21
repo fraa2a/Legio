@@ -3,17 +3,21 @@ import { updateState } from "./app-updater";
 import { toMessage } from "../utils/errors";
 import { downloadSnapshot, retryJob } from "./downloads";
 import { dropNotificationRetry } from "./notifications";
-import { showToast } from "./toast";
+import { showToast, updateToast } from "./toast";
 
 // Records background outcomes that otherwise only show up on their own page or as a system notification.
 export function startNotificationEvents(): () => void {
   // Null until the first loaded list, so outcomes from before the session are not replayed.
   let known: Map<string, string> | null = null;
   const failedDownloads = new Map<string, { historyId?: number; attemptId?: number }>();
+  // Installed jobs with a warning; the entry is unset for those from before the session.
+  const installWarnings = new Map<string, { detail: string; entryId?: number }>();
   const stopDownloads = downloadSnapshot.subscribe((state) => {
     if (state.status !== "ready" && state.status !== "empty") return;
     const next = new Map(state.data.map((job) => [job.id, `${job.status}:${job.attemptId ?? 0}`]));
     for (const job of known === null ? [] : state.data) {
+      // The backend saves a warning after the install, so it can arrive on an already installed job.
+      if (job.status === "installed" && job.error) continue;
       const before = known?.get(job.id);
       if (before === next.get(job.id)) continue;
       if (job.status === "installed") {
@@ -32,6 +36,21 @@ export function startNotificationEvents(): () => void {
         });
         if (typeof historyId === "number") failure.historyId = historyId;
       }
+    }
+    for (const job of state.data) {
+      if (job.status !== "installed" || !job.error) continue;
+      const message = t("{0} installato con un avviso.", undefined, [job.name]);
+      const warning = installWarnings.get(job.id);
+      if (warning === undefined) {
+        const entryId = known === null ? undefined : showToast(message, "warning", { detail: job.error });
+        installWarnings.set(job.id, { detail: job.error, entryId });
+      } else if (warning.detail !== job.error) {
+        warning.detail = job.error;
+        if (warning.entryId !== undefined) updateToast(warning.entryId, message, job.error);
+      }
+    }
+    for (const jobId of installWarnings.keys()) {
+      if (!next.get(jobId)?.startsWith("installed:")) installWarnings.delete(jobId);
     }
     for (const [jobId, failure] of failedDownloads) {
       if (next.get(jobId) === `failed:${failure.attemptId ?? 0}`) continue;
