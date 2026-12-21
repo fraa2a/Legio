@@ -517,6 +517,14 @@ const MIGRATIONS: &[(i64, Migration)] = &[
                 ON game_sessions (game_id) WHERE ended_at IS NULL AND game_id IS NOT NULL;",
         ),
     ),
+    (
+        50,
+        Migration::AddColumn(
+            "mod_profiles",
+            "staging_kind",
+            "TEXT CHECK (staging_kind IN ('update', 'import'))",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
