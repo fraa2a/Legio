@@ -65,7 +65,7 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 [target.'cfg(windows)'.dependencies]
 compress-tools = { version = "0.16", features = ["static"] }
 webview2-com = "=0.39.1"
-windows = { version = "=0.62.2", default-features = false }
+windows = { version = "=0.101.0", default-features = false }
 winreg = "0.56.0"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
