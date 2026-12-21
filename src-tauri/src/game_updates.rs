@@ -238,30 +238,24 @@ fn enqueue_update(
         Some(&update.entry_id),
         accept_unverified,
     )?;
-    if let Some(id) = existing {
-        // Enqueue also requires a usable size, which may only be in the link cache.
-        let published = entry.download.size_bytes;
-        let size = crate::link_check::cached_size(
-            database,
-            &entry.download.url,
-            crate::download_resolver::PlainHttp::for_hash(offer.sha256()),
-        )?
-        .or(published)
-        .filter(|size| *size > 0)
-        .ok_or("The host did not provide a download size")?;
-        if i64::try_from(size.max(published.unwrap_or_default())).is_err() {
-            return Err("Download size exceeds local storage limits".into());
-        }
-        crate::download_queue::remove_entry(queue, database, &id)?;
-    }
     let job = crate::download_queue::enqueue(
         database,
         crate::download_queue::NewDownload {
             offer,
-            update: Some(crate::download_queue::UpdateTarget { game_id, automatic }),
+            update: Some(crate::download_queue::UpdateTarget {
+                game_id,
+                automatic,
+                replaces: existing.as_deref(),
+            }),
             library_id: None,
         },
     )?;
+    if let Some(id) = existing
+        && let Err(error) = crate::download_queue::remove_entry(queue, database, &id)
+    {
+        // The replacement is queued. Startup retries cancelled file cleanup.
+        crate::application_log::failure("cleanup_replaced_update", error);
+    }
     Ok(job.id().to_owned())
 }
 

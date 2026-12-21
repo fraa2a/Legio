@@ -142,7 +142,23 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
                 return Err(crate::game_library::UNAVAILABLE_LIBRARY.to_owned());
             }
         }
-        connection
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        if let Some(target) = row.update
+            && let Some(old) = target.replaces
+        {
+            // Release the unique active-update slot only if the failed job is unchanged.
+            let changed = transaction.execute(
+                "UPDATE downloads SET status = ?1 WHERE id = ?2 AND target_game_id = ?3
+                 AND release_version <> ?4 AND (status = ?5 OR (status IN (?6, ?7) AND error IS NOT NULL))
+                 AND NOT EXISTS (SELECT 1 FROM game_update_journals WHERE job_id = ?2)",
+                params![DownloadStatus::Cancelled, old, target.game_id, row.release_version,
+                    DownloadStatus::Failed, DownloadStatus::Downloaded, DownloadStatus::Staged],
+            ).map_err(database_error)?;
+            if changed != 1 {
+                return Err("Update changed before replacement".into());
+            }
+        }
+        transaction
             .execute(
                 "INSERT INTO downloads (id, steam_app_id, name, release_version, url, sha256,
              size_bytes, status, created_at, updated_at, source_verified, queue_position, source_id, source_entry_id, target_game_id, automatic_update, mirror_plan, published_size_bytes, library_id)
@@ -168,7 +184,7 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
                 ],
             )
             .map_err(database_error)?;
-        Ok(())
+        transaction.commit().map_err(database_error)
     })
 }
 
