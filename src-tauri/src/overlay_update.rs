@@ -427,7 +427,7 @@ pub(crate) fn apply(
     if let Err(error) = cleanup(database, &job, &backup) {
         store::install_warning(database, &job, "Update backup cleanup", &error);
     }
-    crate::game_library::flush_install(database, &job);
+    crate::game_library::flush_install(database, &job, &target);
     crate::finalize_install::clean_installed_stage(database, &job, &archive_stage);
     Ok(())
 }

@@ -1442,12 +1442,7 @@ pub(crate) fn sync_default<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resu
     Ok(())
 }
 
-pub(crate) fn sync_storage(
-    database: &Database,
-    storage: &Path,
-    published: Option<&PublishedRoot>,
-    job: &str,
-) {
+pub(crate) fn sync_storage(database: &Database, storage: &Path, published: Option<&PublishedRoot>) {
     match crate::finalize_install::install_root(database, storage) {
         Ok(root) => {
             let current = published.is_some_and(|published| {
@@ -1461,22 +1456,30 @@ pub(crate) fn sync_storage(
                         }
                     })
                     .unwrap_or_else(|error| {
-                        store::install_warning(database, job, "Library revision check", &error);
+                        crate::application_log::failure("install_library_revision", error);
                         false
                     })
             });
             if !current {
-                publish_install(database, &root, job);
+                publish(database, &root);
             }
         }
-        Err(error) => store::install_warning(database, job, "Library sync", &error),
+        Err(error) => crate::application_log::failure("library_directory", error),
     }
-    flush_install(database, job);
+    flush_registered(database);
 }
 
-pub(crate) fn flush_install(database: &Database, job: &str) {
+/// Only a failure in the library that holds `target` becomes a warning of `job`.
+pub(crate) fn flush_install(database: &Database, job: &str, target: &Path) {
+    let library = target
+        .parent()
+        .and_then(|root| dunce::canonicalize(root).ok());
     if let Err(error) = flush_dirty(database, false, |root| {
-        publish_install(database, root, job);
+        if library.as_deref() == Some(root) {
+            publish_install(database, root, job);
+        } else {
+            publish(database, root);
+        }
     }) {
         store::install_warning(database, job, "Library sync", &error);
     }

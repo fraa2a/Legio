@@ -674,7 +674,7 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String
             let game = database.game(&game_id)?;
             if let Some(target) = game.installation_root.as_deref().map(Path::new) {
                 if update_target.is_some() {
-                    crate::game_library::flush_install(database, &id);
+                    crate::game_library::flush_install(database, &id, target);
                 } else {
                     publish_install(database, &id, target);
                 }
@@ -824,7 +824,7 @@ mod tests {
         fs::write(root.join(crate::library_manifest::FILE), b"invalid").unwrap();
 
         let published = finalize(&database, &data_dir, &id, "bin/game.exe").unwrap();
-        crate::game_library::sync_storage(&database, &data_dir, published.as_ref(), &id);
+        crate::game_library::sync_storage(&database, &data_dir, published.as_ref());
         let (status, warning) = state(&database, &id);
         assert_eq!(status, "installed");
         assert!(warning.unwrap().contains("Library sync"));

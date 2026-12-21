@@ -174,7 +174,7 @@ pub(super) fn complete_install<R: Runtime>(
 ) -> Duration {
     crate::disk_usage::invalidate(app, game_id);
     let started = Instant::now();
-    crate::game_library::sync_storage(database, root, published, job_id);
+    crate::game_library::sync_storage(database, root, published);
     let elapsed = started.elapsed();
     if let Err(error) = finalize_install::create_install_shortcut(app, database, game_id) {
         store::install_warning(database, job_id, "Application menu shortcut", &error);
@@ -182,16 +182,11 @@ pub(super) fn complete_install<R: Runtime>(
     match completion_notification(database, job_id) {
         Ok(Some((title, name))) => {
             if let Err(error) = app.notification().builder().title(title).body(name).show() {
-                store::install_warning(
-                    database,
-                    job_id,
-                    "Completion notification",
-                    &error.to_string(),
-                );
+                crate::application_log::failure("show_download_notification", error);
             }
         }
         Ok(None) => {}
-        Err(error) => store::install_warning(database, job_id, "Completion notification", &error),
+        Err(error) => crate::application_log::failure("read_download_notification", error),
     }
     elapsed
 }
