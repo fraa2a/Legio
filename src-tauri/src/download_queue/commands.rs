@@ -362,6 +362,42 @@ pub(super) fn is_removable(status: DownloadStatus, has_error: bool, blocked: boo
             || (matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged) && has_error))
 }
 
+/// The status of a job that can be removed now, or `None` if it is already gone.
+fn removable_status(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<Option<DownloadStatus>, String> {
+    let Some((status, has_error, journal)) = store::removal_state(database, id)? else {
+        return Ok(None);
+    };
+    if !is_removable(status, has_error, journal || queue.is_processing(id)?) {
+        return Err(format!("Cannot remove a {status} download"));
+    }
+    Ok(Some(status))
+}
+
+/// Retires the job, so its files can be deleted without the game operation lock.
+fn cancel_for_removal(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<(), String> {
+    let id = Uuid::parse_str(id)
+        .map_err(|_| "Download ID is invalid".to_owned())?
+        .to_string();
+    // An installed entry is already final, and deleting it relies on that status.
+    if let Some(status) = removable_status(queue, database, &id)?
+        && !matches!(
+            status,
+            DownloadStatus::Cancelled | DownloadStatus::Installed
+        )
+    {
+        change_status(database, &id, &[status], DownloadStatus::Cancelled)?;
+    }
+    Ok(())
+}
+
 /// Two cleanups can reach the same cancelled job, so file deletion runs one at a time.
 static REMOVAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -377,11 +413,8 @@ pub(crate) fn remove_entry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // A missing row was already removed by the other cleanup.
-    let Some((status, has_error, journal)) = store::removal_state(database, &id)? else {
+    if removable_status(queue, database, &id)?.is_none() {
         return Ok(());
-    };
-    if !is_removable(status, has_error, journal || queue.is_processing(&id)?) {
-        return Err(format!("Cannot remove a {status} download"));
     }
     // Files are removed before the row so a cleanup failure keeps the entry and
     // its error visible instead of leaking files silently. The installed game
@@ -403,13 +436,15 @@ pub(crate) fn remove_entry(
 pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Remove", move || {
-        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-        let _operation = manager.operation()?;
-        remove_entry(
-            &app.state::<DownloadQueueState>(),
-            app.state::<DatabaseState>().database()?,
-            &id,
-        )
+        let queue = app.state::<DownloadQueueState>();
+        let state = app.state::<DatabaseState>();
+        let database = state.database()?;
+        {
+            let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+            let _operation = manager.operation()?;
+            cancel_for_removal(&queue, database, &id)?;
+        }
+        remove_entry(&queue, database, &id)
     })
     .await
 }

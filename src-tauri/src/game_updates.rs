@@ -181,7 +181,7 @@ pub(crate) fn enqueue(
     game_id: &str,
     accept_unverified: bool,
     automatic: bool,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let origins = sources(database)?;
     let update = list_in(database, &origins)?
         .into_iter()
@@ -204,7 +204,7 @@ fn enqueue_update(
     origins: &[Origin],
     accept_unverified: bool,
     automatic: bool,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let game_id = update.game_id.as_str();
     if automatic && (!update.fresh || (!update.verified && !update.accepted_unverified)) {
         return Err("This update requires confirmation or a fresh source".to_owned());
@@ -216,7 +216,7 @@ fn enqueue_update(
     if let Some(id) = &existing
         && !store::can_replace_update(database, queue, id, &update.version)?
     {
-        return Ok(id.clone());
+        return Ok((id.clone(), None));
     }
     let origin = origins
         .iter()
@@ -250,13 +250,15 @@ fn enqueue_update(
             library_id: None,
         },
     )?;
-    if let Some(id) = existing
-        && let Err(error) = crate::download_queue::remove_entry(queue, database, &id)
-    {
+    Ok((job.id().to_owned(), existing))
+}
+
+/// Call without the game operation lock: the replaced job can have large folders.
+fn remove_replaced(database: &Database, queue: &DownloadQueueState, id: &str) {
+    if let Err(error) = crate::download_queue::remove_entry(queue, database, id) {
         // The replacement is queued. Startup retries cancelled file cleanup.
         crate::application_log::failure("cleanup_replaced_update", error);
     }
-    Ok(job.id().to_owned())
 }
 
 #[tauri::command]
@@ -269,19 +271,18 @@ pub(crate) async fn queue_game_update(
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-        let _operation = manager.operation()?;
-        manager.require_idle(&game_id)?;
+        let queue = app.state::<DownloadQueueState>();
         let state = app.state::<DatabaseState>();
         let database = state.database()?;
-        let id = enqueue(
-            database,
-            &app.state::<DownloadQueueState>(),
-            &game_id,
-            accept_unverified,
-            false,
-        )?;
-        crate::download_policy::manual_start(database, &manager, &id)?;
-        Ok::<_, String>(id)
+        let operation = manager.operation()?;
+        manager.require_idle(&game_id)?;
+        let (id, replaced) = enqueue(database, &queue, &game_id, accept_unverified, false)?;
+        let started = crate::download_policy::manual_start(database, &manager, &id);
+        drop(operation);
+        if let Some(old) = replaced {
+            remove_replaced(database, &queue, &old);
+        }
+        started.map(|()| id)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -304,9 +305,13 @@ fn attempt_automatic_updates<T>(
     has_work
 }
 
-fn queue_automatic(database: &Database, queue: &DownloadQueueState) -> Result<bool, String> {
+/// Returns whether work was queued, and the replaced jobs still to remove.
+fn queue_automatic(
+    database: &Database,
+    queue: &DownloadQueueState,
+) -> Result<(bool, Vec<String>), String> {
     if !database.settings()?.automatic_game_updates {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     let origins = sources(database)?;
     backfill_in(database, &origins)?;
@@ -314,7 +319,8 @@ fn queue_automatic(database: &Database, queue: &DownloadQueueState) -> Result<bo
     let candidates = updates
         .iter()
         .filter(|update| update.fresh && (update.verified || update.accepted_unverified));
-    Ok(attempt_automatic_updates(
+    let mut replaced = Vec::new();
+    let has_work = attempt_automatic_updates(
         candidates,
         |update| {
             enqueue_update(
@@ -325,10 +331,11 @@ fn queue_automatic(database: &Database, queue: &DownloadQueueState) -> Result<bo
                 update.accepted_unverified,
                 true,
             )
-            .map(|_| ())
+            .map(|(_, old)| replaced.extend(old))
         },
         |error| crate::application_log::failure("queue_automatic_game_update", error),
-    ))
+    );
+    Ok((has_work, replaced))
 }
 
 struct LegacyInstall {
@@ -401,11 +408,16 @@ fn backfill_in(database: &Database, origins: &[Origin]) -> Result<(), String> {
 
 fn queue_automatic_updates(app: &AppHandle) -> Result<bool, String> {
     let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
-    let _operation = manager.operation()?;
-    queue_automatic(
-        app.state::<DatabaseState>().database()?,
-        &app.state::<DownloadQueueState>(),
-    )
+    let state = app.state::<DatabaseState>();
+    let database = state.database()?;
+    let queue = app.state::<DownloadQueueState>();
+    let operation = manager.operation()?;
+    let (has_work, replaced) = queue_automatic(database, &queue)?;
+    drop(operation);
+    for old in replaced {
+        remove_replaced(database, &queue, &old);
+    }
+    Ok(has_work)
 }
 
 pub(crate) fn schedule(app: AppHandle) {
@@ -513,6 +525,19 @@ mod tests {
         (root, database, game.id, manifest)
     }
 
+    fn replace(
+        database: &Database,
+        queue: &DownloadQueueState,
+        game: &str,
+        automatic: bool,
+    ) -> String {
+        let (id, replaced) = enqueue(database, queue, game, false, automatic).unwrap();
+        if let Some(old) = replaced {
+            remove_replaced(database, queue, &old);
+        }
+        id
+    }
+
     #[test]
     fn replaces_only_failed_older_updates() {
         let (root, database, game, _) = update_fixture();
@@ -526,10 +551,7 @@ mod tests {
             .unwrap();
         let part = queue.directory().unwrap().join(format!("{old}.part"));
         std::fs::write(&part, b"partial").unwrap();
-        assert_eq!(
-            enqueue(&database, &queue, &game, false, false).unwrap(),
-            old
-        );
+        assert_eq!(replace(&database, &queue, &game, false), old);
         assert!(part.exists());
         let fail = || {
             database
@@ -541,7 +563,7 @@ mod tests {
                 .unwrap()
         };
         fail();
-        let new = enqueue(&database, &queue, &game, false, true).unwrap();
+        let new = replace(&database, &queue, &game, true);
         assert_ne!(new, old);
         let queued =
             store::ids_with_status(&database, crate::download_queue::DownloadStatus::Queued)
@@ -549,7 +571,7 @@ mod tests {
         assert_eq!(queued, [new.as_str()]);
         assert!(!part.exists());
         fail();
-        assert_eq!(enqueue(&database, &queue, &game, false, true).unwrap(), new);
+        assert_eq!(replace(&database, &queue, &game, true), new);
         let stage = queue.directory().unwrap().join(format!("{new}.stage"));
         std::fs::create_dir(&stage).unwrap();
         database.with_connection(|c| {
@@ -557,10 +579,7 @@ mod tests {
             c.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,'target','backup','{}')", params![new,game]).map_err(database_error)?;
             Ok(())
         }).unwrap();
-        assert_eq!(
-            enqueue(&database, &queue, &game, false, false).unwrap(),
-            new
-        );
+        assert_eq!(replace(&database, &queue, &game, false), new);
         assert!(crate::download_queue::remove_entry(&queue, &database, &new).is_err());
         assert!(stage.exists());
         database
@@ -570,10 +589,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_ne!(
-            enqueue(&database, &queue, &game, false, false).unwrap(),
-            new
-        );
+        assert_ne!(replace(&database, &queue, &game, false), new);
         assert!(!stage.exists());
         drop(database);
         std::fs::remove_dir_all(root).unwrap();

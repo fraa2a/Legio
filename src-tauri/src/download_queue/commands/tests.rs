@@ -243,6 +243,13 @@ fn removes_a_downloaded_entry_after_staging_failed() {
     assert!(remove_entry(&queue, &database, &job.id).is_err());
     queue.processing.lock().unwrap().clear();
 
+    cancel_for_removal(&queue, &database, &job.id).unwrap();
+    assert_eq!(
+        status_of(&database, &job.id),
+        Some(DownloadStatus::Cancelled)
+    );
+    assert!(queue.path(&job.id, "archive").unwrap().exists());
+
     remove_entry(&queue, &database, &job.id).unwrap();
 
     assert_eq!(status_of(&database, &job.id), None);
