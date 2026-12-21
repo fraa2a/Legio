@@ -305,7 +305,7 @@ test("native launch events invalidate stale reads and reduce polling during game
   const request = deferred();
   let stateListener, failureListener;
   globalThis.legioLaunchEvents = {
-    settings, info, active: writable(true), visible: writable(false), toasts: [], windowCalls: [],
+    settings, info, active: writable(true), visible: writable(false), toasts: [], dismissed: [], windowCalls: [],
     list: () => request.promise,
     states: (callback) => { stateListener = callback; return Promise.resolve(() => {}); },
     failure: (callback) => { failureListener = callback; return Promise.resolve(() => {}); },
@@ -330,7 +330,7 @@ test("native launch events invalidate stale reads and reduce polling during game
       "../utils/errors": errors,
       "./resource": await load("src/lib/stores/resource.ts"),
       "./event-subscriptions": await load("src/lib/stores/event-subscriptions.ts"),
-      "./toast": dataModule("export const showToast = (message, tone, action) => globalThis.legioLaunchEvents.toasts.push([message, tone, action?.detail]);"),
+      "./toast": dataModule("export const showToast = (message, tone, action) => globalThis.legioLaunchEvents.toasts.push([message, tone, action?.detail]); export const dismissToast = (id) => globalThis.legioLaunchEvents.dismissed.push(id); export const toast = { subscribe: (run) => { run(globalThis.legioLaunchEvents.toasts.map((_, index) => ({ id: index + 100, entryId: index + 1 }))); return () => {}; } };"),
       "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchEvents.active; export const windowVisible = globalThis.legioLaunchEvents.visible;"),
       "./app-info": dataModule("export const appInfo = globalThis.legioLaunchEvents.info;"),
       "./settings": dataModule("export const settings = globalThis.legioLaunchEvents.settings;"),
@@ -361,6 +361,16 @@ test("native launch events invalidate stale reads and reduce polling during game
     assert.equal(get(launch.hasRunningGame), false, "failed launches leave media active");
     assert.equal(get(launch.hasPendingLaunch), false);
     assert.equal(intervals.at(-1).cleared, true);
+
+    const { toasts, dismissed } = globalThis.legioLaunchEvents;
+    const unverified = { status: "running", error: "Game status cannot be verified. Playtime is paused until the check works again." };
+    toasts.length = 0;
+    stateListener([{ gameId: "A", ...unverified }, { gameId: "B", ...unverified }]);
+    const notice = toasts.length + 99;
+    stateListener([{ gameId: "A", status: "running" }, { gameId: "B", ...unverified }]);
+    assert.deepEqual(dismissed, [], "the notice stays while another game is unverified");
+    stateListener([]);
+    assert.deepEqual(dismissed, [notice], "the notice leaves when no game is unverified");
 
     const { visible, windowCalls } = globalThis.legioLaunchEvents;
     assert.deepEqual(windowCalls, [], "hiding is opt-in");
@@ -780,7 +790,7 @@ test("launch events poll for external launches while unavailable and retry faile
       "../utils/errors": errors,
       "./resource": await load("src/lib/stores/resource.ts"),
       "./event-subscriptions": await load("src/lib/stores/event-subscriptions.ts"),
-      "./toast": dataModule("export const showToast = () => {};"),
+      "./toast": dataModule("export const showToast = () => {}; export const dismissToast = () => {}; export const toast = { subscribe: (run) => { run([]); return () => {}; } };"),
       "./window-activity": dataModule("export const windowActive = globalThis.legioLaunchRetry.active; export const windowVisible = globalThis.legioLaunchRetry.visible;"),
       "./app-info": dataModule("export const appInfo = globalThis.legioLaunchRetry.info;"),
       "./settings": dataModule("export const settings = globalThis.legioLaunchRetry.settings;"),

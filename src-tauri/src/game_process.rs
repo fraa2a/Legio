@@ -317,6 +317,37 @@ impl ProcessPathSnapshot {
 }
 
 #[cfg(windows)]
+pub(crate) fn record_native_launcher(
+    child: &std::process::Child,
+    history: &std::sync::Mutex<NativeProcessHistory>,
+) -> Result<(), String> {
+    use std::os::windows::io::{AsHandle, IntoRawHandle};
+
+    // The launcher can exit before the first successful process snapshot.
+    let handle = child
+        .as_handle()
+        .try_clone_to_owned()
+        .map_err(|error| error.to_string())?;
+    let reference = NativeProcessReference(handle.into_raw_handle() as usize);
+    let (started_at, exited) =
+        process_lifetime(&reference).ok_or("Could not read the native launcher's lifetime")?;
+    let mut history = history
+        .lock()
+        .map_err(|_| "Game process tracking is unavailable")?;
+    history.identities.insert(
+        child.id(),
+        NativeProcessIdentity {
+            started_at,
+            last_seen_at: exited.unwrap_or(started_at),
+            valid_until: exited.unwrap_or(i64::MAX),
+            reference: Some(reference),
+        },
+    );
+    history.initialized = true;
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn release_native_history(target: &ProcessTarget) {
     if let ProcessTarget::Native { known_pids, .. } = target {
         known_pids

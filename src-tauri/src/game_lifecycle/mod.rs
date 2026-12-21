@@ -134,6 +134,12 @@ struct LaunchState {
 }
 
 impl LaunchState {
+    fn any_active(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.status != GameStatus::Idle)
+    }
+
     fn ensure_idle(&self, game_id: &str) -> Result<(), String> {
         if self.transfers.contains(game_id) {
             return Err("Wait for the game transfer to finish".to_owned());
@@ -241,11 +247,12 @@ impl GameLaunchManager {
 
     /// Returns whether any game is launching, running or stopping.
     pub(crate) fn any_active(&self) -> Result<bool, String> {
-        Ok(self
-            .lock()?
-            .entries
-            .values()
-            .any(|entry| entry.status != GameStatus::Idle))
+        Ok(self.lock()?.any_active())
+    }
+
+    pub(crate) fn blocks_shutdown(&self) -> Result<bool, String> {
+        let state = self.lock()?;
+        Ok(!state.transfers.is_empty() || state.any_active())
     }
 
     pub(crate) fn list(&self) -> Result<Vec<GameLaunchState>, String> {
@@ -440,16 +447,29 @@ impl GameLaunchManager {
     }
 
     pub(crate) fn stop(&self, game_id: &str) -> Result<(), String> {
-        let process_target = {
+        self.stop_with(game_id, game_process::stop)
+    }
+
+    fn stop_with(
+        &self,
+        game_id: &str,
+        stop: impl FnOnce(&game_process::ProcessTarget) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (process_target, cancel) = {
             let state = self.lock()?;
             let entry = state
                 .entries
                 .get(game_id)
                 .filter(|entry| entry.status == GameStatus::Running)
                 .ok_or_else(|| "This game is not running".to_owned())?;
-            entry.process_target.clone()
+            (entry.process_target.clone(), Arc::clone(&entry.cancel))
         };
-        game_process::stop(&process_target)
+        let result = stop(&process_target);
+        // Even when discovery fails, the monitor can still stop its own child.
+        cancel.store(true, Ordering::Release);
+        result.map_err(|error| {
+            format!("Could not verify that the game stopped. It may still be running. {error}")
+        })
     }
 
     fn reserve_launch(
@@ -1266,6 +1286,7 @@ mod tests {
             .unwrap();
         let state = wait_for_native_status(&manager, &game.id, GameStatus::Running);
         assert_eq!(state.error, None);
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         let active = database
             .playtime_summaries(crate::database::now_milliseconds().unwrap())
             .unwrap()
@@ -1505,7 +1526,7 @@ mod tests {
             );
         });
         wait_for_status(&manager, &game.id, GameStatus::Running);
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         manager.stop(&game.id).unwrap();
         worker.join().unwrap();
         assert_eq!(manager.list().unwrap()[0].status, GameStatus::Idle);
@@ -1591,6 +1612,7 @@ mod tests {
         assert_eq!(manager.list().unwrap()[0].status, GameStatus::Launching);
         fs::write(&gate, b"start").unwrap();
         wait_for_status(&manager, &game.id, GameStatus::Running);
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         assert_eq!(
             database
                 .playtime_summaries(crate::database::now_milliseconds().unwrap())
@@ -1778,6 +1800,7 @@ mod tests {
             launch_error.unwrap_or_default()
         );
 
+        thread::sleep(monitor::POLL_INTERVAL * 2);
         let typed_option_evidence =
             typed_options.then(|| game_process_option_evidence(&manager, &game.id));
         let proton_log_evidence = proton_logging.then(|| {

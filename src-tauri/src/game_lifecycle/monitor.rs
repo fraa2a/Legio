@@ -21,6 +21,8 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+const UNVERIFIED: &str =
+    "Game status cannot be verified. Playtime is paused until the check works again.";
 // On Windows, monotonic Instant advances during OS sleep/hibernate. Any single
 // heartbeat gap beyond this threshold is treated as a suspend jump and clamped.
 const MAX_HEARTBEAT_DELTA: Duration = Duration::from_secs(90);
@@ -51,6 +53,7 @@ impl GameLaunchManager {
             cancel,
             child: None,
             processes: game_process::ProcessMonitor::new(),
+            watch: ProcessWatch::default(),
             session: None,
             finished: false,
             #[cfg(target_os = "linux")]
@@ -137,6 +140,57 @@ impl LaunchEnd {
     }
 }
 
+#[derive(Default)]
+struct ProcessWatch {
+    missing_since: Option<Instant>,
+    failed: bool,
+}
+
+impl ProcessWatch {
+    fn check_running(
+        &mut self,
+        stop: &AtomicBool,
+        scan: impl FnOnce() -> Result<Vec<u32>, String>,
+    ) -> Option<LaunchEnd> {
+        let requested = stop.swap(false, Ordering::AcqRel);
+        let result = scan();
+        if requested {
+            match &result {
+                // Finish cleans up only the owned child and waits for its exit.
+                Err(_) => return Some(LaunchEnd::exited()),
+                Ok(pids) if pids.is_empty() => stop.store(true, Ordering::Release),
+                Ok(_) => {}
+            }
+        }
+        self.observe(result, Instant::now())
+    }
+
+    fn record_failure(&mut self, error: String) {
+        self.missing_since = None;
+        if !self.failed {
+            crate::application_log::failure("game_process_monitor", error);
+            self.failed = true;
+        }
+    }
+
+    fn observe(&mut self, result: Result<Vec<u32>, String>, now: Instant) -> Option<LaunchEnd> {
+        let pids = match result {
+            Ok(pids) => pids,
+            Err(error) => {
+                self.record_failure(error);
+                return None;
+            }
+        };
+        self.failed = false;
+        if !pids.is_empty() {
+            self.missing_since = None;
+            return None;
+        }
+        let since = self.missing_since.get_or_insert(now);
+        (now.duration_since(*since) >= EXIT_GRACE).then(LaunchEnd::exited)
+    }
+}
+
 struct LaunchMonitor<'a> {
     manager: &'a GameLaunchManager,
     game_id: String,
@@ -146,6 +200,7 @@ struct LaunchMonitor<'a> {
     /// The launcher or runner process this launch started, until it exits.
     child: Option<Child>,
     processes: game_process::ProcessMonitor,
+    watch: ProcessWatch,
     session: Option<SessionTracking>,
     finished: bool,
     #[cfg(target_os = "linux")]
@@ -218,16 +273,24 @@ impl LaunchMonitor<'_> {
     /// Records the launcher process, so the game's processes can be found through it.
     #[cfg(windows)]
     fn track_launcher(&mut self) -> Result<(), LaunchEnd> {
-        let Some(pid) = self.child.as_ref().map(Child::id) else {
+        let Some(child) = self.child.as_ref() else {
             return Ok(());
         };
-        let game_process::ProcessTarget::Native { launcher_pid, .. } = &mut self.process_target
+        let game_process::ProcessTarget::Native {
+            launcher_pid,
+            known_pids,
+            ..
+        } = &mut self.process_target
         else {
             return Ok(());
         };
-        *launcher_pid = Some(pid);
-        game_process::matching_pids(&self.process_target)
-            .map_err(LaunchEnd::failed_without_stage)?;
+        *launcher_pid = Some(child.id());
+        if let Err(error) = game_process::record_native_launcher(child, known_pids) {
+            crate::application_log::failure("record_native_launcher", error);
+        }
+        if let Err(error) = game_process::matching_pids(&self.process_target) {
+            self.watch.record_failure(error);
+        }
         self.manager
             .set_process_target(&self.game_id, self.process_target.clone())
             .map_err(LaunchEnd::failed_without_stage)
@@ -238,6 +301,8 @@ impl LaunchMonitor<'_> {
         mut steam_log: Option<SteamLaunchLog>,
     ) -> Result<(), LaunchEnd> {
         let started = Instant::now();
+        let mut last_scan = started;
+        let mut verified_wait = Duration::ZERO;
         // On Linux a native game is tracked like a runner game, so only Windows waits for a launcher.
         let native_launcher = cfg!(windows) && self.strategy == LaunchStrategy::Native;
         let mut launcher_exited_at: Option<Instant> = None;
@@ -254,7 +319,28 @@ impl LaunchMonitor<'_> {
             {
                 return Ok(());
             }
-            match self.processes.matching_pids(&self.process_target) {
+            let result = self.processes.matching_pids(&self.process_target);
+            let retry = result.is_err();
+            let now = Instant::now();
+            // Only consecutive successful checks establish how long the game was absent.
+            if !retry && !self.watch.failed {
+                verified_wait += now.duration_since(last_scan);
+            }
+            last_scan = now;
+            if retry != self.watch.failed {
+                self.manager.set_state(
+                    &self.game_id,
+                    GameStatus::Launching,
+                    retry.then(|| UNVERIFIED.to_owned()),
+                );
+                if !retry {
+                    self.watch.failed = false;
+                    if launcher_exited_at.is_some() {
+                        launcher_exited_at = Some(now);
+                    }
+                }
+            }
+            match result {
                 Ok(pids) if !pids.is_empty() => {
                     if self.is_cancelled() {
                         return Err(LaunchEnd::stopping(Some("Stop")));
@@ -262,7 +348,17 @@ impl LaunchMonitor<'_> {
                     return Ok(());
                 }
                 Ok(_) => {}
-                Err(error) => return Err(LaunchEnd::failed("Monitor", error)),
+                Err(error) => {
+                    if self.child.is_none() {
+                        if self.is_cancelled() {
+                            return Err(LaunchEnd::cancelled());
+                        }
+                        if started.elapsed() >= START_TIMEOUT {
+                            return Err(LaunchEnd::failed("Monitor", error));
+                        }
+                    }
+                    self.watch.record_failure(error);
+                }
             }
             if let (Some(log), LaunchStrategy::Steam { app_id }) = (&mut steam_log, self.strategy) {
                 while let Some(event) = log.launch_event(app_id) {
@@ -307,7 +403,7 @@ impl LaunchMonitor<'_> {
             if self.is_cancelled() && !matches!(self.strategy, LaunchStrategy::Steam { .. }) {
                 return Err(LaunchEnd::stopping(Some("Cancel")));
             }
-            if launcher_exited_at.is_some_and(|exited| exited.elapsed() >= EXIT_GRACE) {
+            if !retry && launcher_exited_at.is_some_and(|exited| exited.elapsed() >= EXIT_GRACE) {
                 return Err(LaunchEnd::failed(
                     "Launch",
                     "native launcher exited without starting a detectable game process",
@@ -324,7 +420,7 @@ impl LaunchMonitor<'_> {
             } else {
                 cancelled_without_process_since = None;
             }
-            if started.elapsed() >= START_TIMEOUT {
+            if !retry && verified_wait >= START_TIMEOUT {
                 return Err(self.start_timeout(&steam_progress));
             }
             thread::sleep(POLL_INTERVAL);
@@ -356,56 +452,63 @@ impl LaunchMonitor<'_> {
 
     /// Marks the game running and follows it until its processes are gone.
     fn watch_running(&mut self, session_database: Option<Arc<Database>>) -> LaunchEnd {
-        let mut session_error = None;
+        let mut running_error = None;
         self.session = session_database.and_then(|database| {
             match SessionTracking::start(database, &self.game_id) {
                 Ok(session) => Some(session),
                 Err(error) => {
-                    session_error = Some(format!("Session tracking failed: {error}"));
+                    running_error = Some(format!("Session tracking failed: {error}"));
                     None
                 }
             }
         });
-        if !self.manager.set_running(&self.game_id, session_error) {
+        if !self
+            .manager
+            .set_running(&self.game_id, running_error.clone())
+        {
             // The launch was cancelled while the game started.
             return LaunchEnd::stopping(None);
         }
-        let mut missing_since = None;
+        let mut unverified = false;
         loop {
-            let heartbeat_error = self
-                .session
-                .as_mut()
-                .and_then(|session| session.heartbeat_if_due().err());
-            if let Some(error) = heartbeat_error {
-                let end_error = finish_session(&mut self.session);
-                self.manager.set_state(
-                    &self.game_id,
-                    GameStatus::Running,
-                    Some(append_cleanup_error(
-                        format!("Session tracking failed: {error}"),
-                        end_error,
-                    )),
-                );
+            if let Some(end) = self.watch.check_running(&self.cancel, || {
+                self.processes.matching_pids(&self.process_target)
+            }) {
+                return end;
             }
-            match self.processes.matching_pids(&self.process_target) {
-                Ok(pids) if pids.is_empty() => {
-                    let since = missing_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= EXIT_GRACE {
-                        return LaunchEnd::exited();
-                    }
-                }
-                Ok(_) => missing_since = None,
-                Err(error) => return LaunchEnd::failed("Monitor", error),
+            let now = Instant::now();
+            let mut changed = self.watch.failed != unverified;
+            unverified = self.watch.failed;
+            if let Some(session) = self.session.as_mut()
+                && let Err(error) =
+                    session.observe(&self.watch, now, crate::database::now_milliseconds)
+            {
+                let message = append_cleanup_error(
+                    format!("Session tracking failed: {error}"),
+                    finish_session(&mut self.session),
+                );
+                running_error = combine_errors(running_error, Some(message));
+                changed = true;
             }
             #[cfg(target_os = "linux")]
             if let Err(error) = self.poll_runner_exit() {
                 self.child = None;
-                self.manager.set_state(
-                    &self.game_id,
-                    GameStatus::Running,
+                running_error = combine_errors(
+                    running_error,
                     Some(format!(
                         "Monitor stage failed: could not wait for compatibility runner: {error}"
                     )),
+                );
+                changed = true;
+            }
+            if changed {
+                self.manager.set_state(
+                    &self.game_id,
+                    GameStatus::Running,
+                    combine_errors(
+                        unverified.then(|| UNVERIFIED.to_owned()),
+                        running_error.clone(),
+                    ),
                 );
             }
             #[cfg(target_os = "linux")]
@@ -477,78 +580,98 @@ struct SessionTracking {
     session: GameSession,
     started: Instant,
     last_heartbeat: Instant,
-    last_heartbeat_wall_ms: i64,
+    confirmed: Instant,
+    gap: ScanGap,
+}
+
+#[derive(PartialEq, Eq)]
+enum ScanGap {
+    None,
+    MissedScan,
+    Paused,
 }
 
 impl SessionTracking {
     fn start(database: Arc<Database>, game_id: &str) -> Result<Self, String> {
         let now_wall_ms = crate::database::now_milliseconds()?;
-        Self::start_at(database, game_id, now_wall_ms)
+        Self::start_at(database, game_id, now_wall_ms, Instant::now())
     }
 
-    fn start_at(database: Arc<Database>, game_id: &str, now_wall_ms: i64) -> Result<Self, String> {
-        let started = Instant::now();
+    fn start_at(
+        database: Arc<Database>,
+        game_id: &str,
+        now_wall_ms: i64,
+        started: Instant,
+    ) -> Result<Self, String> {
         let session = database.start_game_session(game_id, now_wall_ms)?;
         Ok(Self {
             database,
             session,
             started,
             last_heartbeat: started,
-            last_heartbeat_wall_ms: now_wall_ms,
+            confirmed: started,
+            gap: ScanGap::None,
         })
     }
 
     // Only segment starts use wall-clock readings; intra-segment duration is monotonic.
     fn timestamp(&self) -> i64 {
-        let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let elapsed = i64::try_from(self.confirmed.duration_since(self.started).as_millis())
+            .unwrap_or(i64::MAX);
         self.session.started_at.saturating_add(elapsed)
     }
 
-    fn heartbeat_with(&mut self, delta: Duration, now_wall_ms: i64) -> Result<(), String> {
-        if delta < SESSION_HEARTBEAT_INTERVAL {
-            return Ok(());
-        }
-        if delta > MAX_HEARTBEAT_DELTA {
-            // Split the session across OS suspend/hibernate: close the pre-suspend segment at
-            // its last heartbeat and start a fresh segment at the real post-resume wall clock.
+    fn pause(&mut self) -> Result<(), String> {
+        if self.gap != ScanGap::Paused {
             self.database
-                .end_game_session(&self.session, self.last_heartbeat_wall_ms)?;
-            let resumed = self
-                .database
-                .start_game_session(&self.session.game_id, now_wall_ms)?;
-            self.session = resumed;
-            self.started = Instant::now();
-            self.last_heartbeat = self.started;
-            self.last_heartbeat_wall_ms = now_wall_ms;
-            return Ok(());
+                .end_game_session(&self.session, self.timestamp())?;
+            self.gap = ScanGap::Paused;
         }
-        let now = self.timestamp();
-        self.database.heartbeat_game_session(&self.session, now)?;
-        self.last_heartbeat = Instant::now();
-        self.last_heartbeat_wall_ms = now;
         Ok(())
     }
 
-    fn heartbeat_if_due(&mut self) -> Result<(), String> {
-        let delta = self.last_heartbeat.elapsed();
-        if delta < SESSION_HEARTBEAT_INTERVAL {
+    fn observe(
+        &mut self,
+        watch: &ProcessWatch,
+        now: Instant,
+        wall_time: impl FnOnce() -> Result<i64, String>,
+    ) -> Result<(), String> {
+        if watch.failed || watch.missing_since.is_some() {
+            // Open sessions accrue live playtime. Close a persistent gap after one retry.
+            if self.gap == ScanGap::MissedScan {
+                self.pause()?;
+            } else if watch.failed && self.gap == ScanGap::None {
+                self.gap = ScanGap::MissedScan;
+            }
             return Ok(());
         }
-        let now_wall_ms = crate::database::now_milliseconds()?;
-        self.heartbeat_with(delta, now_wall_ms)
+        let delta = now.duration_since(self.last_heartbeat);
+        if self.gap == ScanGap::Paused || delta > MAX_HEARTBEAT_DELTA {
+            self.pause()?;
+            *self = Self::start_at(
+                Arc::clone(&self.database),
+                &self.session.game_id,
+                wall_time()?,
+                now,
+            )?;
+            return Ok(());
+        }
+        if self.gap == ScanGap::MissedScan {
+            // Discount a single failed poll without creating a new session.
+            self.started += now.duration_since(self.confirmed);
+            self.gap = ScanGap::None;
+        }
+        self.confirmed = now;
+        if delta >= SESSION_HEARTBEAT_INTERVAL {
+            self.database
+                .heartbeat_game_session(&self.session, self.timestamp())?;
+            self.last_heartbeat = now;
+        }
+        Ok(())
     }
 
-    fn finish_at(self, end_wall_ms: i64) -> Result<(), String> {
-        self.database.end_game_session(&self.session, end_wall_ms)
-    }
-
-    fn finish(self) -> Result<(), String> {
-        let end = if self.last_heartbeat.elapsed() > MAX_HEARTBEAT_DELTA {
-            self.last_heartbeat_wall_ms
-        } else {
-            self.timestamp()
-        };
-        self.finish_at(end)
+    fn finish(mut self) -> Result<(), String> {
+        self.pause()
     }
 }
 
@@ -624,6 +747,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stop_survives_two_failed_scans() {
+        let manager = GameLaunchManager::new();
+        let target = game_process::ProcessTarget::Steam {
+            app_id: 400,
+            install_path: std::path::PathBuf::new(),
+        };
+        let cancel = manager
+            .reserve_launch("game", Some(400), target, None, None)
+            .unwrap();
+        assert!(manager.set_running("game", None));
+        let error = manager
+            .stop_with("game", |_| Err("scan failed".into()))
+            .unwrap_err();
+        assert!(error.contains("may still be running"));
+        let end = ProcessWatch::default()
+            .check_running(&cancel, || Err("scan failed".into()))
+            .unwrap();
+        assert!(!end.stop_process);
+        assert!(end.report_cleanup);
+    }
+
+    #[test]
+    fn failed_scan_restarts_exit_grace() {
+        let mut watch = ProcessWatch::default();
+        let start = Instant::now();
+        assert!(watch.observe(Ok(vec![]), start).is_none());
+        let retry = start + EXIT_GRACE;
+        assert!(watch.observe(Err("scan failed".into()), retry).is_none());
+        assert!(watch.observe(Ok(vec![]), retry).is_none());
+        assert!(watch.observe(Ok(vec![42]), retry).is_none());
+        assert!(watch.observe(Ok(vec![]), retry).is_none());
+        let end = watch.observe(Ok(vec![]), retry + EXIT_GRACE).unwrap();
+        assert!(!end.stop_process);
+        assert_eq!(end.message(None, None), None);
+    }
+
+    #[test]
+    fn failed_scans_preserve_confirmed_playtime() {
+        let directory = crate::test_support::TempDir::new();
+        let database = Arc::new(Database::open(&directory).unwrap());
+        let game = database
+            .create_game(crate::database::CreateGameInput {
+                name: "Game".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let start = Instant::now();
+        let mut tracking =
+            SessionTracking::start_at(Arc::clone(&database), &game.id, 0, start).unwrap();
+        let mut watch = ProcessWatch::default();
+        let mut scan = |seconds, result| {
+            let now = start + Duration::from_secs(seconds);
+            let end = watch.observe(result, now);
+            tracking
+                .observe(&watch, now, || panic!("unexpected session split"))
+                .unwrap();
+            end
+        };
+        assert!(scan(25, Ok(vec![42])).is_none());
+        assert!(scan(27, Err("scan failed".into())).is_none());
+        assert!(scan(29, Ok(vec![42])).is_none());
+        assert!(scan(35, Ok(vec![42])).is_none());
+        assert!(scan(40, Ok(vec![42])).is_none());
+        for seconds in [41, 65, 165] {
+            assert!(scan(seconds, Err("scan failed".into())).is_none());
+        }
+        assert_eq!(
+            database.playtime_summaries(165_000).unwrap()[0].total_milliseconds,
+            36_000
+        );
+        assert!(scan(166, Ok(vec![])).is_none());
+        assert!(scan(169, Ok(vec![])).is_some());
+        tracking.finish().unwrap();
+        let closed = database.playtime_summaries(169_000).unwrap();
+        assert_eq!(closed[0].total_milliseconds, 36_000);
+        assert_eq!(closed[0].active_sessions, 0);
+    }
+
+    #[test]
     fn tracking_records_monotonic_elapsed_time() {
         let directory = crate::test_support::TempDir::new();
         let database = Arc::new(Database::open(&directory).unwrap());
@@ -636,7 +838,13 @@ mod tests {
         let mut tracking = SessionTracking::start(Arc::clone(&database), &game.id).unwrap();
         tracking.started -= SESSION_HEARTBEAT_INTERVAL;
         tracking.last_heartbeat = tracking.started;
-        tracking.heartbeat_if_due().unwrap();
+        tracking
+            .observe(
+                &ProcessWatch::default(),
+                Instant::now(),
+                crate::database::now_milliseconds,
+            )
+            .unwrap();
         let start = tracking.session.started_at;
         let active = database.playtime_summaries(start - 10_000).unwrap();
         assert!(active[0].total_milliseconds >= 30_000);
@@ -662,18 +870,24 @@ mod tests {
         let day2_end = 72 * hour;
 
         // Play 1 hour before midnight (22:30 -> 23:30), then suspend until 01:00 on Day 2.
-        let mut tracking =
-            SessionTracking::start_at(Arc::clone(&database), &game.id, midnight - 90 * 60_000)
-                .unwrap();
-        tracking.last_heartbeat_wall_ms = midnight - 30 * 60_000;
+        let mut tracking = SessionTracking::start_at(
+            Arc::clone(&database),
+            &game.id,
+            midnight - 90 * 60_000,
+            Instant::now(),
+        )
+        .unwrap();
+        tracking.confirmed = tracking.started + Duration::from_secs(3600);
         database
-            .heartbeat_game_session(&tracking.session, tracking.last_heartbeat_wall_ms)
+            .heartbeat_game_session(&tracking.session, tracking.timestamp())
             .unwrap();
 
         // Resume at 01:00 on Day 2 after a 1.5-hour suspend gap.
         let resume_wall_ms = midnight + hour;
+        tracking.last_heartbeat = tracking.confirmed;
+        let resume = tracking.confirmed + Duration::from_secs(5400);
         tracking
-            .heartbeat_with(Duration::from_secs(5400), resume_wall_ms)
+            .observe(&ProcessWatch::default(), resume, || Ok(resume_wall_ms))
             .unwrap();
 
         // After 30 minutes of real post-resume play (01:30 on Day 2), live playtime matches
@@ -683,7 +897,8 @@ mod tests {
         assert_eq!(live[0].total_milliseconds, 90 * 60_000);
         assert_eq!(live[0].active_sessions, 1);
 
-        tracking.finish_at(after_resume_play).unwrap();
+        tracking.confirmed = tracking.started + Duration::from_secs(1800);
+        tracking.finish().unwrap();
         let final_summary = database.playtime_summaries(after_resume_play).unwrap();
         assert_eq!(final_summary[0].total_milliseconds, 90 * 60_000);
         assert_eq!(final_summary[0].active_sessions, 0);

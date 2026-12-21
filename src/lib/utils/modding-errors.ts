@@ -5,6 +5,7 @@ const knownErrors: Record<string, string> = {
   "Stop the game before changing its installation": "Chiudi il gioco prima di modificarne l'installazione.",
   "Mods are already being downloaded for this profile": "È già in corso un download di mod per questo profilo.",
   "Download cancelled": "Download annullato.",
+  "Game status cannot be verified. Playtime is paused until the check works again": "Il tempo di gioco è in pausa finché il controllo non torna a funzionare.",
   "The mod catalog of this game is not available yet. Try again in a moment": "Il catalogo delle mod di questo gioco non è ancora disponibile. Riprova tra poco.",
   "The mod loader of this game is not in the mod catalog": "Il loader di mod di questo gioco non è presente nel catalogo mod.",
   "Mods are being changed in the active mod profile. Wait for it to finish and launch again": "Le mod del profilo attivo sono in fase di modifica. Attendi il termine e avvia di nuovo.",

@@ -11,7 +11,6 @@ use uuid::Uuid;
 use crate::{
     database::{Database, DatabaseState, Game, database_error},
     finalize_install, game_library,
-    game_lifecycle::GameLaunchManager,
     library_manifest::FILE,
 };
 
@@ -243,20 +242,30 @@ fn require_not_running(source: &Path) -> Result<(), String> {
 
 fn transfer(app: &AppHandle, game_id: &str, library_id: &str) -> Result<TransferResult, String> {
     crate::startup_recovery::require_ready(app)?;
-    let manager = app.state::<GameLaunchManager>();
-    let operation = manager.operation()?;
-    let database_state = app.state::<DatabaseState>();
-    let database = database_state.database()?;
-    manager.require_modifiable(database, game_id)?;
-    let blocked = database.with_connection(|connection| {
-        crate::download_queue::store::blocks_game_change(connection, game_id)
-    })?;
-    if blocked {
-        return Err("Finish or cancel this game's download or update before transferring".into());
-    }
-    let _reservation = manager.reserve_transfer(game_id)?;
-    drop(operation);
     let database = app.state::<DatabaseState>();
+    {
+        // Recovery can remove an entire installation. Release the operation lock before admission.
+        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+        let _operation = manager.operation()?;
+        manager.require_modifiable(database.database()?, game_id)?;
+    }
+    let _reservation = crate::queue_shutdown::admit_transfer(app, game_id, |_| {
+        let database = database.database()?;
+        crate::game_uninstall::ensure_launchable(database, game_id)?;
+        crate::overlay_update::ensure_launchable(database, game_id)?;
+        if !pending_transfers(database, Some(game_id))?.is_empty() {
+            return Err("Retry after the interrupted game transfer is recovered".into());
+        }
+        let blocked = database.with_connection(|connection| {
+            crate::download_queue::store::blocks_game_change(connection, game_id)
+        })?;
+        if blocked {
+            return Err(
+                "Finish or cancel this game's download or update before transferring".into(),
+            );
+        }
+        Ok(())
+    })?;
     let game = database.database()?.game(game_id)?;
     if game.steam_install_path.is_some() {
         return Err("Steam-managed games must be transferred through Steam".to_owned());
