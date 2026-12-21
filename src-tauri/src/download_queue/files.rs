@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{DownloadQueueState, DownloadStatus, store};
 use crate::{
+    archive_install,
     database::Database,
     download_selection::{MirrorPlan, PartLayout},
     finalize_install,
@@ -19,7 +20,42 @@ pub(super) struct JobFiles {
     id: Uuid,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum ArchiveState {
+    Missing,
+    Partial,
+    Complete,
+}
+
 impl JobFiles {
+    pub(super) fn archive_state(
+        &self,
+        layout: Option<&PartLayout>,
+    ) -> Result<ArchiveState, String> {
+        let exists = |path: PathBuf| {
+            path.try_exists()
+                .map_err(|error| format!("Cannot inspect download: {error}"))
+        };
+        if let Some(layout) = layout {
+            for index in 0..layout.parts.len() {
+                if !exists(self.part_path(index, true))? {
+                    return Ok(if index > 0 || exists(self.part_path(index, false))? {
+                        ArchiveState::Partial
+                    } else {
+                        ArchiveState::Missing
+                    });
+                }
+            }
+            Ok(ArchiveState::Complete)
+        } else if exists(self.path("archive"))? {
+            Ok(ArchiveState::Complete)
+        } else if exists(self.path("part"))? {
+            Ok(ArchiveState::Partial)
+        } else {
+            Ok(ArchiveState::Missing)
+        }
+    }
+
     pub(super) fn path(&self, extension: &str) -> PathBuf {
         self.directory.join(format!("{}.{extension}", self.id))
     }
@@ -33,6 +69,17 @@ impl JobFiles {
     /// Removes the part files while no transfer holds them open.
     pub(super) fn remove_parts(&self, which: PartFiles) -> Result<(), String> {
         remove_part_files(&self.directory, &self.id.to_string(), which, false)
+    }
+
+    /// Completes an interrupted removal of rejected parts. Runs before any part is reused.
+    pub(super) fn finish_discard(&self) -> Result<(), String> {
+        let marked = archive_install::discard_marker(&self.part_path(0, true))
+            .try_exists()
+            .map_err(|error| format!("Cannot inspect download: {error}"))?;
+        if marked {
+            self.remove_parts(PartFiles::All)?;
+        }
+        Ok(())
     }
 }
 
@@ -115,6 +162,16 @@ pub(super) fn remove_part_files(
         {
             return Err(format!("Could not remove download parts: {error}"));
         }
+    }
+    if which == PartFiles::All {
+        // Last, so it stays while any part is left.
+        let first = JobFiles {
+            directory: directory.to_path_buf(),
+            id: Uuid::parse_str(id).map_err(|_| "Download ID is invalid".to_owned())?,
+        }
+        .part_path(0, true);
+        remove_partial(&archive_install::discard_marker(&first))
+            .map_err(|error| format!("Could not remove download parts: {error}"))?;
     }
     Ok(())
 }

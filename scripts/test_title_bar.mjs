@@ -125,10 +125,23 @@ test("background download and update outcomes show a toast and enter history", a
     downloads.set({ status: "ready", data: [job("a", "installed"), job("b", "installed")], error: null });
     assert.equal(get(history.notifications)[0].message, "A installato.");
 
+    // The warning may arrive after the job is already installed.
+    const publish = (error) => downloads.set({ status: "ready", data: [job("a", "installed", error), job("d", "installed", "no shortcut")], error: null });
+    publish("no shortcut");
+    publish("no shortcut");
+    publish("no shortcut\nno sync");
+    assert.deepEqual(get(history.notifications).slice(0, 2).map(entry => [entry.message, entry.tone, entry.detail]), [
+      ["D installato con un avviso.", "warning", "no shortcut"],
+      ["A installato con un avviso.", "warning", "no shortcut\nno sync"],
+    ]);
+    assert.ok(!get(history.notifications).some(entry => entry.message === "A installato."), "the warning replaces the success");
+    assert.deepEqual(get(toast.toast).filter(notice => notice.message.startsWith("A installato")).map(notice => [notice.tone, notice.detail]), [["warning", "no shortcut\nno sync"]]);
+    assert.ok(get(toast.toast).every(notice => notice.tone !== "warning" || notice.onRetry === undefined));
+
     updateState.set({ version: "2.0.0" });
     updateState.set({ version: "2.0.0" });
     const messages = get(history.notifications).map(entry => entry.message);
-    assert.deepEqual(messages.slice(0, 2), ["Legio 2.0.0 disponibile.", "A installato."]);
+    assert.deepEqual(messages.slice(0, 2), ["Legio 2.0.0 disponibile.", "D installato con un avviso."]);
     assert.equal(get(toast.toast).at(-1).message, "Legio 2.0.0 disponibile.");
   } finally {
     stop();

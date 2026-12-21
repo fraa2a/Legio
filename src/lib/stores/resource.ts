@@ -28,6 +28,7 @@ export function derivedData<T, U>(resource: Readable<LoadState<T>>, project: (da
 type Resource<T> = Readable<LoadState<T>> & {
   load: () => Promise<void>;
   reload: () => Promise<void>;
+  refresh: () => Promise<void>;
   set: (data: T) => void;
   patch: (update: (data: T) => T) => void;
 };
@@ -77,6 +78,12 @@ export function createResource<T>(
     return load();
   }
 
+  // Unlike reload, the read in progress still publishes, so repeated events cannot starve it.
+  function refresh(): Promise<void> {
+    dirty = true;
+    return load();
+  }
+
   function set(data: T): void {
     requestId += 1;
     pending = null;
@@ -95,5 +102,5 @@ export function createResource<T>(
     state.set({ ...current, data });
   }
 
-  return { subscribe: state.subscribe, load, reload, set, patch };
+  return { subscribe: state.subscribe, load, reload, refresh, set, patch };
 }

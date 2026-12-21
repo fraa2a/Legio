@@ -157,7 +157,7 @@ pub(super) fn wait_for_installation(
             .unwrap()
             .error
             .as_deref(),
-        Some("Could not create application-menu shortcut: No shortcut artwork in download fixture")
+        Some("Application menu shortcut: No shortcut artwork in download fixture")
     );
 }
 

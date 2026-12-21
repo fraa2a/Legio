@@ -5,9 +5,12 @@ use uuid::Uuid;
 use super::{
     DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
     enqueue,
-    files::{PartFiles, remove_cancelled_files, remove_part_files, remove_partial},
+    files::{
+        ArchiveState, PartFiles, remove_cancelled_files, remove_part_files, remove_partial,
+        stored_layout,
+    },
     has_unfinished_work, kick, store,
-    store::{change_status, list, status},
+    store::{change_status, list},
 };
 use crate::{
     commands::run_blocking,
@@ -256,9 +259,8 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
     let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
     let _operation = manager.operation()?;
     crate::download_policy::require_resumable(database, &manager, id)?;
-    match status(database, id)? {
-        // Clearing the error lets schedule_installations stage the archive again.
-        DownloadStatus::Downloaded => return store::clear_error(database, id),
+    let (status, has_error) = store::status_and_error(database, id)?;
+    match status {
         DownloadStatus::Staged => {
             crate::overlay_update::recover(database)?;
             if let Some(game) = crate::game_updates::target(database, id)? {
@@ -267,29 +269,36 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
             return store::clear_error(database, id);
         }
         DownloadStatus::Finalizing => {
+            // retry_download holds the same staging lock as the scheduler.
+            let _reservation = manager.reserve_transfer(id)?;
+            drop(_operation);
+            let _processing = app.state::<DownloadQueueState>().reserve_processing(id)?;
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("Could not locate app data: {error}"))?;
-            let result =
-                crate::finalize_install::retry(database, &database.storage_root(&data_dir)?, id);
-            crate::disk_usage::invalidate(app, id);
-            return result;
+            let root = database.storage_root(&data_dir)?;
+            let published = finalize_install::retry(database, &root, id)
+                .inspect_err(|_| crate::disk_usage::invalidate(app, id))?;
+            super::staging::complete_install(app, database, &root, id, id, published.as_ref());
+            return Ok(());
         }
-        _ => {}
+        DownloadStatus::Failed | DownloadStatus::Downloaded => {}
+        _ => return Err(format!("Cannot retry a {status} download")),
     }
-    change_status(
-        database,
-        id,
-        &[DownloadStatus::Failed],
-        DownloadStatus::Queued,
-    )?;
-    store::restart_mirror_plan(database, id)?;
+    let queue = app.state::<DownloadQueueState>();
+    let files = queue.job_files(id)?;
+    files.finish_discard()?;
+    let archive = files.archive_state(stored_layout(database, id)?.as_ref())?;
+    if status == DownloadStatus::Downloaded && (!has_error || archive == ArchiveState::Complete) {
+        return store::clear_error(database, id);
+    }
+    store::restart_mirror_plan(database, id, archive == ArchiveState::Missing)?;
+    change_status(database, id, &[status], DownloadStatus::Queued)?;
     let canonical = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    app.state::<DownloadQueueState>()
-        .advance_attempt(&canonical)?;
+    queue.advance_attempt(&canonical)?;
     Ok(())
 }
 
@@ -360,11 +369,11 @@ const REMOVABLE: [DownloadStatus; 3] = [
     DownloadStatus::Installed,
 ];
 
-/// A downloaded job whose staging failed before it started is no longer
-/// scheduled, so it is removable once no staging task still holds it.
+/// Nothing is removable while an installation task holds it, so its warnings are kept.
+/// A downloaded job whose staging failed before it started is no longer scheduled.
 pub(super) fn is_removable(status: DownloadStatus, has_error: bool, processing: bool) -> bool {
-    REMOVABLE.contains(&status)
-        || (status == DownloadStatus::Downloaded && has_error && !processing)
+    !processing
+        && (REMOVABLE.contains(&status) || (status == DownloadStatus::Downloaded && has_error))
 }
 
 fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Result<(), String> {
@@ -402,8 +411,15 @@ pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadCleanup {
+    removed: Vec<String>,
+    error: Option<String>,
+}
+
 #[tauri::command]
-pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, String> {
+pub async fn remove_finished_downloads(app: AppHandle) -> Result<DownloadCleanup, String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Cleanup", move || {
         let queue = app.state::<DownloadQueueState>();
@@ -411,11 +427,24 @@ pub async fn remove_finished_downloads(app: AppHandle) -> Result<Vec<String>, St
         let database = state.database()?;
         let ids = store::finished_ids(database)?;
         let mut removed = Vec::with_capacity(ids.len());
+        let mut first_error = None;
         for id in ids {
-            remove_entry(&queue, database, &id)?;
-            removed.push(id);
+            // Still installing: it stays listed until a later cleanup.
+            if queue.is_processing(&id)? {
+                continue;
+            }
+            match remove_entry(&queue, database, &id) {
+                Ok(()) => removed.push(id),
+                Err(error) => {
+                    crate::application_log::failure("remove_finished_downloads", &error);
+                    first_error.get_or_insert(error);
+                }
+            }
         }
-        Ok(removed)
+        Ok(DownloadCleanup {
+            removed,
+            error: first_error,
+        })
     })
     .await
 }

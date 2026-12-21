@@ -105,8 +105,12 @@
   async function clearFinished(): Promise<void> {
     clearingFinished = true;
     try {
-      const count = await removeFinishedJobs();
-      if (count > 0) showToast(t("Download completati rimossi: {0}.", $language, [count]), "success");
+      const { removed, error } = await removeFinishedJobs();
+      if (removed.length > 0) showToast(t("Download completati rimossi: {0}.", $language, [removed.length]), "success");
+      if (error !== null) {
+        const message = removed.length > 0 ? "Non è stato possibile rimuovere tutti i download completati." : "Impossibile rimuovere i download completati.";
+        showToast(t(message, $language), "error", { detail: toMessage(error) });
+      }
     } catch (error) {
       showToast(t("Impossibile rimuovere i download completati.", $language), "error", { detail: toMessage(error) });
     } finally {

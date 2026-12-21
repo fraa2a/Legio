@@ -56,10 +56,10 @@ export function recordNotification(
   return id;
 }
 
-export function updateNotification(id: number, message: string, detail: string): void {
+export function updateNotification(id: number, message: string, detail: string, tone?: NotificationTone): void {
   history.update(({ entries, readUpTo }) => ({
     readUpTo,
-    entries: entries.map((entry) => entry.id === id ? { ...entry, message, detail } : entry),
+    entries: entries.map((entry) => entry.id === id ? { ...entry, message, detail, tone: tone ?? entry.tone } : entry),
   }));
 }
 

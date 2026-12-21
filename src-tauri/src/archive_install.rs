@@ -35,19 +35,27 @@ pub fn verify_and_stage(
     expected_sha256: Option<&str>,
     stage: &Path,
 ) -> Result<(), String> {
-    verify_and_stage_with(archive, expected_sha256, stage, StageOptions::default())
+    stage_with_free_space(
+        archive,
+        expected_sha256,
+        stage,
+        StageOptions::default(),
+        available_space,
+    )
 }
 
-/// Same as [`verify_and_stage`] with explicit [`StageOptions`].
+fn available_space(path: &Path) -> Result<u64, String> {
+    crate::installed_folder::disk_space(path).map(|(free, _)| free)
+}
+
+/// Mod imports may point at a user-owned file. Keep it on extraction failure.
 pub fn verify_and_stage_with(
     archive: &Path,
     expected_sha256: Option<&str>,
     stage: &Path,
     options: StageOptions,
 ) -> Result<(), String> {
-    stage_with_free_space(archive, expected_sha256, stage, options, |path| {
-        crate::installed_folder::disk_space(path).map(|(free, _)| free)
-    })
+    stage_file(archive, expected_sha256, stage, options, available_space)
 }
 
 /// Checks an optional SHA-256 hash of the parts joined in order and extracts them as one
@@ -58,9 +66,7 @@ pub(crate) fn verify_and_stage_parts(
     expected_sha256: Option<&str>,
     stage: &Path,
 ) -> Result<(), String> {
-    stage_parts_with_free_space(parts, scheme, expected_sha256, stage, |path| {
-        crate::installed_folder::disk_space(path).map(|(free, _)| free)
-    })
+    stage_parts_with_free_space(parts, scheme, expected_sha256, stage, available_space)
 }
 
 fn open_regular(path: &Path) -> Result<(File, u64), String> {
@@ -115,6 +121,17 @@ fn stage_with_free_space(
     options: StageOptions,
     free_space: impl FnOnce(&Path) -> Result<u64, String>,
 ) -> Result<(), String> {
+    stage_file(archive, expected_sha256, stage, options, free_space)
+        .map_err(|error| remove_if_damaged(error, &[archive]))
+}
+
+fn stage_file(
+    archive: &Path,
+    expected_sha256: Option<&str>,
+    stage: &Path,
+    options: StageOptions,
+    free_space: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<(), String> {
     let (mut source, archive_bytes) = open_regular(archive)?;
     if let Some(expected_sha256) = expected_sha256
         && !hash_matches(&mut source, expected_sha256)?
@@ -134,7 +151,7 @@ fn stage_with_free_space(
     if !supported || crate::archive_parts::looks_like_part(&name) {
         return Err("Only single-file ZIP, 7z and RAR archives are supported".into());
     }
-    if magic.starts_with(b"PK") {
+    if is_zip(&magic) {
         reject_split_zip(&mut source, archive_bytes)?;
     } else if magic.starts_with(b"Rar!") {
         reject_split_rar(&mut source, &magic)?;
@@ -155,11 +172,9 @@ fn stage_parts_with_free_space(
         && !hash_matches(&mut source, expected_sha256)?
     {
         drop(source);
-        for part in parts {
-            fs::remove_file(part).map_err(|error| {
-                format!("Download hash differs and corrupt part could not be removed: {error}")
-            })?;
-        }
+        discard(parts).map_err(|error| {
+            format!("Download hash differs and corrupt part could not be removed: {error}")
+        })?;
         return Err(
             "Download hash differs. The corrupt parts were removed; retry the download".into(),
         );
@@ -175,17 +190,138 @@ fn stage_parts_with_free_space(
     if !matches {
         return Err("The archive parts do not contain the format their names announce".into());
     }
-    if scheme == PartScheme::ZipSplit {
-        reject_split_zip(&mut source, archive_bytes)?;
+    let check = if scheme == PartScheme::ZipSplit {
+        reject_split_zip(&mut source, archive_bytes)
+    } else {
+        Ok(())
+    };
+    check
+        .and_then(|()| {
+            stage_source(
+                source,
+                &magic,
+                archive_bytes,
+                stage,
+                StageOptions::default(),
+                free_space,
+            )
+        })
+        .map_err(|error| remove_if_damaged(error, parts))
+}
+
+const DAMAGED_DATA: &str = "Archive data is damaged or incomplete";
+
+/// Whether a libarchive message means the data itself is broken. The error code cannot
+/// tell: unsupported methods and encryption share the file format code with damage.
+fn reports_damage(details: &str) -> bool {
+    // These carry values after the fixed text. The numbers in the LZMA and zlib ones are
+    // their data and truncation results, so running out of memory keeps the archive.
+    [
+        "ZIP bad CRC: 0x",
+        "ZIP decompression failed (",
+        "ZIP compressed data is wrong size",
+        "ZIP uncompressed data is wrong size",
+        "7-Zip bad CRC: 0x",
+        "Decompression failed (9)",
+        "Decompression failed (10)",
+        "File decompression failed (-3)",
+        "File decompression failed (-5)",
+        "Zstd decompression failed: Data corruption detected",
+        "Block checksum error",
+    ]
+    .iter()
+    .any(|prefix| details.starts_with(prefix))
+        || matches!(
+            details,
+            "Header CRC error"
+                | "File CRC error"
+                | "Checksum error: CRC32"
+                | "Checksum error: BLAKE2"
+                | "bzip decompression failed"
+                | "Corrupted ZIP file data"
+                | "Truncated ZIP file body"
+                | "Truncated ZIP file data"
+                | "Truncated 7-Zip file body"
+                | "Truncated 7-Zip file header"
+                | "Truncated 7-Zip file data"
+                | "Truncated 7z file data"
+                | "Damaged 7-Zip archive"
+                | "Truncated RAR file header"
+                | "Truncated RAR file data"
+                | "Bad RAR file data"
+        )
+}
+
+fn extraction_error(error: compress_tools::Error) -> String {
+    use compress_tools::Error;
+    let damaged = match &error {
+        Error::Io(io) => io.kind() == io::ErrorKind::UnexpectedEof,
+        Error::Extraction { code, details } => {
+            code.as_ref()
+                .is_some_and(|io| io.kind() == io::ErrorKind::UnexpectedEof)
+                || reports_damage(details)
+        }
+        _ => false,
+    };
+    if damaged {
+        DAMAGED_DATA.into()
+    } else {
+        format!("Archive cannot be extracted: {error}. Check that it is complete and unencrypted")
     }
-    stage_source(
-        source,
-        &magic,
-        archive_bytes,
-        stage,
-        StageOptions::default(),
-        free_space,
-    )
+}
+
+fn remove_if_damaged(error: String, files: &[impl AsRef<Path>]) -> String {
+    if !matches!(
+        error.as_str(),
+        DAMAGED_DATA
+            | "ZIP central directory is missing or damaged"
+            | "RAR main header is missing or damaged"
+            | "RAR header is truncated"
+            | "RAR header is invalid"
+    ) {
+        return error;
+    }
+    match discard(files) {
+        Err(failure) => format!("{error}. Could not remove corrupt download: {failure}"),
+        Ok(()) => format!("{error}. The corrupt download was removed. Retry the download"),
+    }
+}
+
+/// Present while a rejected multipart set is being removed, so that an interrupted
+/// removal is finished before any surviving part is reused.
+pub(crate) fn discard_marker(first_part: &Path) -> PathBuf {
+    first_part.with_extension("discard")
+}
+
+/// Removes every file of a rejected download, trying all of them.
+fn discard(files: &[impl AsRef<Path>]) -> Result<(), String> {
+    let marker = match files {
+        [first, _, ..] => Some(discard_marker(first.as_ref())),
+        _ => None,
+    };
+    if let Some(marker) = &marker {
+        File::create(marker)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| error.to_string())?;
+        if let Some(directory) = marker.parent() {
+            crate::finalize_install::sync_directory(directory)?;
+        }
+    }
+    let mut failure = None;
+    for file in files {
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            failure.get_or_insert(error);
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error.to_string());
+    }
+    if let Some(marker) = marker {
+        fs::remove_file(marker).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Total size the ZIP central directory declares, read without extracting anything.
@@ -301,7 +437,7 @@ fn extract<R: Read + Seek>(
         .mtree_format(false)
         .decoder(decode_entry_name)
         .build()
-        .map_err(|error| format!("Cannot read archive: {error}"))?;
+        .map_err(extraction_error)?;
     let mut current: Option<File> = None;
     #[cfg(unix)]
     let mut current_mode = 0u32;
@@ -379,11 +515,7 @@ fn extract<R: Read + Seek>(
                 }
                 current = None;
             }
-            ArchiveContents::Err(error) => {
-                return Err(format!(
-                    "Archive cannot be extracted: {error}. Check that it is complete and unencrypted"
-                ));
-            }
+            ArchiveContents::Err(error) => return Err(extraction_error(error)),
         }
     }
     if seen.is_empty() {
@@ -840,6 +972,103 @@ mod tests {
     }
 
     #[test]
+    fn bad_crc_discards_only_after_extraction() {
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+        let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("data.bin", options).unwrap();
+        writer.write_all(&[0; 4096]).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        bytes[1000] ^= 1;
+        let (root, archive) = fixture(&bytes, "bad.zip");
+        let stage = root.join("staging");
+        let attempt = |free| {
+            stage_with_free_space(&archive, None, &stage, StageOptions::default(), |_| {
+                Ok(free)
+            })
+        };
+        assert!(
+            attempt(FREE_SPACE_MARGIN)
+                .unwrap_err()
+                .contains("Not enough free disk space")
+        );
+        assert!(
+            stage_file(&archive, None, &stage, StageOptions::default(), |_| Ok(
+                u64::MAX
+            ))
+            .is_err()
+        );
+        assert!(archive.exists());
+        assert!(attempt(u64::MAX).is_err());
+        assert!(!archive.exists());
+        let parts = [root.join("1.archive"), root.join("2.archive")];
+        fs::write(&parts[0], &bytes[..2048]).unwrap();
+        fs::write(&parts[1], &bytes[2048..]).unwrap();
+        assert!(
+            stage_parts_with_free_space(&parts, PartScheme::ZipSplit, None, &stage, |_| Ok(
+                u64::MAX
+            ))
+            .is_err()
+        );
+        assert!(parts.iter().all(|part| !part.exists()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupted_deflate_data_discards_the_archive() {
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+        let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("data.bin", options).unwrap();
+        writer.write_all(&[7; 4096]).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        // The data follows the local header; 0x07 opens a deflate block of the reserved type.
+        let data = 30
+            + usize::from(u16::from_le_bytes([bytes[26], bytes[27]]))
+            + usize::from(u16::from_le_bytes([bytes[28], bytes[29]]));
+        bytes[data] = 0x07;
+        let (root, archive) = fixture(&bytes, "deflate.zip");
+        let error = verify_and_stage(&archive, None, &root.join("staging")).unwrap_err();
+        assert!(error.starts_with(DAMAGED_DATA), "{error}");
+        assert!(!archive.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn damage_is_recognised_with_or_without_an_error_code() {
+        for (details, damaged) in [
+            ("File CRC error", true),
+            ("ZIP decompression failed (-3)", true),
+            (
+                "ZIP compressed data is wrong size (read 1, expected 2)",
+                true,
+            ),
+            (
+                "ZIP uncompressed data is wrong size (read 1, expected 2)",
+                true,
+            ),
+            ("Decompression failed (9)", true),
+            ("Truncated RAR file data", true),
+            ("Bad RAR file data", true),
+            ("Checksum error: CRC32", true),
+            ("Checksum error: BLAKE2", true),
+            ("Block checksum error: got 0x1, expected 0x2", true),
+            ("Decompression failed (5)", false),
+            ("Unsupported ZIP compression method (99: WinZip AES)", false),
+            ("Unsupported compression method for RAR file", false),
+        ] {
+            for code in [None, Some(io::Error::from(io::ErrorKind::InvalidData))] {
+                let coded = code.is_some();
+                let error = extraction_error(compress_tools::Error::Extraction {
+                    code,
+                    details: details.into(),
+                });
+                assert_eq!(error == DAMAGED_DATA, damaged, "{details}, coded: {coded}");
+            }
+        }
+    }
+
+    #[test]
     fn bad_hash_removes_download_before_staging() {
         let (root, archive) = fixture(
             include_bytes!("../test-fixtures/archive/safe.zip"),
@@ -1167,7 +1396,20 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("corrupt parts were removed"));
         assert!(parts.iter().all(|part| !part.exists()));
+        assert!(!discard_marker(&parts[0]).exists());
         assert!(!stage.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_partial_discard_stays_marked() {
+        let (root, parts) = parts_fixture(&[("1.archive", b"one")]);
+        // A directory cannot be removed as a file, like a part another process holds.
+        let blocked = root.join("2.archive");
+        fs::create_dir(&blocked).unwrap();
+        assert!(discard(&[parts[0].clone(), blocked]).is_err());
+        assert!(!parts[0].exists());
+        assert!(discard_marker(&parts[0]).exists());
         fs::remove_dir_all(root).unwrap();
     }
 

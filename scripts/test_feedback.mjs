@@ -197,6 +197,47 @@ test("a persisted failed download exposes copyable details without a toast", asy
   } finally { await unmount(instance); target.remove(); delete globalThis.feedbackClipboard; }
 });
 
+test("a partial cleanup reloads the list and reports the count and the failure", async () => {
+  let jobs = ["a", "b"].map((id) => ({ id, name: id, status: "installed", error: null, releaseVersion: "1", sizeBytes: 0, downloadedBytes: 0, updatedAt: 0, actions: {} }));
+  globalThis.feedbackCleanup = async (command) => {
+    if (command !== "remove_finished_downloads") return { jobs, hasUnfinishedWork: false };
+    jobs = jobs.filter((job) => job.id !== "a");
+    return { removed: ["a"], error: "File is locked" };
+  };
+  const stub = dataModule("export default () => {};");
+  const feature = "src/lib/features/downloads/";
+  const { load } = createModuleLoader({
+    ...mocks,
+    "@tauri-apps/api/core": dataModule("export const invoke = (command) => globalThis.feedbackCleanup(command);"),
+    ...Object.fromEntries(["ActiveDownloadCard", "DownloadCover", "QueueShutdownPanel", "SystemInfoPanel", "CancelDownloadDialog"].map((name) => [`${feature}${name}.svelte`, stub])),
+    "src/lib/stores/games": dataModule(storeImport + "export const games = writable({ data: [] }); games.reload = async () => {};"),
+    "src/lib/stores/game-updates": dataModule("export const gameUpdates = { load: async () => {}, reload: async () => {} };"),
+    "src/lib/stores/launch": dataModule(storeImport + "export const launchStateByGame = writable(new Map()); export const pendingGameId = writable(null); export const playGame = null;"),
+    "src/lib/stores/navigation": dataModule("export const selectSection = null;"),
+    "src/lib/services/window": dataModule("export const onWindowActivity = () => () => {};"),
+  });
+  const toasts = await import(await load("src/lib/stores/toast.ts"));
+  const { downloads } = await import(await load("src/lib/stores/downloads.ts"));
+  await downloads.load();
+  const { default: DownloadsView } = await import(await load(`${feature}DownloadsView.svelte`));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(DownloadsView, { target });
+  try {
+    await settle();
+    [...target.querySelectorAll("button")].find((button) => button.textContent.includes("Rimuovi completati")).click();
+    await settle();
+    assert.deepEqual(get(downloads).data.map((job) => job.id), ["b"]);
+    assert.deepEqual(get(toasts.toast).map((notice) => [notice.message, notice.detail]), [
+      ["Download completati rimossi: 1.", undefined],
+      ["Non è stato possibile rimuovere tutti i download completati.", "File is locked"],
+    ]);
+  } finally {
+    for (const notice of get(toasts.toast)) toasts.dismissToast(notice.id);
+    await unmount(instance); target.remove(); delete globalThis.feedbackCleanup;
+  }
+});
+
 test("closing the artwork panel invalidates its retry", async () => {
   const acquisitions = [];
   globalThis.feedbackArtwork = acquisitions;

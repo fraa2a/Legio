@@ -463,20 +463,26 @@ fn finish(database: &Database, intent: &Intent) -> Result<Option<PublishedRoot>,
         if !store::mark_installed(&transaction, &intent.id, DownloadStatus::Finalizing)? { return Err("Finalization intent changed during commit".to_owned()); }
         transaction.commit().map_err(database_error)
     })?;
-    let published = crate::game_library::publish(
-        database,
-        intent
-            .target
-            .parent()
-            .ok_or("Install has no library directory")?,
-    );
-    remove_install_markers(&intent.target, &intent.token)?;
-    if let Err(error) = cleanup_stage(database, &intent.id, &intent.stage) {
-        save_cleanup_error(database, &intent.id, &error)
-            .map_err(|persist| format!("{error}; could not save cleanup failure: {persist}"))?;
-        return Err(error);
+    let published = publish_install(database, &intent.id, &intent.target);
+    if let Err(error) = remove_install_markers(&intent.target, &intent.token) {
+        store::install_warning(database, &intent.id, store::METADATA_CLEANUP, &error);
     }
+    clean_installed_stage(database, &intent.id, &intent.stage);
     Ok(published)
+}
+
+fn publish_install(database: &Database, id: &str, target: &Path) -> Option<PublishedRoot> {
+    if let Some(root) = target.parent() {
+        crate::game_library::publish_install(database, root, id)
+    } else {
+        store::install_warning(
+            database,
+            id,
+            "Library sync",
+            "Install has no library directory",
+        );
+        None
+    }
 }
 
 pub(crate) fn remove_install_markers(target: &Path, token: &str) -> Result<(), String> {
@@ -489,11 +495,13 @@ pub(crate) fn remove_install_markers(target: &Path, token: &str) -> Result<(), S
     sync_directory(target)
 }
 
-fn save_cleanup_error(database: &Database, id: &str, error: &str) -> Result<(), String> {
-    store::set_error_in(database, id, DownloadStatus::Installed, error)
+pub(crate) fn clean_installed_stage(database: &Database, id: &str, stage: &Path) {
+    if let Err(error) = cleanup_stage(database, id, stage) {
+        store::install_warning(database, id, store::STAGE_CLEANUP, &error);
+    }
 }
 
-pub(crate) fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), String> {
+fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), String> {
     let download_root = stage.parent().ok_or("Staged path has no parent")?;
     let data_dir = download_root
         .parent()
@@ -504,18 +512,18 @@ pub(crate) fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Resu
         return store::finish_stage_cleanup(database, id);
     }
     remove_stage_directory(stage)?;
-    remove_download_files(download_root, id);
-    store::finish_stage_cleanup(database, id)
+    // A leftover archive is only reported: nothing is staged, so it must not block a folder change.
+    let leftovers = remove_download_files(download_root, id);
+    store::finish_stage_cleanup(database, id)?;
+    leftovers
 }
 
 /// The installed game no longer needs its archive. A failure only wastes
-/// disk space, so it is logged and never fails the install.
-fn remove_download_files(download_root: &Path, id: &str) {
+/// disk space, so it becomes an install warning and never fails the install.
+fn remove_download_files(download_root: &Path, id: &str) -> Result<(), String> {
+    let mut errors = Vec::new();
     let parts = crate::download_queue::part_files(download_root, id).unwrap_or_else(|error| {
-        crate::application_log::failure(
-            "remove_download_archive",
-            format!("Could not list archive parts: {error}"),
-        );
+        errors.push(format!("Could not list archive parts: {error}"));
         Vec::new()
     });
     for (extension, path) in ["part", "archive"]
@@ -526,11 +534,13 @@ fn remove_download_files(download_root: &Path, id: &str) {
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => crate::application_log::failure(
-                "remove_download_archive",
-                format!("Could not remove {extension} file: {error}"),
-            ),
+            Err(error) => errors.push(format!("Could not remove {extension} file: {error}")),
         }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(". "))
     }
 }
 
@@ -590,9 +600,13 @@ fn finalize(
     }
 }
 
-pub(crate) fn retry(database: &Database, data_dir: &Path, id: &str) -> Result<(), String> {
+pub(crate) fn retry(
+    database: &Database,
+    data_dir: &Path,
+    id: &str,
+) -> Result<Option<PublishedRoot>, String> {
     let intent = load_intent(database, data_dir, id)?;
-    finalize(database, data_dir, id, &intent.executable.to_string_lossy()).map(|_| ())
+    finalize(database, data_dir, id, &intent.executable.to_string_lossy())
 }
 
 pub(crate) fn recover(database: &Database, data_dir: &Path) -> Result<usize, String> {
@@ -657,18 +671,14 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String
             .map_err(|_| "Stored download ID is invalid".to_owned())?
             .to_string();
         let result = (|| -> Result<(), String> {
-            let stage = data_dir.join("downloads").join(format!("{id}.stage"));
             let update_target = crate::game_updates::target(database, &id)?;
             let game_id = update_target.clone().unwrap_or_else(|| id.clone());
             let game = database.game(&game_id)?;
             if let Some(target) = game.installation_root.as_deref().map(Path::new) {
                 if update_target.is_some() {
-                    crate::game_library::flush_registered(database);
+                    crate::game_library::flush_install(database, &id, target);
                 } else {
-                    crate::game_library::publish(
-                        database,
-                        target.parent().ok_or("Install has no library directory")?,
-                    );
+                    publish_install(database, &id, target);
                 }
                 let token: Option<String> = database.with_connection(|connection| {
                     connection
@@ -681,18 +691,19 @@ fn recover_cleanup(database: &Database, data_dir: &Path) -> Result<usize, String
                 })?;
                 if let Some(token) = token {
                     remove_install_markers(target, &token)?;
+                    store::clear_install_warning(database, &id, store::METADATA_CLEANUP);
                 }
-            }
-            if let Err(error) = cleanup_stage(database, &id, &stage) {
-                save_cleanup_error(database, &id, &error)?;
-                crate::application_log::failure("clean_staged_files", error);
             }
             Ok(())
         })();
         if let Err(error) = result {
-            save_cleanup_error(database, &id, &error)?;
-            crate::application_log::failure("recover_install_cleanup", error);
+            store::install_warning(database, &id, store::METADATA_CLEANUP, &error);
         }
+        clean_installed_stage(
+            database,
+            &id,
+            &data_dir.join("downloads").join(format!("{id}.stage")),
+        );
     }
     Ok(count)
 }
@@ -701,17 +712,10 @@ pub(crate) fn create_install_shortcut<R: tauri::Runtime>(
     app: &AppHandle<R>,
     database: &Database,
     game_id: &str,
-    job_id: &str,
 ) -> Result<(), String> {
     let game = database.game(game_id)?;
-    let shortcut_warning = crate::desktop_shortcuts::create_application_menu(app, &game)
-        .unwrap_or_else(|error| {
-            Some(format!(
-                "Could not create application-menu shortcut: {error}"
-            ))
-        });
-    if let Some(warning) = shortcut_warning {
-        store::set_error(database, job_id, &warning)?;
+    if let Some(warning) = crate::desktop_shortcuts::create_application_menu(app, &game)? {
+        return Err(warning);
     }
     Ok(())
 }
@@ -814,6 +818,23 @@ mod tests {
                     .map_err(database_error)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn library_failure_keeps_install() {
+        let (database, data_dir, id) = fixture();
+        let root = install_root(&database, &data_dir).unwrap();
+        fs::write(root.join(crate::library_manifest::FILE), b"invalid").unwrap();
+
+        let published = finalize(&database, &data_dir, &id, "bin/game.exe").unwrap();
+        crate::game_library::sync_storage(&database, &data_dir, published.as_ref());
+        let (status, warning) = state(&database, &id);
+        assert_eq!(status, "installed");
+        assert!(warning.unwrap().contains("Library sync"));
+        assert!(database.game(&id).is_ok());
+        crate::game_library::repair(&database, &root).unwrap();
+        drop(database);
+        fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
@@ -1241,13 +1262,18 @@ mod tests {
         fs::create_dir_all(intent.target.clone()).unwrap();
         fs::write(intent.target.join("game.exe"), b"game").unwrap();
         fs::write(intent.target.join(MARKER), &intent.token).unwrap();
-        assert!(finish(&database, &intent).is_err());
+        finish(&database, &intent).unwrap();
         assert_eq!(state(&database, &id).0, "installed");
         assert!(state(&database, &id).1.unwrap().contains("Staged path"));
+        store::install_warning(&database, &id, "Shortcut", "Unavailable");
+        store::install_warning(&database, &id, store::METADATA_CLEANUP, "Unavailable");
         fs::remove_file(&stage).unwrap();
         fs::rename(&moved, &stage).unwrap();
         recover(&database, &data_dir).unwrap();
-        assert_eq!(state(&database, &id), ("installed".to_owned(), None));
+        assert_eq!(
+            state(&database, &id).1.as_deref(),
+            Some("Shortcut: Unavailable")
+        );
         assert!(!stage.exists());
         drop(database);
         fs::remove_dir_all(data_dir).unwrap();
@@ -1282,6 +1308,32 @@ mod tests {
             })
             .unwrap();
         assert_eq!(staged_path, None);
+        drop(database);
+        fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_archive_does_not_keep_the_stage() {
+        let (database, data_dir, id) = fixture();
+        database
+            .with_connection(|connection| {
+                connection
+                    .execute(
+                        "UPDATE downloads SET status = 'installed' WHERE id = ?1",
+                        [&id],
+                    )
+                    .map_err(database_error)?;
+                Ok(())
+            })
+            .unwrap();
+        let downloads = data_dir.join("downloads");
+        // A directory cannot be removed as a file, like a locked archive.
+        fs::create_dir(downloads.join(format!("{id}.archive"))).unwrap();
+        let stage = downloads.join(format!("{id}.stage"));
+        clean_installed_stage(&database, &id, &stage);
+        assert!(!stage.exists());
+        assert!(store::uncleaned_installs(&database).unwrap().is_empty());
+        assert!(state(&database, &id).1.unwrap().contains("archive file"));
         drop(database);
         fs::remove_dir_all(data_dir).unwrap();
     }
