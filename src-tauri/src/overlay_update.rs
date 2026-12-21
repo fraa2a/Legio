@@ -259,18 +259,31 @@ fn rollback(target: &Path, backup: &Path, overlay: &Overlay, job: &str) -> Resul
     crate::finalize_install::sync_directory(target)
 }
 
-fn remove_backup(backup: &Path, _overlay: &Overlay) -> Result<(), String> {
+fn remove_backup(backup: &Path) -> Result<(), String> {
+    directory(backup)?;
     #[cfg(windows)]
-    for file in _overlay.files.iter().filter(|file| file.existed) {
-        set_readonly(&checked(backup, &file.path)?, false)?;
+    {
+        // An interrupted backup may predate the current inventory.
+        let mut pending = vec![backup.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(folder).map_err(|error| error.to_string())? {
+                let path = entry.map_err(|error| error.to_string())?.path();
+                if let Some(item) = metadata(&path)? {
+                    if item.is_dir() {
+                        pending.push(path);
+                    } else if item.permissions().readonly() {
+                        set_readonly(&path, false)?;
+                    }
+                }
+            }
+        }
     }
     crate::finalize_install::remove_stage_directory(backup)
 }
 
-fn cleanup(database: &Database, job: &str, backup: &Path, overlay: &Overlay) -> Result<(), String> {
+fn cleanup(database: &Database, job: &str, backup: &Path) -> Result<(), String> {
     if metadata(backup)?.is_some() {
-        directory(backup)?;
-        remove_backup(backup, overlay)?;
+        remove_backup(backup)?;
     }
     database.with_connection(|connection| {
         connection
@@ -385,6 +398,21 @@ pub(crate) fn apply(
         return Err("No valid game executable is available after the update".into());
     }
     let backup = target.join(format!(".legio-update-{job}"));
+    if metadata(&backup)?.is_some() {
+        let journaled: bool = database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = ?1)",
+                    [&job],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)
+        })?;
+        if journaled {
+            return Err("Recover the previous update before retrying".into());
+        }
+        remove_backup(&backup)?;
+    }
     fs::create_dir(&backup).map_err(|error| format!("Could not create update backup: {error}"))?;
     let prepared = (|| {
         for file in overlay.files.iter().filter(|file| file.existed) {
@@ -418,7 +446,7 @@ pub(crate) fn apply(
         database.with_connection(|connection| { connection.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,?3,?4,?5)", params![job,game_id,target.to_string_lossy(),backup.to_string_lossy(),manifest]).map_err(database_error)?; Ok(()) })
     })();
     if let Err(error) = prepared {
-        remove_backup(&backup, &overlay)
+        remove_backup(&backup)
             .map_err(|cleanup| format!("{error}; backup cleanup failed: {cleanup}"))?;
         return Err(error);
     }
@@ -463,10 +491,10 @@ pub(crate) fn apply(
         }
         let message = format!("{error}; previous game files restored");
         store::restore_staged(database, &job, &message)?;
-        cleanup(database, &job, &backup, &overlay)?;
+        cleanup(database, &job, &backup)?;
         return Err(message);
     }
-    cleanup(database, &job, &backup, &overlay)?;
+    cleanup(database, &job, &backup)?;
     crate::game_library::flush_registered(database);
     crate::finalize_install::cleanup_stage(database, &job, &archive_stage)
 }
@@ -507,7 +535,7 @@ pub(crate) fn recover(database: &Database) -> Result<usize, String> {
                     "Interrupted update restored. Retry installation.",
                 )?;
             }
-            cleanup(database, &job, &backup, &overlay)?;
+            cleanup(database, &job, &backup)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -560,9 +588,15 @@ mod tests {
     #[test]
     fn overlays_only_archive_files_and_keeps_game_identity() {
         let (root, database, game, job) = fixture();
+        let leftover = root.join("game").join(format!(".legio-update-{job}"));
+        fs::create_dir_all(leftover.join("assets")).unwrap();
+        fs::write(leftover.join("assets/old.dat"), b"partial").unwrap();
+        #[cfg(windows)]
+        set_readonly(&leftover.join("assets/old.dat"), true).unwrap();
         #[cfg(windows)]
         set_readonly(&root.join("game/game.exe"), true).unwrap();
         apply(&database, &job, &root.join("stage"), "game.exe").unwrap();
+        assert!(!leftover.exists());
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"new");
         assert_eq!(fs::read(root.join("game/keep.ini")).unwrap(), b"custom");
         assert_eq!(fs::read(root.join("game/assets/new.dat")).unwrap(), b"data");
