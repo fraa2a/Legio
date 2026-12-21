@@ -1,9 +1,9 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -165,7 +165,7 @@ pub struct AssetCacheState {
     pub(crate) scheduler: ArtworkScheduler,
     publication: ArtworkPublication,
     failures: Arc<Mutex<BTreeMap<String, Instant>>>,
-    lock: Arc<Mutex<Maintenance>>,
+    lock: Arc<RwLock<Maintenance>>,
     pics_locks: Arc<Mutex<BTreeMap<u32, MetadataLookup>>>,
     asset_locks: Arc<Mutex<BTreeMap<String, Weak<AssetFetch>>>>,
 }
@@ -187,7 +187,7 @@ impl AssetCacheState {
             scheduler: ArtworkScheduler::default(),
             publication: ArtworkPublication::default(),
             failures: Arc::default(),
-            lock: Arc::new(Mutex::new(Maintenance::default())),
+            lock: Arc::new(RwLock::new(Maintenance::default())),
             pics_locks: Arc::new(Mutex::new(BTreeMap::new())),
             asset_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -280,7 +280,7 @@ impl AssetCacheState {
     pub(crate) fn maintain(&self) -> Result<(), String> {
         let mut guard = self
             .lock
-            .lock()
+            .write()
             .map_err(|_| "Image cache lock was poisoned")?;
         self.maintain_locked(&mut guard)
     }
@@ -306,7 +306,7 @@ impl AssetCacheState {
     fn read_cached(&self, key: &str, url: Option<&str>) -> Result<Option<CacheEntry>, String> {
         let _guard = self
             .lock
-            .lock()
+            .read()
             .map_err(|_| "Image cache lock was poisoned.".to_owned())?;
         let directory = self.directory()?;
         let path = directory.join(format!("{key}.asset"));
@@ -321,28 +321,34 @@ impl AssetCacheState {
         if metadata.len() > (MAX_ASSET_BYTES + MAX_HEADER_BYTES) as u64 {
             return Err("A cached image exceeds the size limit.".to_owned());
         }
-        let mut raw = Vec::new();
-        fs::File::open(path)
-            .map_err(|error| format!("Could not open a cached image: {error}"))?
-            .take((MAX_ASSET_BYTES + MAX_HEADER_BYTES + 1) as u64)
-            .read_to_end(&mut raw)
+        let file = fs::File::open(path)
+            .map_err(|error| format!("Could not open a cached image: {error}"))?;
+        let mut reader =
+            io::BufReader::new(file.take((MAX_ASSET_BYTES + MAX_HEADER_BYTES + 1) as u64));
+        let mut header_line = Vec::new();
+        let header_bytes = reader
+            .read_until(b'\n', &mut header_line)
             .map_err(|error| format!("Could not read a cached image: {error}"))?;
-        if raw.len() > MAX_ASSET_BYTES + MAX_HEADER_BYTES {
-            return Err("A cached image exceeds the size limit.".to_owned());
-        }
-        let Some(split) = raw.iter().position(|byte| *byte == b'\n') else {
+        if header_bytes == 0 || !header_line.ends_with(b"\n") {
             return Err("A cached image has an invalid header.".to_owned());
-        };
+        }
+        let split = header_line.len() - 1;
         if split > MAX_HEADER_BYTES {
             return Err("A cached image has an oversized header.".to_owned());
         }
-        let header: CacheHeader = serde_json::from_slice(&raw[..split])
+        let header: CacheHeader = serde_json::from_slice(&header_line[..split])
             .map_err(|_| "A cached image has an invalid header.".to_owned())?;
         if url.is_some_and(|url| header.url != url) || !matches!(header.transform_version, 1 | 2) {
             return Ok(None);
         }
-        raw.drain(..=split);
-        let bytes = raw;
+        let mut bytes =
+            Vec::with_capacity(metadata.len().saturating_sub(header_bytes as u64) as usize);
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("Could not read a cached image: {error}"))?;
+        if header_bytes + bytes.len() > MAX_ASSET_BYTES + MAX_HEADER_BYTES {
+            return Err("A cached image exceeds the size limit.".to_owned());
+        }
         let format = ImageFormat::from_steam_bytes(&bytes)
             .ok_or_else(|| "A cached image has invalid content.".to_owned())?;
         if format.content_type() != header.content_type {
@@ -435,7 +441,7 @@ impl AssetCacheState {
         }
         let _guard = self
             .lock
-            .lock()
+            .write()
             .map_err(|_| "Image cache lock was poisoned")?;
         let directory = self.directory()?;
         let stage = Self::write_staged_entry(directory, "stage", url, bytes, content_type, true)?;
@@ -459,7 +465,7 @@ impl AssetCacheState {
     ) -> Result<PublicationResult, String> {
         let mut guard = self
             .lock
-            .lock()
+            .write()
             .map_err(|_| "Image cache lock was poisoned")?;
         let result = self.publication.finish(token, outcome)?;
         if outcome != PublicationOutcome::Rejected {
@@ -478,7 +484,7 @@ impl AssetCacheState {
     ) -> Result<(), String> {
         let mut guard = self
             .lock
-            .lock()
+            .write()
             .map_err(|_| "Image cache lock was poisoned.".to_owned())?;
         let directory = self.directory()?;
         let temporary =

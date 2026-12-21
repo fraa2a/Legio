@@ -187,7 +187,10 @@ fn run_application(
             if let Err(error) = app.run_on_main_thread(move || {
                 let command =
                     cli::requested_command(args.iter().skip(1).map(std::ffi::OsString::from));
-                if !matches!(command, Ok(Some(cli::Command::Stop(_)))) {
+                if !matches!(
+                    command,
+                    Ok(Some(cli::Command::Stop(_) | cli::Command::Launch(_)))
+                ) {
                     show_main_window(&handle);
                 }
                 if let Err(error) = source_links::forward(&handle, &args) {
@@ -800,6 +803,9 @@ fn launch_shortcut(app: &tauri::AppHandle, game_id: String, startup: bool) {
                         application_log::failure("save_shortcut_failure", lock_error)
                     }
                 }
+            } else {
+                let ui = app.clone();
+                let _ = app.run_on_main_thread(move || show_main_window(&ui));
             }
             if let Err(event_error) = app.emit("legio:shortcut-launch-failed", error) {
                 application_log::failure("publish_shortcut_failure", event_error);
