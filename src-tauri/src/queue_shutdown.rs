@@ -12,6 +12,7 @@ use crate::game_lifecycle::{GameLaunchManager, TransferReservation};
 use crate::{database::DatabaseState, download_queue::DownloadQueueState};
 
 const COUNTDOWN: Duration = Duration::from_secs(30);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[cfg(target_os = "linux")]
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,8 +26,10 @@ enum Phase {
     },
     /// Countdown expired; waiting for the final lock-checked busy/cancel handoff.
     Firing,
-    /// Point of no return: the power-off command is running and cannot be cancelled.
-    Committed,
+    /// Keep work blocked after the OS accepts shutdown, unless Legio is still here later.
+    Committed {
+        release_at: Instant,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +37,7 @@ enum Step {
     Idle,
     Started,
     Interrupted,
+    Expired,
     Fire,
 }
 
@@ -44,6 +48,9 @@ struct Schedule {
 
 impl Schedule {
     fn arm(&mut self, busy: bool) -> Result<(), String> {
+        if matches!(self.phase, Phase::Committed { .. }) {
+            return Err("Automatic shutdown is already in progress".to_owned());
+        }
         if !busy {
             return Err("There are no downloads waiting to complete".to_owned());
         }
@@ -53,7 +60,7 @@ impl Schedule {
     }
 
     fn disarm(&mut self) -> Result<(), String> {
-        if self.phase == Phase::Committed {
+        if matches!(self.phase, Phase::Committed { .. }) {
             return Err("Automatic shutdown is already in progress".to_owned());
         }
         self.phase = Phase::Off;
@@ -63,7 +70,11 @@ impl Schedule {
 
     fn tick(&mut self, busy: bool, now: Instant) -> Step {
         match (self.phase, busy) {
-            (Phase::Off | Phase::Firing | Phase::Committed, _) => Step::Idle,
+            (Phase::Committed { release_at }, _) if now >= release_at => {
+                self.phase = Phase::Off;
+                Step::Expired
+            }
+            (Phase::Off | Phase::Firing | Phase::Committed { .. }, _) => Step::Idle,
             (Phase::Waiting, true) => Step::Idle,
             (Phase::Waiting, false) => {
                 self.phase = Phase::Countdown {
@@ -116,7 +127,7 @@ impl QueueShutdownState {
         admit: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let mut schedule = self.lock()?;
-        if schedule.phase == Phase::Committed {
+        if matches!(schedule.phase, Phase::Committed { .. }) {
             return Err("Automatic shutdown is already in progress".to_owned());
         }
         let result = admit()?;
@@ -160,7 +171,7 @@ impl QueueShutdownState {
                 ),
                 error: None,
             },
-            Phase::Firing | Phase::Committed => QueueShutdownStatus {
+            Phase::Firing | Phase::Committed { .. } => QueueShutdownStatus {
                 phase: "countdown",
                 remaining_seconds: Some(0),
                 error: None,
@@ -305,12 +316,13 @@ fn commit_power_off(
             schedule.phase = Phase::Waiting;
             return Ok(FireOutcome::Interrupted);
         }
-        schedule.phase = Phase::Committed;
+        schedule.phase = Phase::Committed {
+            release_at: Instant::now() + SHUTDOWN_GRACE,
+        };
     }
-    let result = execute();
-    let mut schedule = state.lock()?;
-    schedule.phase = Phase::Off;
-    if let Err(error) = result {
+    if let Err(error) = execute() {
+        let mut schedule = state.lock()?;
+        schedule.phase = Phase::Off;
         schedule.error = Some(error);
     }
     Ok(FireOutcome::Fired)
@@ -321,8 +333,8 @@ fn commit_power_off(
 fn step(app: &AppHandle) -> Result<Step, String> {
     let state = app.state::<QueueShutdownState>();
     let mut schedule = state.lock()?;
-    if schedule.phase == Phase::Off {
-        return Ok(Step::Idle);
+    if matches!(schedule.phase, Phase::Off | Phase::Committed { .. }) {
+        return Ok(schedule.tick(false, Instant::now()));
     }
     // A failed read keeps the machine on.
     let busy = is_busy(app).unwrap_or_else(|error| {
@@ -337,6 +349,7 @@ async fn evaluate(app: &AppHandle) {
     let outcome = tauri::async_runtime::spawn_blocking(move || step(&worker)).await;
     match outcome {
         Ok(Ok(Step::Idle)) => {}
+        Ok(Ok(Step::Expired)) => publish(app),
         Ok(Ok(Step::Started)) => {
             crate::application_log::state_change("queue_shutdown", "countdown started");
             notify_countdown(app);
@@ -553,7 +566,7 @@ mod tests {
             || false,
             || {
                 let mut schedule = state.lock().unwrap();
-                observed_committed = schedule.phase == Phase::Committed;
+                observed_committed = matches!(schedule.phase, Phase::Committed { .. });
                 disarm_rejected = schedule.disarm().is_err();
                 Ok(())
             },
@@ -562,7 +575,14 @@ mod tests {
         assert_eq!(outcome, FireOutcome::Fired);
         assert!(observed_committed);
         assert!(disarm_rejected);
-        assert_eq!(state.lock().unwrap().phase, Phase::Off);
+        let mut schedule = state.lock().unwrap();
+        assert!(schedule.arm(true).is_err());
+        assert_eq!(schedule.tick(false, Instant::now()), Step::Idle);
+        assert_eq!(
+            schedule.tick(false, Instant::now() + SHUTDOWN_GRACE),
+            Step::Expired
+        );
+        assert_eq!(schedule.phase, Phase::Off);
     }
 
     #[test]
@@ -592,6 +612,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome, FireOutcome::Fired);
+        assert!(reserve().is_err());
+        state
+            .lock()
+            .unwrap()
+            .tick(false, Instant::now() + SHUTDOWN_GRACE);
+        state.lock().unwrap().phase = Phase::Firing;
+        commit_power_off(&state, || false, || Err("simulated failure".into())).unwrap();
+        assert_eq!(state.lock().unwrap().phase, Phase::Off);
+        drop(reserve().unwrap());
 
         state.lock().unwrap().phase = Phase::Firing;
         let _reservation = reserve().unwrap();
