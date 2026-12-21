@@ -591,6 +591,7 @@ pub(crate) fn recover_profile_swaps(
 ) -> Result<usize, String> {
     let swaps = database.list_profile_swaps()?;
     let swap_count = swaps.len();
+    let mut first_error = None;
     for swap in swaps {
         let target_dir = paths.profile_dir(&swap.game_id, &swap.target_profile_id)?;
         let built_dir = paths.profile_dir(&swap.game_id, &swap.built_profile_id)?;
@@ -629,8 +630,14 @@ pub(crate) fn recover_profile_swaps(
                         target_dir.display()
                     ));
                 }
+                if let Err(error) =
+                    cleanup_staging_profile(database, &swap.built_profile_id, &built_dir)
+                {
+                    crate::application_log::failure("cleanup_staging_profile", &error);
+                    first_error.get_or_insert(error);
+                    continue;
+                }
                 database.delete_profile_swap(&swap.target_profile_id)?;
-                cleanup_staging_profile(database, &swap.built_profile_id, &built_dir);
             }
             crate::database::SwapPhase::Committed => match fs::remove_dir_all(&backup) {
                 Ok(()) => {
@@ -651,41 +658,55 @@ pub(crate) fn recover_profile_swaps(
     }
     let orphans = database.orphaned_staging_profiles()?;
     for (orphan, legacy) in &orphans {
-        let dir = paths.profile_dir(&orphan.game_id, &orphan.id)?;
-        if *legacy {
-            // Legacy rows cannot distinguish user imports from abandoned updates.
-            fs::create_dir_all(&dir)
-                .map_err(|error| format!("Cannot restore the profile folder: {error}"))?;
-            let name = unused_profile_name(&database.mod_profiles(&orphan.game_id)?, &orphan.name);
-            database.publish_profile(&orphan.id, &name)?;
-        } else {
-            cleanup_staging_profile(database, &orphan.id, &dir);
+        if let Err(error) = recover_orphan(database, paths, orphan, *legacy) {
+            crate::application_log::failure("recover_orphan_profile", &error);
+            first_error.get_or_insert(error);
         }
     }
-    Ok(swap_count + orphans.len())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(swap_count + orphans.len()),
+    }
+}
+
+fn recover_orphan(
+    database: &Database,
+    paths: &ModdingPaths,
+    orphan: &ModProfile,
+    legacy: bool,
+) -> Result<(), String> {
+    let dir = paths.profile_dir(&orphan.game_id, &orphan.id)?;
+    if !legacy {
+        return cleanup_staging_profile(database, &orphan.id, &dir);
+    }
+    // Legacy rows cannot distinguish user imports from abandoned updates.
+    fs::create_dir_all(&dir).map_err(|error| {
+        format!(
+            "Cannot restore the profile folder {}: {error}",
+            dir.display()
+        )
+    })?;
+    let name = unused_profile_name(&database.mod_profiles(&orphan.game_id)?, &orphan.name);
+    database.publish_profile(&orphan.id, &name)
 }
 
 fn cleanup_staging_profile(
     database: &crate::database::Database,
     profile_id: &str,
     directory: &std::path::Path,
-) {
+) -> Result<(), String> {
     if let Err(error) = fs::remove_dir_all(directory)
         && error.kind() != io::ErrorKind::NotFound
     {
-        crate::application_log::failure(
-            "remove_staging_profile_directory",
-            format!(
-                "Cannot remove staging folder {}: {error}",
-                directory.display()
-            ),
-        );
+        return Err(format!(
+            "Cannot remove staging folder {}: {error}",
+            directory.display()
+        ));
     }
-    if database.mod_profile(profile_id).ok().flatten().is_some()
-        && let Err(error) = database.delete_mod_profile(profile_id)
-    {
-        crate::application_log::failure("delete_staging_profile_record", &error);
+    if database.mod_profile(profile_id)?.is_some() {
+        database.delete_mod_profile(profile_id)?;
     }
+    Ok(())
 }
 
 fn with_restore_error(error: String, restored: io::Result<()>) -> String {
@@ -899,6 +920,31 @@ mod tests {
         recover_profile_swaps(db, &env.paths).unwrap();
         assert!(db.mod_profile(&hidden.id).unwrap().is_none());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn continues_after_orphan_failure() {
+        let env = Env::new();
+        let db = &env.database;
+        let stage = |name: &str| {
+            db.insert_mod_profile(&env.game_id, name, 0, Some(StagingKind::Import))
+                .unwrap()
+        };
+        let blocked = stage("Blocked");
+        let other = stage("Other");
+        db.with_connection(|connection| {
+            connection
+                .execute_batch(
+                    "CREATE TEMP TRIGGER block_delete BEFORE DELETE ON mod_profiles
+                 WHEN OLD.name = 'Blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(crate::database::database_error)
+        })
+        .unwrap();
+
+        assert!(recover_profile_swaps(db, &env.paths).is_err());
+        assert!(db.mod_profile(&blocked.id).unwrap().is_some());
+        assert!(db.mod_profile(&other.id).unwrap().is_none());
     }
 
     #[test]
