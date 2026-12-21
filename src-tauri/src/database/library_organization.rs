@@ -66,6 +66,13 @@ pub struct Collection {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CreatedCollection {
+    pub id: String,
+    pub organization: LibraryOrganization,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryOrganization {
     pub games: Vec<GameOrganization>,
     pub collections: Vec<Collection>,
@@ -162,9 +169,27 @@ impl Database {
     }
 
     pub fn create_collection(&self, name: &str) -> Result<LibraryOrganization, String> {
+        self.create_collection_with_games(name, &[])
+            .map(|created| created.organization)
+    }
+
+    /// Atomically creates a collection and optionally assigns `game_ids` to it.
+    pub fn create_collection_with_games(
+        &self,
+        name: &str,
+        game_ids: &[String],
+    ) -> Result<CreatedCollection, String> {
         let name = validate_collection_name(name)?;
+        let ids = if game_ids.is_empty() {
+            Vec::new()
+        } else {
+            parse_game_ids(game_ids)?
+        };
         self.with_connection(|connection| {
             let transaction = connection.unchecked_transaction().map_err(database_error)?;
+            if !ids.is_empty() {
+                require_games(&transaction, &ids)?;
+            }
             let count: i64 = transaction
                 .query_row("SELECT COUNT(*) FROM collections", [], |row| row.get(0))
                 .map_err(database_error)?;
@@ -174,15 +199,28 @@ impl Database {
                 ));
             }
             ensure_unique_name(&transaction, &name, None)?;
+            let id = Uuid::new_v4().to_string();
             transaction
                 .execute(
                     "INSERT INTO collections (id, name, position)
                      SELECT ?1, ?2, COALESCE(MAX(position) + 1, 0) FROM collections",
-                    params![Uuid::new_v4().to_string(), name],
+                    params![id, name],
                 )
                 .map_err(database_error)?;
+            for (position, game_id) in ids.iter().enumerate() {
+                transaction
+                    .execute(
+                        "INSERT INTO collection_games (collection_id, game_id, position)
+                         VALUES (?1, ?2, ?3)",
+                        params![id, game_id, position as i64],
+                    )
+                    .map_err(database_error)?;
+            }
             transaction.commit().map_err(database_error)?;
-            load_organization(connection)
+            Ok(CreatedCollection {
+                id,
+                organization: load_organization(connection)?,
+            })
         })
     }
 

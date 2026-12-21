@@ -39,13 +39,10 @@ export function setCollections(gameIds: string[], collectionIds: string[]): Prom
   return apply(setGamesCollections(gameIds, collectionIds));
 }
 
-/** Creates a collection and returns its ID. */
-export async function addCollection(name: string): Promise<string> {
-  const before = new Set(get(libraryOrganization).data.collections.map((collection) => collection.id));
-  const next = await createCollection(name);
-  libraryOrganization.set(next);
-  const created = next.collections.find((collection) => !before.has(collection.id));
-  if (created === undefined) throw new Error("The new collection was not returned");
+/** Creates a collection (optionally assigning games atomically) and returns its ID. */
+export async function addCollection(name: string, gameIds: string[] = []): Promise<string> {
+  const created = await createCollection(name, gameIds);
+  libraryOrganization.set(created.organization);
   return created.id;
 }
 

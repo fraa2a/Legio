@@ -24,18 +24,18 @@
 
   const draftBytes = $derived(limitDraft ?? $bandwidthLimit.data);
   const draftChanged = $derived(limitDraft !== null && draftBytes !== $bandwidthLimit.data);
-  const thumbBytes = $derived(limitDraft ?? stopBytes(nearestStop($bandwidthLimit.data)));
-  const limitText = $derived(thumbBytes === 0 ? "" : formatMegabytes(thumbBytes));
-  const limitLabel = $derived(thumbBytes === 0 ? t("Senza limite", $language) : t("{0} MB/s", $language, [formatMegabytes(thumbBytes)]));
+  const limitText = $derived(draftBytes === 0 ? "" : formatMegabytes(draftBytes));
+  const limitLabel = $derived(draftBytes === 0 ? t("Senza limite", $language) : t("{0} MB/s", $language, [formatMegabytes(draftBytes)]));
 
   const autosave = createAutosave({
     due: () => draftChanged && !savingLimit && draftBytes !== failedLimit,
     save: () => applyLimit(),
     finalSave: () => {
-      const bytes = draftBytes;
-      const changed = draftChanged;
+      const pendingBytes = typedLimit === null ? null : parseMegabytes(typedLimit);
+      const bytes = pendingBytes ?? draftBytes;
+      const hadDraft = pendingBytes !== null || limitDraft !== null;
       return async () => {
-        if (changed && bytes !== failedLimit && bytes !== $bandwidthLimit.data) await applyLimit(bytes);
+        if (hadDraft && bytes !== failedLimit && bytes !== $bandwidthLimit.data) await applyLimit(bytes);
       };
     },
   });

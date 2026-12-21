@@ -90,7 +90,7 @@ export function formatEta(seconds: number | null): string {
 }
 
 export function downloadBytes(jobs: DownloadJob[]): number {
-  return jobs.reduce((total, job) => total + job.sizeBytes, 0);
+  return jobs.reduce((total, job) => total + Math.max(0, job.sizeBytes - job.downloadedBytes), 0);
 }
 
 export function activeSpeed(jobs: DownloadJob[]): number {

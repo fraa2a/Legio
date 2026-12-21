@@ -224,11 +224,13 @@ pub(crate) fn forecast(
         volumes[0].2 = volumes[0]
             .2
             .saturating_add(reservation.demand.downloads.estimate);
-        let target = volumes
+        if let Some(target) = volumes
             .iter_mut()
-            .find(|(volume, _, _)| same_volume(volume, &reservation.library));
-        if let Some(target) = target {
+            .find(|(volume, _, _)| same_volume(volume, &reservation.library))
+        {
             target.2 = target.2.saturating_add(reservation.demand.library.estimate);
+        } else if size_bytes == Some(0) {
+            volumes.push((&reservation.library, None, reservation.demand.library.estimate));
         }
     }
     let volumes: Vec<VolumeSpace> = volumes

@@ -23,6 +23,11 @@ export interface LibraryOrganization {
   collections: Collection[];
 }
 
+export interface CreatedCollection {
+  id: string;
+  organization: LibraryOrganization;
+}
+
 export const maxCollectionNameLength = contract.limits.collectionNameChars;
 
 export function getLibraryOrganization(): Promise<LibraryOrganization> {
@@ -41,8 +46,8 @@ export function setGamesCollections(gameIds: string[], collectionIds: string[]):
   return invoke<LibraryOrganization>("set_games_collections", { gameIds, collectionIds });
 }
 
-export function createCollection(name: string): Promise<LibraryOrganization> {
-  return invoke<LibraryOrganization>("create_collection", { name });
+export function createCollection(name: string, gameIds: string[] = []): Promise<CreatedCollection> {
+  return invoke<CreatedCollection>("create_collection", { name, gameIds });
 }
 
 export function renameCollection(id: string, name: string): Promise<LibraryOrganization> {

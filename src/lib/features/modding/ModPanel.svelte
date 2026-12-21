@@ -62,11 +62,16 @@
     strip.scrollLeft += event.deltaY;
   }
 
-  async function show(key: string | null): Promise<void> {
+  async function focusTabButton(key: string | null): Promise<void> {
     if (key === null) return;
-    onChange(focusModTab(tabs, key));
     await tick();
     document.getElementById(`mod-tab-${key}`)?.focus();
+  }
+
+  function show(key: string | null): void {
+    if (key === null) return;
+    onChange(focusModTab(tabs, key));
+    void focusTabButton(key);
   }
 
   function onKeydown(event: KeyboardEvent, key: string): void {
@@ -77,12 +82,12 @@
             : undefined;
     if (target !== undefined) {
       event.preventDefault();
-      void show(target);
+      show(target);
     } else if (event.key === "Delete") {
       event.preventDefault();
       const next = closeModTab(tabs, key);
       onChange(next);
-      void show(next.active);
+      void focusTabButton(next.active);
     }
   }
 </script>

@@ -2,7 +2,8 @@ use tauri::{AppHandle, Manager, State};
 
 use super::run_blocking;
 use crate::database::{
-    self, CreateGameInput, DatabaseState, Game, LibraryOrganization, PlayStatus, UpdateGameInput,
+    self, CreateGameInput, CreatedCollection, DatabaseState, Game, LibraryOrganization, PlayStatus,
+    UpdateGameInput,
 };
 use crate::game_lifecycle::GameLaunchManager;
 
@@ -37,11 +38,11 @@ pub async fn set_game_hidden(
     .await
 }
 
-async fn organize_library(
+async fn organize_library<T: Send + 'static>(
     state: State<'_, DatabaseState>,
     context: &'static str,
-    operation: impl FnOnce(&database::Database) -> Result<LibraryOrganization, String> + Send + 'static,
-) -> Result<LibraryOrganization, String> {
+    operation: impl FnOnce(&database::Database) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let database = state.shared_database()?;
     let result = run_blocking("Library organization", move || operation(&database)).await;
     if let Err(error) = &result {
@@ -100,9 +101,11 @@ pub async fn set_games_collections(
 pub async fn create_collection(
     state: State<'_, DatabaseState>,
     name: String,
-) -> Result<LibraryOrganization, String> {
+    game_ids: Option<Vec<String>>,
+) -> Result<CreatedCollection, String> {
+    let game_ids = game_ids.unwrap_or_default();
     organize_library(state, "library_collection_create", move |database| {
-        database.create_collection(&name)
+        database.create_collection_with_games(&name, &game_ids)
     })
     .await
 }

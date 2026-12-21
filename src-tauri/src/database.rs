@@ -9,7 +9,7 @@ mod sessions;
 mod settings;
 pub(crate) use games::{GAME_COLUMNS, game_from_row, required_name};
 pub(crate) use launch_profiles::{LaunchOverrides, LaunchProfiles};
-pub(crate) use library_organization::{LibraryOrganization, PlayStatus};
+pub(crate) use library_organization::{CreatedCollection, LibraryOrganization, PlayStatus};
 use migrations::migrate;
 pub(crate) use modding::{GameModding, MAX_PROFILE_NAME_CHARS, ModProfile, ProfileMod, SwapPhase};
 pub(crate) use sessions::GameSession;

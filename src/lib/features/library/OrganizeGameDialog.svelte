@@ -41,9 +41,8 @@
 
   function create(): Promise<void> {
     return run(async () => {
-      const id = await addCollection(newName);
+      await addCollection(newName, gameIds);
       newName = "";
-      await setCollections(gameIds, [...selected, id]);
     });
   }
 </script>
