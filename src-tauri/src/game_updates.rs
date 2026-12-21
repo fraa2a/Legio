@@ -556,6 +556,31 @@ mod tests {
         assert!(!part.exists());
         fail();
         assert_eq!(enqueue(&database, &queue, &game, false, true).unwrap(), new);
+        let stage = queue.directory().unwrap().join(format!("{new}.stage"));
+        std::fs::create_dir(&stage).unwrap();
+        database.with_connection(|c| {
+            c.execute("UPDATE downloads SET status='staged', error='rollback', release_version='1.5', staged_path=?1", [stage.to_string_lossy()]).map_err(database_error)?;
+            c.execute("INSERT INTO game_update_journals (job_id,game_id,target,backup,manifest) VALUES (?1,?2,'target','backup','{}')", params![new,game]).map_err(database_error)?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(
+            enqueue(&database, &queue, &game, false, false).unwrap(),
+            new
+        );
+        assert!(crate::download_queue::remove_entry(&queue, &database, &new).is_err());
+        assert!(stage.exists());
+        database
+            .with_connection(|c| {
+                c.execute("DELETE FROM game_update_journals WHERE job_id=?1", [&new])
+                    .map_err(database_error)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(
+            enqueue(&database, &queue, &game, false, false).unwrap(),
+            new
+        );
+        assert!(!stage.exists());
         drop(database);
         std::fs::remove_dir_all(root).unwrap();
     }

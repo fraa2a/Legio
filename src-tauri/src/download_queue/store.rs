@@ -77,7 +77,7 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadJob> {
             .transpose()?,
         // Rows cannot see staging tasks or runtime attempt ids; `list_downloads` adds them.
         attempt_id: 0,
-        actions: DownloadActions::new(status, error.is_some(), false),
+        actions: DownloadActions::new(status, error.is_some(), row.get(19)?),
         status,
         error,
         updated_at,
@@ -95,7 +95,8 @@ pub(super) fn list(database: &Database) -> Result<Vec<DownloadJob>, String> {
         let mut statement = connection
             .prepare(
                 "SELECT id, steam_app_id, name, release_version, size_bytes, downloaded_bytes,
-                    speed_bps, eta_seconds, status, error, sha256, url, updated_at, target_game_id, pause_reason, automatic_update, source_id, source_entry_id, mirror_plan
+                    speed_bps, eta_seconds, status, error, sha256, url, updated_at, target_game_id, pause_reason, automatic_update, source_id, source_entry_id, mirror_plan,
+                    EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = downloads.id)
                  FROM downloads ORDER BY queue_position, created_at, id",
             )
             .map_err(database_error)?;
@@ -181,16 +182,17 @@ pub(super) fn status(database: &Database, id: &str) -> Result<DownloadStatus, St
     })
 }
 
-pub(super) fn status_and_error(
+pub(super) fn removal_state(
     database: &Database,
     id: &str,
-) -> Result<(DownloadStatus, bool), String> {
+) -> Result<(DownloadStatus, bool, bool), String> {
     database.with_connection(|connection| {
         connection
             .query_row(
-                "SELECT status, error IS NOT NULL FROM downloads WHERE id = ?1",
+                "SELECT status, error IS NOT NULL, EXISTS(SELECT 1 FROM game_update_journals WHERE job_id = ?1)
+                 FROM downloads WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(database_error)
     })
@@ -812,7 +814,7 @@ pub(crate) fn can_replace_update(
     let failed = status == DownloadStatus::Failed
         || (has_error && matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged));
     let processing = queue.is_processing(id)?;
-    Ok(eligible && failed && !processing && super::is_removable(status, has_error, processing))
+    Ok(eligible && failed && super::is_removable(status, has_error, processing))
 }
 
 /// Whether any job can be paused, and whether any was paused by the user.

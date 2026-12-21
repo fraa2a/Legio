@@ -163,6 +163,7 @@ fn refuses_to_remove_an_entry_that_can_still_progress() {
 
 #[test]
 fn job_actions_follow_the_command_rules() {
+    use crate::download_queue::DownloadActions;
     use DownloadStatus::*;
     let actions = |status, error, processing| {
         let DownloadActions {
@@ -217,6 +218,10 @@ fn job_actions_follow_the_command_rules() {
     );
     assert_eq!(
         actions(Staged, true, false),
+        [false, false, true, false, true, false]
+    );
+    assert_eq!(
+        actions(Staged, true, true),
         [false, false, true, false, false, false]
     );
     assert_eq!(

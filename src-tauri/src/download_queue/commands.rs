@@ -3,8 +3,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use uuid::Uuid;
 
 use super::{
-    DownloadActions, DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload,
-    enqueue,
+    DownloadJob, DownloadOffer, DownloadQueueState, DownloadStatus, NewDownload, enqueue,
     files::{PartFiles, remove_cancelled_files, remove_part_files, remove_partial},
     has_unfinished_work, kick, store,
     store::{change_status, list, status},
@@ -33,11 +32,7 @@ pub async fn list_downloads(app: AppHandle) -> Result<DownloadQueueSnapshot, Str
         let database = database.database()?;
         let mut jobs = list(database)?;
         for job in &mut jobs {
-            job.actions = DownloadActions::new(
-                job.status,
-                job.error.is_some(),
-                queue.is_processing(&job.id)?,
-            );
+            job.actions.remove &= !queue.is_processing(&job.id)?;
         }
         queue.apply_attempt_ids(&mut jobs)?;
         Ok(DownloadQueueSnapshot {
@@ -360,11 +355,11 @@ const REMOVABLE: [DownloadStatus; 3] = [
     DownloadStatus::Installed,
 ];
 
-/// A downloaded job whose staging failed before it started is no longer
-/// scheduled, so it is removable once no staging task still holds it.
-pub(super) fn is_removable(status: DownloadStatus, has_error: bool, processing: bool) -> bool {
-    REMOVABLE.contains(&status)
-        || (status == DownloadStatus::Downloaded && has_error && !processing)
+/// A staging task or an update journal still needs the job's files.
+pub(super) fn is_removable(status: DownloadStatus, has_error: bool, blocked: bool) -> bool {
+    !blocked
+        && (REMOVABLE.contains(&status)
+            || (matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged) && has_error))
 }
 
 pub(crate) fn remove_entry(
@@ -375,8 +370,8 @@ pub(crate) fn remove_entry(
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (status, has_error) = store::status_and_error(database, &id)?;
-    if !is_removable(status, has_error, queue.is_processing(&id)?) {
+    let (status, has_error, journal) = store::removal_state(database, &id)?;
+    if !is_removable(status, has_error, journal || queue.is_processing(&id)?) {
         return Err(format!("Cannot remove a {status} download"));
     }
     // Files are removed before the row so a cleanup failure keeps the entry and
@@ -397,6 +392,8 @@ pub(crate) fn remove_entry(
 pub async fn remove_download(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
     run_blocking("Remove", move || {
+        let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+        let _operation = manager.operation()?;
         remove_entry(
             &app.state::<DownloadQueueState>(),
             app.state::<DatabaseState>().database()?,
