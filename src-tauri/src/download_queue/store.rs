@@ -791,6 +791,30 @@ pub(crate) fn open_update(database: &Database, game_id: &str) -> Result<Option<S
     })
 }
 
+pub(crate) fn can_replace_update(
+    database: &Database,
+    queue: &super::DownloadQueueState,
+    id: &str,
+    version: &str,
+) -> Result<bool, String> {
+    let (status, has_error, eligible): (DownloadStatus, bool, bool) =
+        database.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT status, error IS NOT NULL, release_version <> ?2
+                     AND NOT EXISTS (SELECT 1 FROM game_update_journals WHERE job_id = ?1)
+                     FROM downloads WHERE id = ?1",
+                    params![id, version],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(database_error)
+        })?;
+    let failed = status == DownloadStatus::Failed
+        || (has_error && matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged));
+    let processing = queue.is_processing(id)?;
+    Ok(eligible && failed && !processing && super::is_removable(status, has_error, processing))
+}
+
 /// Whether any job can be paused, and whether any was paused by the user.
 pub(crate) fn pause_overview(database: &Database) -> Result<(bool, bool), String> {
     database.with_connection(|connection| {

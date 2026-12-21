@@ -3,6 +3,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::database::{Database, DatabaseState, database_error};
+use crate::download_queue::{DownloadQueueState, store};
 use crate::legio_source::{Manifest, SourceEntry};
 use crate::source_catalog::SourceCatalog;
 use std::{collections::HashMap, sync::Arc};
@@ -176,6 +177,7 @@ pub(crate) async fn list_game_updates(app: AppHandle) -> Result<Vec<GameUpdate>,
 
 pub(crate) fn enqueue(
     database: &Database,
+    queue: &DownloadQueueState,
     game_id: &str,
     accept_unverified: bool,
     automatic: bool,
@@ -185,11 +187,19 @@ pub(crate) fn enqueue(
         .into_iter()
         .find(|entry| entry.game_id == game_id)
         .ok_or("No update is available for this game")?;
-    enqueue_update(database, &update, &origins, accept_unverified, automatic)
+    enqueue_update(
+        database,
+        queue,
+        &update,
+        &origins,
+        accept_unverified,
+        automatic,
+    )
 }
 
 fn enqueue_update(
     database: &Database,
+    queue: &DownloadQueueState,
     update: &GameUpdate,
     origins: &[Origin],
     accept_unverified: bool,
@@ -202,9 +212,11 @@ fn enqueue_update(
     if !update.verified && !accept_unverified {
         return Err("Confirm the unverified update before downloading".to_owned());
     }
-    let existing = crate::download_queue::store::open_update(database, game_id)?;
-    if let Some(id) = existing {
-        return Ok(id);
+    let existing = store::open_update(database, game_id)?;
+    if let Some(id) = &existing
+        && !store::can_replace_update(database, queue, id, &update.version)?
+    {
+        return Ok(id.clone());
     }
     let origin = origins
         .iter()
@@ -221,11 +233,27 @@ fn enqueue_update(
         origins,
         update.steam_app_id,
         &entry.download.url,
-        &entry.release.version,
+        &update.version,
         Some(&update.source_id),
         Some(&update.entry_id),
         accept_unverified,
     )?;
+    if let Some(id) = existing {
+        // Enqueue also requires a usable size, which may only be in the link cache.
+        let published = entry.download.size_bytes;
+        let size = crate::link_check::cached_size(
+            database,
+            &entry.download.url,
+            crate::download_resolver::PlainHttp::for_hash(offer.sha256()),
+        )?
+        .or(published)
+        .filter(|size| *size > 0)
+        .ok_or("The host did not provide a download size")?;
+        if i64::try_from(size.max(published.unwrap_or_default())).is_err() {
+            return Err("Download size exceeds local storage limits".into());
+        }
+        crate::download_queue::remove_entry(queue, database, &id)?;
+    }
     let job = crate::download_queue::enqueue(
         database,
         crate::download_queue::NewDownload {
@@ -251,7 +279,13 @@ pub(crate) async fn queue_game_update(
         manager.require_idle(&game_id)?;
         let state = app.state::<DatabaseState>();
         let database = state.database()?;
-        let id = enqueue(database, &game_id, accept_unverified, false)?;
+        let id = enqueue(
+            database,
+            &app.state::<DownloadQueueState>(),
+            &game_id,
+            accept_unverified,
+            false,
+        )?;
         crate::download_policy::manual_start(database, &manager, &id)?;
         Ok::<_, String>(id)
     })
@@ -276,7 +310,7 @@ fn attempt_automatic_updates<T>(
     has_work
 }
 
-pub(crate) fn queue_automatic(database: &Database) -> Result<bool, String> {
+fn queue_automatic(database: &Database, queue: &DownloadQueueState) -> Result<bool, String> {
     if !database.settings()?.automatic_game_updates {
         return Ok(false);
     }
@@ -289,7 +323,15 @@ pub(crate) fn queue_automatic(database: &Database) -> Result<bool, String> {
     Ok(attempt_automatic_updates(
         candidates,
         |update| {
-            enqueue_update(database, update, &origins, update.accepted_unverified, true).map(|_| ())
+            enqueue_update(
+                database,
+                queue,
+                update,
+                &origins,
+                update.accepted_unverified,
+                true,
+            )
+            .map(|_| ())
         },
         |error| crate::application_log::failure("queue_automatic_game_update", error),
     ))
@@ -363,13 +405,20 @@ fn backfill_in(database: &Database, origins: &[Origin]) -> Result<(), String> {
     Ok(())
 }
 
+fn queue_automatic_updates(app: &AppHandle) -> Result<bool, String> {
+    let manager = app.state::<crate::game_lifecycle::GameLaunchManager>();
+    let _operation = manager.operation()?;
+    queue_automatic(
+        app.state::<DatabaseState>().database()?,
+        &app.state::<DownloadQueueState>(),
+    )
+}
+
 pub(crate) fn schedule(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let worker = app.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            queue_automatic(worker.state::<DatabaseState>().database()?)
-        })
-        .await;
+        let result =
+            tauri::async_runtime::spawn_blocking(move || queue_automatic_updates(&worker)).await;
         match result {
             Ok(Ok(true)) => crate::download_queue::kick(app),
             Ok(Ok(false)) => {}
@@ -412,10 +461,9 @@ pub(crate) fn start(app: AppHandle) {
                 crate::application_log::failure("publish_game_updates", error);
             }
             let worker = app.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                queue_automatic(worker.state::<DatabaseState>().database()?)
-            })
-            .await;
+            let result =
+                tauri::async_runtime::spawn_blocking(move || queue_automatic_updates(&worker))
+                    .await;
             match result {
                 Ok(Ok(true)) => crate::download_queue::kick(app.clone()),
                 Ok(Ok(false)) => {}
@@ -452,8 +500,7 @@ mod tests {
         assert_eq!(failures, ["candidate unavailable"]);
     }
 
-    #[test]
-    fn variant_updates_keep_provenance_without_download_history() {
+    fn update_fixture() -> (std::path::PathBuf, Database, String, serde_json::Value) {
         let root =
             std::env::temp_dir().join(format!("legio-update-origin-{}", uuid::Uuid::new_v4()));
         let database = Database::open(&root).unwrap();
@@ -469,12 +516,60 @@ mod tests {
             c.execute("INSERT INTO game_source_installs (game_id,source_id,entry_id,installed_version) VALUES (?1,'source','portal-onlinefix','1')", [&game.id]).map_err(database_error)?;
             Ok(())
         }).unwrap();
+        (root, database, game.id, manifest)
+    }
+
+    #[test]
+    fn replaces_only_failed_older_updates() {
+        let (root, database, game, _) = update_fixture();
+        let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        store::TestDownload::new(&old, crate::download_queue::DownloadStatus::Paused)
+            .app(400)
+            .version("1.5")
+            .update_of(&game)
+            .insert(&database)
+            .unwrap();
+        let part = queue.directory().unwrap().join(format!("{old}.part"));
+        std::fs::write(&part, b"partial").unwrap();
+        assert_eq!(
+            enqueue(&database, &queue, &game, false, false).unwrap(),
+            old
+        );
+        assert!(part.exists());
+        let fail = || {
+            database
+                .with_connection(|c| {
+                    c.execute("UPDATE downloads SET status = 'failed'", [])
+                        .map_err(database_error)?;
+                    Ok(())
+                })
+                .unwrap()
+        };
+        fail();
+        let new = enqueue(&database, &queue, &game, false, true).unwrap();
+        assert_ne!(new, old);
+        let queued =
+            store::ids_with_status(&database, crate::download_queue::DownloadStatus::Queued)
+                .unwrap();
+        assert_eq!(queued, [new.as_str()]);
+        assert!(!part.exists());
+        fail();
+        assert_eq!(enqueue(&database, &queue, &game, false, true).unwrap(), new);
+        drop(database);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn variant_updates_keep_provenance_without_download_history() {
+        let (root, database, game, manifest) = update_fixture();
         let updates = list(&database).unwrap();
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].installed_version, "1");
         assert_eq!(updates[0].version, "2");
-        assert_eq!(updates[0].game_id, game.id);
-        queue_automatic(&database).unwrap();
+        assert_eq!(updates[0].game_id, game);
+        let queue = DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
+        queue_automatic(&database, &queue).unwrap();
         let count = || {
             database
                 .with_connection(|c| {
@@ -489,8 +584,8 @@ mod tests {
         let mut settings = database.settings().unwrap();
         settings.automatic_game_updates = true;
         database.save_settings(settings).unwrap();
-        queue_automatic(&database).unwrap();
-        queue_automatic(&database).unwrap();
+        queue_automatic(&database, &queue).unwrap();
+        queue_automatic(&database, &queue).unwrap();
         assert_eq!(count(), 1);
         let queued = database
             .with_connection(|connection| {
@@ -510,7 +605,7 @@ mod tests {
                     .map_err(database_error)
             })
             .unwrap();
-        assert_eq!(queued.0, game.id);
+        assert_eq!(queued.0, game);
         assert_eq!(
             (queued.1.as_str(), queued.2.as_str(), queued.3.as_str()),
             ("source", "portal-onlinefix", "2")

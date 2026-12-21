@@ -367,7 +367,11 @@ pub(super) fn is_removable(status: DownloadStatus, has_error: bool, processing: 
         || (status == DownloadStatus::Downloaded && has_error && !processing)
 }
 
-fn remove_entry(queue: &DownloadQueueState, database: &Database, id: &str) -> Result<(), String> {
+pub(crate) fn remove_entry(
+    queue: &DownloadQueueState,
+    database: &Database,
+    id: &str,
+) -> Result<(), String> {
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
