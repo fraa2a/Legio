@@ -189,11 +189,16 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
 }
 
 pub(super) fn status(database: &Database, id: &str) -> Result<DownloadStatus, String> {
+    find_status(database, id)?.ok_or_else(|| "Download was not found".to_owned())
+}
+
+pub(super) fn find_status(database: &Database, id: &str) -> Result<Option<DownloadStatus>, String> {
     database.with_connection(|connection| {
         connection
             .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
                 row.get(0)
             })
+            .optional()
             .map_err(database_error)
     })
 }
@@ -466,7 +471,11 @@ pub(super) fn save_mirror_state(
 }
 
 /// Starts every link of a failed job's mirror plan again.
-pub(super) fn restart_mirror_plan(database: &Database, id: &str) -> Result<(), String> {
+pub(super) fn restart_mirror_plan(
+    database: &Database,
+    id: &str,
+    reset: bool,
+) -> Result<(), String> {
     database.with_connection(|connection| {
         let stored: Option<String> = connection
             .query_row(
@@ -475,16 +484,21 @@ pub(super) fn restart_mirror_plan(database: &Database, id: &str) -> Result<(), S
                 |row| row.get(0),
             )
             .map_err(database_error)?;
-        if let Some(stored) = stored {
-            let mut plan = MirrorPlan::load(&stored)?;
+        let mut plan = stored.as_deref().map(MirrorPlan::load).transpose()?;
+        if let Some(plan) = &mut plan {
             plan.restart();
-            connection
-                .execute(
-                    "UPDATE downloads SET mirror_plan = ?2 WHERE id = ?1",
-                    params![id, plan.save()?],
-                )
-                .map_err(database_error)?;
+            if reset {
+                plan.parts = None;
+            }
         }
+        connection
+            .execute(
+                "UPDATE downloads SET mirror_plan = ?2,
+             downloaded_bytes = CASE WHEN ?3 THEN 0 ELSE downloaded_bytes END,
+             etag = CASE WHEN ?3 THEN NULL ELSE etag END WHERE id = ?1",
+                params![id, plan.as_ref().map(MirrorPlan::save).transpose()?, reset],
+            )
+            .map_err(database_error)?;
         Ok(())
     })
 }
@@ -908,12 +922,12 @@ pub(super) fn delete(database: &Database, id: &str) -> Result<(), String> {
 /// Rewrites the queue order; every listed job must be in one of `allowed`.
 pub(super) fn reorder(
     database: &Database,
-    ids: &[String],
+    requested: &[String],
     allowed: &[DownloadStatus],
 ) -> Result<(), String> {
     database.with_connection(|connection| {
         let transaction = connection.unchecked_transaction().map_err(database_error)?;
-        for id in ids {
+        for id in requested {
             let status: Option<DownloadStatus> = transaction
                 .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
                     row.get(0)
@@ -927,7 +941,21 @@ pub(super) fn reorder(
                 return Err(format!("Cannot reorder a {status} download"));
             }
         }
-        for (index, id) in ids.iter().enumerate() {
+        // Only replace the requested slots, including when old positions tie.
+        let mut order = ids(
+            &transaction,
+            "SELECT id FROM downloads ORDER BY queue_position, created_at, id",
+            [],
+        )?;
+        let mut replacements = requested.iter();
+        for id in &mut order {
+            if requested.contains(id)
+                && let Some(next) = replacements.next()
+            {
+                id.clone_from(next);
+            }
+        }
+        for (index, id) in order.iter().enumerate() {
             let position =
                 i64::try_from(index).map_err(|_| "The queue is too long to reorder".to_owned())?;
             transaction
@@ -1153,13 +1181,71 @@ pub(crate) fn restore_staged(database: &Database, id: &str, error: &str) -> Resu
     })
 }
 
+pub(crate) const STAGE_CLEANUP: &str = "Staging cleanup";
+pub(crate) const METADATA_CLEANUP: &str = "Install metadata cleanup";
+pub(crate) const BACKUP_CLEANUP: &str = "Update backup cleanup";
+
+/// One line per warning lets startup retire only the cleanup warning.
+pub(crate) fn install_warning(database: &Database, id: &str, step: &str, error: &str) {
+    let message = format!(
+        "{step}: {}",
+        error.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    crate::application_log::failure("install_warning", &message);
+    if let Err(error) = database.with_connection(|connection| {
+        connection.execute(
+            "UPDATE downloads SET error = COALESCE(error || char(10), '') || ?2, updated_at = ?3
+             WHERE id = ?1 AND status = ?4 AND instr(char(10) || COALESCE(error, '') || char(10), char(10) || ?2 || char(10)) = 0",
+            params![id, message, now_seconds()?, DownloadStatus::Installed],
+        ).map_err(database_error)?;
+        Ok(())
+    }) {
+        crate::application_log::failure("save_install_warning", error);
+    }
+}
+
+/// The job's warnings without the lines of `step`.
+fn warnings_without(connection: &Connection, id: &str, step: &str) -> Result<String, String> {
+    let warning: Option<String> = connection
+        .query_row("SELECT error FROM downloads WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .map_err(database_error)?;
+    let prefix = format!("{step}: ");
+    Ok(warning
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with(&prefix))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Retires the warning of a step that has since succeeded.
+pub(crate) fn clear_install_warning(database: &Database, id: &str, step: &str) {
+    if let Err(error) = database.with_connection(|connection| {
+        let remaining = warnings_without(connection, id, step)?;
+        connection
+            .execute(
+                "UPDATE downloads SET error = NULLIF(?2, ''), updated_at = ?3
+                 WHERE id = ?1 AND status = ?4 AND error IS NOT NULLIF(?2, '')",
+                params![id, remaining, now_seconds()?, DownloadStatus::Installed],
+            )
+            .map_err(database_error)?;
+        Ok(())
+    }) {
+        crate::application_log::failure("clear_install_warning", error);
+    }
+}
+
 /// Forgets the staged files of an installed job once they are removed.
 pub(crate) fn finish_stage_cleanup(database: &Database, id: &str) -> Result<(), String> {
     database.with_connection(|connection| {
+        let remaining = warnings_without(connection, id, STAGE_CLEANUP)?;
         connection
             .execute(
-                "UPDATE downloads SET staged_path = NULL, error = NULL, updated_at = ?2 WHERE id = ?1 AND status = ?3",
-                params![id, now_seconds()?, DownloadStatus::Installed],
+                "UPDATE downloads SET staged_path = NULL, error = NULLIF(?4, ''), updated_at = ?2 WHERE id = ?1 AND status = ?3",
+                params![id, now_seconds()?, DownloadStatus::Installed, remaining],
             )
             .map_err(database_error)?;
         Ok(())

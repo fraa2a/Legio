@@ -6,6 +6,7 @@
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
+  import DownloadDetailsDialog from "./DownloadDetailsDialog.svelte";
   import { progressOf, statusBadge, statusTone } from "./downloads-model";
 
   let {
@@ -22,6 +23,8 @@
     onRemove: (job: DownloadJob) => void;
   } = $props();
 
+  let warning = $state<{ name: string; detail: string } | null>(null);
+
   function completedOn(job: DownloadJob): string {
     return formatDate(job.updatedAt * 1000, $language, { day: "numeric", month: "short", year: "numeric" });
   }
@@ -36,6 +39,10 @@
         <div class="flex flex-wrap items-center gap-2">
           <p class="min-w-0 truncate font-medium text-legio-fg">{job.name}</p>
           <Badge tone={statusTone(job.status)} title={statusBadge(job.status, $language)} />
+          {#if job.status === "installed" && job.error}
+            {@const detail = job.error}
+            <Button label={t("Dettagli", $language)} variant="link" size="sm" onClick={() => warning = { name: job.name, detail }} />
+          {/if}
         </div>
         <p class="mt-0.5 truncate text-xs text-legio-fg-muted">
           {t("Versione {0}", $language, [job.releaseVersion])} · {formatBytes(job.sizeBytes, $language)} · {completedOn(job)}
@@ -71,3 +78,13 @@
     </li>
   {/each}
 </ul>
+
+{#if warning !== null}
+  {@const selected = warning}
+  <DownloadDetailsDialog
+    title={t("{0} installato con un avviso.", $language, [selected.name])}
+    detail={selected.detail}
+    copyLabel={t("Copia l'avviso", $language)}
+    onClose={() => warning = null}
+  />
+{/if}

@@ -96,7 +96,7 @@ pub(super) fn stage_one(
     }
 }
 
-struct ProcessingReservation {
+pub(super) struct ProcessingReservation {
     ids: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     id: String,
 }
@@ -107,6 +107,24 @@ impl Drop for ProcessingReservation {
             // Removing this entry is safe even after a panic poisoned the lock; keeping it would block the item forever.
             .unwrap_or_else(|error| error.into_inner())
             .remove(&self.id);
+    }
+}
+
+impl DownloadQueueState {
+    /// Marks the job as installing until the reservation drops. `None` when it already is.
+    pub(super) fn reserve_processing(
+        &self,
+        id: &str,
+    ) -> Result<Option<ProcessingReservation>, String> {
+        let inserted = self
+            .processing
+            .lock()
+            .map_err(|_| "Processing lock was poisoned".to_owned())?
+            .insert(id.to_owned());
+        Ok(inserted.then(|| ProcessingReservation {
+            ids: self.processing.clone(),
+            id: id.to_owned(),
+        }))
     }
 }
 
@@ -164,24 +182,45 @@ fn measure<T>(elapsed: &mut Duration, run: impl FnOnce() -> T) -> T {
     result
 }
 
-fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let queue = app.state::<DownloadQueueState>();
-    let Ok(mut processing) = queue.processing.lock() else {
-        crate::application_log::failure("schedule_installation", "Processing lock was poisoned");
-        return;
-    };
-    if !processing.insert(id.to_owned()) {
-        return;
+pub(super) fn complete_install<R: Runtime>(
+    app: &AppHandle<R>,
+    database: &Database,
+    root: &std::path::Path,
+    job_id: &str,
+    game_id: &str,
+    published: Option<&crate::game_library::PublishedRoot>,
+) -> Duration {
+    crate::disk_usage::invalidate(app, game_id);
+    let started = Instant::now();
+    crate::game_library::sync_storage(database, root, published);
+    let elapsed = started.elapsed();
+    if let Err(error) = finalize_install::create_install_shortcut(app, database, game_id) {
+        store::install_warning(database, job_id, "Application menu shortcut", &error);
     }
-    let reservation = ProcessingReservation {
-        ids: queue.processing.clone(),
-        id: id.to_owned(),
+    match completion_notification(database, job_id) {
+        Ok(Some((title, name))) => {
+            if let Err(error) = app.notification().builder().title(title).body(name).show() {
+                crate::application_log::failure("show_download_notification", error);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => crate::application_log::failure("read_download_notification", error),
+    }
+    elapsed
+}
+
+fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    let reservation = match app.state::<DownloadQueueState>().reserve_processing(id) {
+        Ok(Some(reservation)) => reservation,
+        Ok(None) => return,
+        Err(error) => {
+            crate::application_log::failure("schedule_installation", error);
+            return;
+        }
     };
-    drop(processing);
     let app = app.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
-        let _reservation = reservation;
         let queue = app.state::<DownloadQueueState>();
         let started = Instant::now();
         let _staging = queue.staging.lock().await;
@@ -225,26 +264,14 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             let (game_id, published) = measure(&mut timings.finalize, || {
                 finalize_install::automatic(database, &root, &job_id)
             })?;
-            crate::disk_usage::invalidate(&worker, &game_id);
-            measure(&mut timings.sync_storage, || {
-                crate::game_library::sync_storage(database, &root, published.as_ref())
-            })?;
-            finalize_install::create_install_shortcut(&worker, database, &game_id, &job_id)?;
-            match completion_notification(database, &job_id) {
-                Ok(Some((title, name))) => {
-                    if let Err(error) = worker
-                        .notification()
-                        .builder()
-                        .title(title)
-                        .body(name)
-                        .show()
-                    {
-                        crate::application_log::failure("show_download_notification", error);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => crate::application_log::failure("read_download_notification", error),
-            }
+            timings.sync_storage = complete_install(
+                &worker,
+                database,
+                &root,
+                &job_id,
+                &game_id,
+                published.as_ref(),
+            );
             Ok::<_, String>(true)
         };
         let (outcome, timings) = match tauri::async_runtime::spawn_blocking(move || {
@@ -285,6 +312,8 @@ fn spawn_staging<R: Runtime>(app: &AppHandle<R>, id: &str) {
             "staging_timings",
             timings.summary(lock_wait, started.elapsed(), outcome),
         );
+        // Released first, so the refreshed list offers the job's removal.
+        drop(reservation);
         notify(&app);
     });
 }
@@ -318,6 +347,7 @@ pub(super) fn recover_staging(
         let recovered = (|| {
             let stage = queue.path(id, "stage")?;
             finalize_install::remove_stage_directory(&stage)?;
+            queue.job_files(id)?.finish_discard()?;
             let files = match stored_layout(database, id)? {
                 Some(layout) => queue.part_paths(id, &layout)?,
                 None => vec![queue.path(id, "archive")?],

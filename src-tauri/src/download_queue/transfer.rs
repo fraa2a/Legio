@@ -99,6 +99,14 @@ async fn remove_parts(files: &JobFiles, which: PartFiles) -> Result<(), Transfer
         .map_err(TransferError::Local)
 }
 
+async fn finish_discard(files: &JobFiles) -> Result<(), TransferError> {
+    let files = files.clone();
+    tauri::async_runtime::spawn_blocking(move || files.finish_discard())
+        .await
+        .map_err(|error| TransferError::Local(error.to_string()))?
+        .map_err(TransferError::Local)
+}
+
 fn content_range_matches(value: &str, start: u64, size: u64) -> bool {
     let Some((range, total)) = value
         .strip_prefix("bytes ")
@@ -275,6 +283,7 @@ pub(super) async fn run<L: LinkResolver, R: TransferRecorder, F: Future<Output =
     stopped: &mut watch::Receiver<bool>,
     online: impl Fn() -> F,
 ) -> Result<(), TransferError> {
+    finish_discard(&context.files).await?;
     let Some(mut plan) = plan else {
         return transfer_once(context, job, stopped, None).await;
     };

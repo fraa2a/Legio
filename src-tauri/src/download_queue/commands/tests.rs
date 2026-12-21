@@ -233,6 +233,7 @@ fn job_actions_follow_the_command_rules() {
         actions(Installed, true, false),
         [false, false, false, false, true, false]
     );
+    assert_eq!(actions(Installed, true, true), [false; 6]);
 }
 
 #[test]
@@ -256,6 +257,47 @@ fn removes_a_downloaded_entry_after_staging_failed() {
     assert!(!queue.path(&job.id, "archive").unwrap().exists());
     drop(database);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn retry_restarts_missing_archives() {
+    for status in [DownloadStatus::Downloaded, DownloadStatus::Failed] {
+        let (database, queue, job, directory) = downloaded_fixture();
+        fs::remove_file(queue.path(&job.id, "archive").unwrap()).unwrap();
+        let app = test_app(&directory);
+        assert!(list(&database).unwrap()[0].downloaded_bytes > 0);
+        set_status(&database, &job.id, status);
+        set_error(&database, &job.id, "Corrupt archive removed");
+        retry_job(app.handle(), &job.id).unwrap();
+        let retried = list(&database).unwrap().remove(0);
+        assert_eq!(retried.status, DownloadStatus::Queued);
+        assert_eq!(retried.downloaded_bytes, 0);
+        crate::database::close_test_database(&app.state::<DatabaseState>());
+        drop(app);
+        drop(database);
+        remove_directory(directory);
+    }
+}
+
+#[test]
+fn retry_finishes_an_interrupted_discard() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    fs::remove_file(queue.path(&job.id, "archive").unwrap()).unwrap();
+    let survivor = queue.path(&job.id, "2.archive").unwrap();
+    let marker = queue.path(&job.id, "1.discard").unwrap();
+    fs::write(&survivor, b"part").unwrap();
+    fs::write(&marker, b"").unwrap();
+    set_status(&database, &job.id, DownloadStatus::Failed);
+    let app = test_app(&directory);
+
+    retry_job(app.handle(), &job.id).unwrap();
+
+    assert!(!survivor.exists());
+    assert!(!marker.exists());
+    crate::database::close_test_database(&app.state::<DatabaseState>());
+    drop(app);
+    drop(database);
+    remove_directory(directory);
 }
 
 #[tokio::test]
@@ -299,6 +341,20 @@ fn removing_an_installed_entry_keeps_the_installed_game() {
     let game = database.game(&job.id).unwrap();
     assert_eq!(game.installation_root.as_deref(), installed.to_str());
     assert!(crate::online_fix::detected(&database, &game).unwrap());
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn refuses_to_remove_an_entry_still_installing() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    set_status(&database, &job.id, DownloadStatus::Installed);
+    let reservation = queue.reserve_processing(&job.id).unwrap();
+
+    assert!(remove_entry(&queue, &database, &job.id).is_err());
+    drop(reservation);
+    remove_entry(&queue, &database, &job.id).unwrap();
+
     drop(database);
     fs::remove_dir_all(directory).unwrap();
 }

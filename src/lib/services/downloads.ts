@@ -116,8 +116,14 @@ export function removeDownload(id: string): Promise<void> {
   return invoke<void>("remove_download", { id });
 }
 
-export function removeFinishedDownloads(): Promise<string[]> {
-  return invoke<string[]>("remove_finished_downloads");
+/** Every removed job id, and the first failure if any. */
+export interface FinishedRemoval {
+  removed: string[];
+  error: string | null;
+}
+
+export function removeFinishedDownloads(): Promise<FinishedRemoval> {
+  return invoke<FinishedRemoval>("remove_finished_downloads");
 }
 
 export function reorderDownloads(ids: string[]): Promise<void> {

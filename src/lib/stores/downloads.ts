@@ -24,6 +24,7 @@ import {
   setDownloadBandwidthLimit,
   type DownloadJob,
   type DownloadQueueSnapshot,
+  type FinishedRemoval,
   type InstalledFolderInfo,
 } from "../services/downloads";
 import { toMessage } from "../utils/errors";
@@ -138,6 +139,7 @@ export const downloads = {
   subscribe: jobsState.subscribe,
   load: () => snapshot.load(),
   reload: () => snapshot.reload(),
+  refresh: () => snapshot.refresh(),
   set: (jobs: DownloadJob[]) => {
     progressById.set({});
     snapshot.set({ jobs, hasUnfinishedWork: get(snapshot).data.hasUnfinishedWork });
@@ -272,7 +274,7 @@ export function startDownloadProgressPolling(): void {
   activeDownloadCount.subscribe((count) => syncProgressPolling(get(windowVisible) ? count : 0));
   Promise.all([
     onDownloadListChanged(() => {
-      if (get(windowVisible)) void downloads.load();
+      if (get(windowVisible)) void downloads.refresh();
     }),
     onDownloadProgress((delta) => {
       if (get(windowVisible)) applyProgressDelta(delta);
@@ -315,10 +317,13 @@ export async function removeJob(id: string): Promise<void> {
   await downloads.reload();
 }
 
-export async function removeFinishedJobs(): Promise<number> {
-  const removed = await removeFinishedDownloads();
-  await downloads.reload();
-  return removed.length;
+export async function removeFinishedJobs(): Promise<FinishedRemoval> {
+  try {
+    return await removeFinishedDownloads();
+  } finally {
+    // A failed cleanup can still have removed some jobs.
+    await downloads.reload();
+  }
 }
 
 export async function reorderJobs(ids: string[]): Promise<void> {
