@@ -172,11 +172,16 @@ pub(super) fn insert(database: &Database, row: &NewRow<'_>) -> Result<(), String
 }
 
 pub(super) fn status(database: &Database, id: &str) -> Result<DownloadStatus, String> {
+    find_status(database, id)?.ok_or_else(|| "Download was not found".to_owned())
+}
+
+pub(super) fn find_status(database: &Database, id: &str) -> Result<Option<DownloadStatus>, String> {
     database.with_connection(|connection| {
         connection
             .query_row("SELECT status FROM downloads WHERE id = ?1", [id], |row| {
                 row.get(0)
             })
+            .optional()
             .map_err(database_error)
     })
 }

@@ -528,7 +528,8 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     finish(&database, &job.id, DownloadStatus::Downloaded, None)?;
                 }
                 Err(error) => {
-                    if status(&database, &job.id)? == DownloadStatus::Downloading {
+                    if store::find_status(&database, &job.id)? == Some(DownloadStatus::Downloading)
+                    {
                         let waiting =
                             matches!(error, TransferError::Network(_) | TransferError::Server(_));
                         finish(
@@ -544,12 +545,12 @@ async fn run_queue<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                     }
                 }
             }
-            let current = status(&database, &job.id)?;
-            if current == DownloadStatus::Downloaded {
+            let current = store::find_status(&database, &job.id)?;
+            if current == Some(DownloadStatus::Downloaded) {
                 app.state::<DownloadQueueState>()
                     .policy_changes
                     .send_replace(());
-            } else if current == DownloadStatus::Cancelled {
+            } else if matches!(current, None | Some(DownloadStatus::Cancelled)) {
                 let queue = app.state::<DownloadQueueState>();
                 let path = queue.path(&job.id, "part")?;
                 // A part may have finished between the cancel and the transfer stopping.
