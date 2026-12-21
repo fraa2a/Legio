@@ -213,32 +213,55 @@ fn stage_parts_with_free_space(
 
 const DAMAGED_DATA: &str = "Archive data is damaged or incomplete";
 
+/// Whether a libarchive message means the data itself is broken. The error code cannot
+/// tell: unsupported methods and encryption share the file format code with damage.
+fn reports_damage(details: &str) -> bool {
+    // These carry values after the fixed text. The numbers in the LZMA and zlib ones are
+    // their data and truncation results, so running out of memory keeps the archive.
+    [
+        "ZIP bad CRC: 0x",
+        "ZIP decompression failed (",
+        "ZIP compressed data is wrong size",
+        "ZIP uncompressed data is wrong size",
+        "7-Zip bad CRC: 0x",
+        "Decompression failed (9)",
+        "Decompression failed (10)",
+        "File decompression failed (-3)",
+        "File decompression failed (-5)",
+        "Zstd decompression failed: Data corruption detected",
+        "Block checksum error",
+    ]
+    .iter()
+    .any(|prefix| details.starts_with(prefix))
+        || matches!(
+            details,
+            "Header CRC error"
+                | "File CRC error"
+                | "Checksum error: CRC32"
+                | "Checksum error: BLAKE2"
+                | "bzip decompression failed"
+                | "Corrupted ZIP file data"
+                | "Truncated ZIP file body"
+                | "Truncated ZIP file data"
+                | "Truncated 7-Zip file body"
+                | "Truncated 7-Zip file header"
+                | "Truncated 7-Zip file data"
+                | "Truncated 7z file data"
+                | "Damaged 7-Zip archive"
+                | "Truncated RAR file header"
+                | "Truncated RAR file data"
+                | "Bad RAR file data"
+        )
+}
+
 fn extraction_error(error: compress_tools::Error) -> String {
     use compress_tools::Error;
     let damaged = match &error {
-        Error::Io(io) | Error::Extraction { code: Some(io), .. } => {
-            io.kind() == io::ErrorKind::UnexpectedEof
-        }
-        Error::Extraction {
-            code: None,
-            details,
-        } => {
-            details.starts_with("ZIP bad CRC: 0x")
-                || details.starts_with("7-Zip bad CRC: 0x")
-                || matches!(
-                    details.as_str(),
-                    "Header CRC error"
-                        | "File CRC error"
-                        | "Corrupted ZIP file data"
-                        | "Truncated ZIP file body"
-                        | "Truncated ZIP file data"
-                        | "Truncated 7-Zip file body"
-                        | "Truncated 7-Zip file header"
-                        | "Truncated 7-Zip file data"
-                        | "Damaged 7-Zip archive"
-                        | "Truncated RAR file header"
-                        | "Truncated RAR file data"
-                )
+        Error::Io(io) => io.kind() == io::ErrorKind::UnexpectedEof,
+        Error::Extraction { code, details } => {
+            code.as_ref()
+                .is_some_and(|io| io.kind() == io::ErrorKind::UnexpectedEof)
+                || reports_damage(details)
         }
         _ => false,
     };
@@ -960,6 +983,60 @@ mod tests {
         );
         assert!(parts.iter().all(|part| !part.exists()));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupted_deflate_data_discards_the_archive() {
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+        let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("data.bin", options).unwrap();
+        writer.write_all(&[7; 4096]).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        // The data follows the local header; 0x07 opens a deflate block of the reserved type.
+        let data = 30
+            + usize::from(u16::from_le_bytes([bytes[26], bytes[27]]))
+            + usize::from(u16::from_le_bytes([bytes[28], bytes[29]]));
+        bytes[data] = 0x07;
+        let (root, archive) = fixture(&bytes, "deflate.zip");
+        let error = verify_and_stage(&archive, None, &root.join("staging")).unwrap_err();
+        assert!(error.starts_with(DAMAGED_DATA), "{error}");
+        assert!(!archive.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn damage_is_recognised_with_or_without_an_error_code() {
+        for (details, damaged) in [
+            ("File CRC error", true),
+            ("ZIP decompression failed (-3)", true),
+            (
+                "ZIP compressed data is wrong size (read 1, expected 2)",
+                true,
+            ),
+            (
+                "ZIP uncompressed data is wrong size (read 1, expected 2)",
+                true,
+            ),
+            ("Decompression failed (9)", true),
+            ("Truncated RAR file data", true),
+            ("Bad RAR file data", true),
+            ("Checksum error: CRC32", true),
+            ("Checksum error: BLAKE2", true),
+            ("Block checksum error: got 0x1, expected 0x2", true),
+            ("Decompression failed (5)", false),
+            ("Unsupported ZIP compression method (99: WinZip AES)", false),
+            ("Unsupported compression method for RAR file", false),
+        ] {
+            for code in [None, Some(io::Error::from(io::ErrorKind::InvalidData))] {
+                let coded = code.is_some();
+                let error = extraction_error(compress_tools::Error::Extraction {
+                    code,
+                    details: details.into(),
+                });
+                assert_eq!(error == DAMAGED_DATA, damaged, "{details}, coded: {coded}");
+            }
+        }
     }
 
     #[test]
