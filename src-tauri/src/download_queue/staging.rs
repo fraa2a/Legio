@@ -333,6 +333,7 @@ pub(super) fn recover_staging(
         let recovered = (|| {
             let stage = queue.path(id, "stage")?;
             finalize_install::remove_stage_directory(&stage)?;
+            queue.job_files(id)?.finish_discard()?;
             let files = match stored_layout(database, id)? {
                 Some(layout) => queue.part_paths(id, &layout)?,
                 None => vec![queue.path(id, "archive")?],

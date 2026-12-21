@@ -286,9 +286,9 @@ fn retry_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         _ => return Err(format!("Cannot retry a {status} download")),
     }
     let queue = app.state::<DownloadQueueState>();
-    let archive = queue
-        .job_files(id)?
-        .archive_state(stored_layout(database, id)?.as_ref())?;
+    let files = queue.job_files(id)?;
+    files.finish_discard()?;
+    let archive = files.archive_state(stored_layout(database, id)?.as_ref())?;
     if status == DownloadStatus::Downloaded && (!has_error || archive == ArchiveState::Complete) {
         return store::clear_error(database, id);
     }

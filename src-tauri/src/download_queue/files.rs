@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{DownloadQueueState, DownloadStatus, store};
 use crate::{
+    archive_install,
     database::Database,
     download_selection::{MirrorPlan, PartLayout},
     finalize_install,
@@ -68,6 +69,17 @@ impl JobFiles {
     /// Removes the part files while no transfer holds them open.
     pub(super) fn remove_parts(&self, which: PartFiles) -> Result<(), String> {
         remove_part_files(&self.directory, &self.id.to_string(), which, false)
+    }
+
+    /// Completes an interrupted removal of rejected parts. Runs before any part is reused.
+    pub(super) fn finish_discard(&self) -> Result<(), String> {
+        let marked = archive_install::discard_marker(&self.part_path(0, true))
+            .try_exists()
+            .map_err(|error| format!("Cannot inspect download: {error}"))?;
+        if marked {
+            self.remove_parts(PartFiles::All)?;
+        }
+        Ok(())
     }
 }
 
@@ -150,6 +162,16 @@ pub(super) fn remove_part_files(
         {
             return Err(format!("Could not remove download parts: {error}"));
         }
+    }
+    if which == PartFiles::All {
+        // Last, so it stays while any part is left.
+        let first = JobFiles {
+            directory: directory.to_path_buf(),
+            id: Uuid::parse_str(id).map_err(|_| "Download ID is invalid".to_owned())?,
+        }
+        .part_path(0, true);
+        remove_partial(&archive_install::discard_marker(&first))
+            .map_err(|error| format!("Could not remove download parts: {error}"))?;
     }
     Ok(())
 }

@@ -265,6 +265,27 @@ fn retry_restarts_missing_archives() {
     remove_directory(directory);
 }
 
+#[test]
+fn retry_finishes_an_interrupted_discard() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    fs::remove_file(queue.path(&job.id, "archive").unwrap()).unwrap();
+    let survivor = queue.path(&job.id, "2.archive").unwrap();
+    let marker = queue.path(&job.id, "1.discard").unwrap();
+    fs::write(&survivor, b"part").unwrap();
+    fs::write(&marker, b"").unwrap();
+    set_status(&database, &job.id, DownloadStatus::Failed);
+    let app = test_app(&directory);
+
+    retry_job(app.handle(), &job.id).unwrap();
+
+    assert!(!survivor.exists());
+    assert!(!marker.exists());
+    crate::database::close_test_database(&app.state::<DatabaseState>());
+    drop(app);
+    drop(database);
+    remove_directory(directory);
+}
+
 #[tokio::test]
 async fn retry_stages_a_downloaded_entry_after_staging_failed() {
     let (database, _queue, job, directory) = downloaded_fixture();

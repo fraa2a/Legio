@@ -172,11 +172,9 @@ fn stage_parts_with_free_space(
         && !hash_matches(&mut source, expected_sha256)?
     {
         drop(source);
-        for part in parts {
-            fs::remove_file(part).map_err(|error| {
-                format!("Download hash differs and corrupt part could not be removed: {error}")
-            })?;
-        }
+        discard(parts).map_err(|error| {
+            format!("Download hash differs and corrupt part could not be removed: {error}")
+        })?;
         return Err(
             "Download hash differs. The corrupt parts were removed; retry the download".into(),
         );
@@ -283,16 +281,47 @@ fn remove_if_damaged(error: String, files: &[impl AsRef<Path>]) -> String {
     ) {
         return error;
     }
-    let mut failure = None;
-    for file in files {
-        if let Err(io) = fs::remove_file(file) {
-            failure.get_or_insert(io);
+    match discard(files) {
+        Err(failure) => format!("{error}. Could not remove corrupt download: {failure}"),
+        Ok(()) => format!("{error}. The corrupt download was removed. Retry the download"),
+    }
+}
+
+/// Present while a rejected multipart set is being removed, so that an interrupted
+/// removal is finished before any surviving part is reused.
+pub(crate) fn discard_marker(first_part: &Path) -> PathBuf {
+    first_part.with_extension("discard")
+}
+
+/// Removes every file of a rejected download, trying all of them.
+fn discard(files: &[impl AsRef<Path>]) -> Result<(), String> {
+    let marker = match files {
+        [first, _, ..] => Some(discard_marker(first.as_ref())),
+        _ => None,
+    };
+    if let Some(marker) = &marker {
+        File::create(marker)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| error.to_string())?;
+        if let Some(directory) = marker.parent() {
+            crate::finalize_install::sync_directory(directory)?;
         }
     }
-    match failure {
-        Some(io) => format!("{error}. Could not remove corrupt download: {io}"),
-        None => format!("{error}. The corrupt download was removed. Retry the download"),
+    let mut failure = None;
+    for file in files {
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            failure.get_or_insert(error);
+        }
     }
+    if let Some(error) = failure {
+        return Err(error.to_string());
+    }
+    if let Some(marker) = marker {
+        fs::remove_file(marker).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Total size the ZIP central directory declares, read without extracting anything.
@@ -1367,7 +1396,20 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("corrupt parts were removed"));
         assert!(parts.iter().all(|part| !part.exists()));
+        assert!(!discard_marker(&parts[0]).exists());
         assert!(!stage.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_partial_discard_stays_marked() {
+        let (root, parts) = parts_fixture(&[("1.archive", b"one")]);
+        // A directory cannot be removed as a file, like a part another process holds.
+        let blocked = root.join("2.archive");
+        fs::create_dir(&blocked).unwrap();
+        assert!(discard(&[parts[0].clone(), blocked]).is_err());
+        assert!(!parts[0].exists());
+        assert!(discard_marker(&parts[0]).exists());
         fs::remove_dir_all(root).unwrap();
     }
 
