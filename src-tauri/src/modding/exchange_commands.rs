@@ -626,7 +626,16 @@ fn recover_swap(
                     )
                 })?;
             }
-            if swap.had_folder && backup.exists() && !target_dir.exists() {
+            if swap.had_folder && backup.exists() {
+                // Opening the profile can recreate its folder empty. Only an empty one is removed.
+                if target_dir.exists() {
+                    fs::remove_dir(&target_dir).map_err(|error| {
+                        format!(
+                            "Cannot replace profile folder {} with its backup: {error}",
+                            target_dir.display()
+                        )
+                    })?;
+                }
                 fs::rename(&backup, &target_dir).map_err(|error| {
                     format!(
                         "Cannot restore previous profile folder {}: {error}",
@@ -667,13 +676,13 @@ fn recover_orphan(
         return cleanup_staging_profile(database, &orphan.id, &dir);
     }
     // Legacy rows cannot distinguish user imports from abandoned updates.
+    database.publish_profile(&orphan.id, None)?;
     fs::create_dir_all(&dir).map_err(|error| {
         format!(
             "Cannot restore the profile folder {}: {error}",
             dir.display()
         )
-    })?;
-    database.publish_profile(&orphan.id, None)
+    })
 }
 
 fn cleanup_staging_profile(
@@ -900,9 +909,26 @@ mod tests {
         fs::remove_dir(env.profile_dir()).unwrap();
         db.insert_profile_swap(&env.profile.id, &env.game_id, &built.id, true)
             .unwrap();
+        // The second swap has its original folder in the backup and an empty one in its place.
+        let target = db.create_mod_profile(&env.game_id, "Target", 0).unwrap();
+        let second = stage("Second");
+        let dir = env.paths.profile_dir(&env.game_id, &target.id).unwrap();
+        let backup = dir.with_file_name(format!("{}.replaced", target.id));
+        let built_dir = env.paths.profile_dir(&env.game_id, &second.id).unwrap();
+        for folder in [&dir, &backup, &built_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(backup.join("original.txt"), "original").unwrap();
+        db.insert_profile_swap(&target.id, &env.game_id, &second.id, true)
+            .unwrap();
 
         assert!(recover_profile_swaps(db, &env.paths).is_err());
-        assert_eq!(db.list_profile_swaps().unwrap().len(), 1);
+        let pending = db.list_profile_swaps().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].target_profile_id, env.profile.id);
+        assert!(dir.join("original.txt").exists());
+        assert!(!backup.exists());
+        assert!(db.mod_profile(&second.id).unwrap().is_none());
         assert!(db.mod_profile(&built.id).unwrap().is_some());
         assert!(db.mod_profile(&orphan.id).unwrap().is_none());
     }
