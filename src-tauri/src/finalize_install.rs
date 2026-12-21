@@ -512,12 +512,14 @@ fn cleanup_stage(database: &Database, id: &str, stage: &Path) -> Result<(), Stri
         return store::finish_stage_cleanup(database, id);
     }
     remove_stage_directory(stage)?;
-    remove_download_files(download_root, id)?;
-    store::finish_stage_cleanup(database, id)
+    // A leftover archive is only reported: nothing is staged, so it must not block a folder change.
+    let leftovers = remove_download_files(download_root, id);
+    store::finish_stage_cleanup(database, id)?;
+    leftovers
 }
 
 /// The installed game no longer needs its archive. A failure only wastes
-/// disk space, so it is logged and never fails the install.
+/// disk space, so it becomes an install warning and never fails the install.
 fn remove_download_files(download_root: &Path, id: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     let parts = crate::download_queue::part_files(download_root, id).unwrap_or_else(|error| {
@@ -1306,6 +1308,32 @@ mod tests {
             })
             .unwrap();
         assert_eq!(staged_path, None);
+        drop(database);
+        fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_archive_does_not_keep_the_stage() {
+        let (database, data_dir, id) = fixture();
+        database
+            .with_connection(|connection| {
+                connection
+                    .execute(
+                        "UPDATE downloads SET status = 'installed' WHERE id = ?1",
+                        [&id],
+                    )
+                    .map_err(database_error)?;
+                Ok(())
+            })
+            .unwrap();
+        let downloads = data_dir.join("downloads");
+        // A directory cannot be removed as a file, like a locked archive.
+        fs::create_dir(downloads.join(format!("{id}.archive"))).unwrap();
+        let stage = downloads.join(format!("{id}.stage"));
+        clean_installed_stage(&database, &id, &stage);
+        assert!(!stage.exists());
+        assert!(store::uncleaned_installs(&database).unwrap().is_empty());
+        assert!(state(&database, &id).1.unwrap().contains("archive file"));
         drop(database);
         fs::remove_dir_all(data_dir).unwrap();
     }
