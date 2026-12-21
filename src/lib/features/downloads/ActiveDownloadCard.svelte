@@ -2,9 +2,9 @@
   import { t, language } from "../../i18n";
   import type { DownloadJob } from "../../services/downloads";
   import Badge from "../../components/ui/Badge.svelte";
-  import Button from "../../components/ui/Button.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
+  import DownloadActions from "./DownloadActions.svelte";
   import DownloadCover from "./DownloadCover.svelte";
   import { formatEta, hasActiveTransfer, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
@@ -86,21 +86,7 @@
 
 
       <div class="mt-4 flex flex-wrap gap-2">
-        {#if job.actions.pause}
-          <Button label={t("Pausa", $language)} variant="secondary" disabled={busy} onClick={onPause} />
-        {/if}
-        {#if job.actions.resume}
-          <Button label={t("Riprendi", $language)} variant="primary" disabled={busy || job.pauseReason === "game_running"} onClick={onResume} />
-        {/if}
-        {#if job.actions.retry}
-          <Button label={t("Riprova", $language)} variant="primary" disabled={busy || job.pauseReason === "game_running"} onClick={onRetry} />
-        {/if}
-        {#if job.actions.cancel}
-          <Button label={t("Annulla", $language)} variant="danger-soft" disabled={busy} onClick={onCancel} />
-        {/if}
-        {#if job.actions.remove}
-          <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={busy} onClick={onRemove} />
-        {/if}
+        <DownloadActions {job} {busy} {onPause} {onResume} {onRetry} {onCancel} {onRemove} />
       </div>
     </div>
   </div>

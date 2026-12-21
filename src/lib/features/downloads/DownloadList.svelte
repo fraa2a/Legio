@@ -9,6 +9,7 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes } from "../../utils/format";
+  import DownloadActions from "./DownloadActions.svelte";
   import DownloadCover from "./DownloadCover.svelte";
   import { hasActiveTransfer, isReorderable, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
@@ -143,51 +144,16 @@
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        {#if job.actions.pause}
-          <Button
-            label={t("Pausa", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => onPause(job)}
-          />
-        {/if}
-        {#if job.actions.resume}
-          <Button
-            label={t("Riprendi", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busy || job.pauseReason === "game_running"}
-            onClick={() => onResume(job)}
-          />
-        {/if}
-        {#if job.actions.retry}
-          <Button
-            label={t("Riprova", $language)}
-            variant="primary"
-            size="sm"
-            disabled={busy || job.pauseReason === "game_running"}
-            onClick={() => onRetry(job)}
-          />
-        {/if}
-        {#if job.actions.cancel}
-          <Button
-            label={t("Annulla", $language)}
-            variant="danger-soft"
-            size="sm"
-            disabled={busy}
-            onClick={() => onCancel(job)}
-          />
-        {/if}
-        {#if job.actions.remove}
-          <Button
-            label={t("Rimuovi", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => onRemove(job)}
-          />
-        {/if}
+        <DownloadActions
+          {job}
+          {busy}
+          compact
+          onPause={() => onPause(job)}
+          onResume={() => onResume(job)}
+          onRetry={() => onRetry(job)}
+          onCancel={() => onCancel(job)}
+          onRemove={() => onRemove(job)}
+        />
       </div>
 
       {#if reorder && onReorder !== undefined && isReorderable(job)}
