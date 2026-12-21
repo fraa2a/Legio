@@ -644,6 +644,8 @@ mod tests {
         let queue =
             crate::download_queue::DownloadQueueState::new(Ok(root.clone()), "test").unwrap();
         crate::download_queue::remove_entry(&queue, &database, &job).unwrap();
+        // A second cleanup of the same job finds nothing left to do.
+        crate::download_queue::remove_entry(&queue, &database, &job).unwrap();
         assert!(!leftover.exists());
         assert_eq!(fs::read(root.join("game/game.exe")).unwrap(), b"old");
         drop(database);

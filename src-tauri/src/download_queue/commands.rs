@@ -362,6 +362,9 @@ pub(super) fn is_removable(status: DownloadStatus, has_error: bool, blocked: boo
             || (matches!(status, DownloadStatus::Downloaded | DownloadStatus::Staged) && has_error))
 }
 
+/// Two cleanups can reach the same cancelled job, so file deletion runs one at a time.
+static REMOVAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn remove_entry(
     queue: &DownloadQueueState,
     database: &Database,
@@ -370,7 +373,13 @@ pub(crate) fn remove_entry(
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (status, has_error, journal) = store::removal_state(database, &id)?;
+    let _removal = REMOVAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A missing row was already removed by the other cleanup.
+    let Some((status, has_error, journal)) = store::removal_state(database, &id)? else {
+        return Ok(());
+    };
     if !is_removable(status, has_error, journal || queue.is_processing(&id)?) {
         return Err(format!("Cannot remove a {status} download"));
     }

@@ -201,7 +201,7 @@ pub(super) fn status(database: &Database, id: &str) -> Result<DownloadStatus, St
 pub(super) fn removal_state(
     database: &Database,
     id: &str,
-) -> Result<(DownloadStatus, bool, bool), String> {
+) -> Result<Option<(DownloadStatus, bool, bool)>, String> {
     database.with_connection(|connection| {
         connection
             .query_row(
@@ -210,6 +210,7 @@ pub(super) fn removal_state(
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
+            .optional()
             .map_err(database_error)
     })
 }
