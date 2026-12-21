@@ -1,28 +1,16 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
-  import type { ModUpdate, ProfileMod } from "../../services/modding";
-  import { modPanelState, type ModPanelState, type ModTabs } from "./mod-panel-model";
+  import type { ComponentProps, Snippet } from "svelte";
+  import { modPanelState, type ModPanelState } from "./mod-panel-model";
   import ModPanel from "./ModPanel.svelte";
 
+  type PanelProps = ComponentProps<typeof ModPanel>;
+
   let {
-    ecosystemGameId,
-    tabs,
-    installed,
-    updates,
-    disabled,
     openOnInstalled = false,
-    onChange,
-    onInstall,
     children,
-  }: {
-    ecosystemGameId: string;
-    tabs: ModTabs;
-    installed: ReadonlyMap<string, ProfileMod>;
-    updates: ReadonlyMap<string, ModUpdate>;
-    disabled: boolean;
+    ...panelProps
+  }: Omit<PanelProps, "openOnInstalled"> & {
     openOnInstalled?: boolean;
-    onChange: (tabs: ModTabs) => void;
-    onInstall: (fullName: string, version: string | null) => void;
     children: Snippet;
   } = $props();
 
@@ -32,7 +20,7 @@
     collapsed: "grid-cols-[minmax(0,1fr)_2rem] gap-x-0.5",
     open: "grid-cols-[minmax(0,1fr)_0px] gap-x-0 lg:grid-cols-[minmax(0,1fr)_28rem] lg:gap-x-0.5 xl:grid-cols-[minmax(0,1fr)_32rem]",
   };
-  const panelState = $derived(modPanelState(tabs));
+  const panelState = $derived(modPanelState(panelProps.tabs));
 </script>
 
 <!-- The list scrolls on its own so the mod panel beside it keeps its place. The column widths animate so the list resizes with the panel. -->
@@ -40,5 +28,5 @@
   <div class="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto">
     {@render children()}
   </div>
-  <ModPanel {ecosystemGameId} {tabs} {installed} {updates} {disabled} {openOnInstalled} {onChange} {onInstall} />
+  <ModPanel {...panelProps} {openOnInstalled} />
 </div>

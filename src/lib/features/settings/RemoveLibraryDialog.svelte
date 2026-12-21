@@ -58,7 +58,7 @@
         options={[{ value: "move", label: t("Sposta in un'altra libreria", $language) }, { value: "uninstall", label: t("Disinstalla", $language) }]}
         onChange={(value) => (mode = value === "uninstall" ? "uninstall" : "move")} />
       {#if mode === "uninstall"}
-        <Callout tone="danger" message={t("Le cartelle dei giochi verranno eliminate definitivamente, insieme a salvataggi e mod al loro interno.", $language)} />
+        <Callout tone="danger" message={t("Le cartelle dei giochi verranno eliminate definitivamente, insieme a salvataggi e mod al loro interno. La cronologia delle sessioni resta conservata nelle statistiche.", $language)} />
       {/if}
     {/if}
     {#if pending && current !== null}

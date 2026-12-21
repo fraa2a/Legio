@@ -21,6 +21,9 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+// On Windows, monotonic Instant advances during OS sleep/hibernate. Any single
+// heartbeat gap beyond this threshold is treated as a suspend jump and clamped.
+const MAX_HEARTBEAT_DELTA: Duration = Duration::from_secs(90);
 
 impl GameLaunchManager {
     /// Starts the game with `launch`, waits for its process and follows it until it exits.
@@ -474,40 +477,78 @@ struct SessionTracking {
     session: GameSession,
     started: Instant,
     last_heartbeat: Instant,
+    last_heartbeat_wall_ms: i64,
 }
 
 impl SessionTracking {
     fn start(database: Arc<Database>, game_id: &str) -> Result<Self, String> {
+        let now_wall_ms = crate::database::now_milliseconds()?;
+        Self::start_at(database, game_id, now_wall_ms)
+    }
+
+    fn start_at(database: Arc<Database>, game_id: &str, now_wall_ms: i64) -> Result<Self, String> {
         let started = Instant::now();
-        let session = database.start_game_session(game_id, crate::database::now_milliseconds()?)?;
+        let session = database.start_game_session(game_id, now_wall_ms)?;
         Ok(Self {
             database,
             session,
             started,
             last_heartbeat: started,
+            last_heartbeat_wall_ms: now_wall_ms,
         })
     }
 
-    // Only the start is a wall-clock reading. Clock corrections must not
-    // change the duration recorded by this monitor.
+    // Only segment starts use wall-clock readings; intra-segment duration is monotonic.
     fn timestamp(&self) -> i64 {
         let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         self.session.started_at.saturating_add(elapsed)
     }
 
-    fn heartbeat_if_due(&mut self) -> Result<(), String> {
-        if self.last_heartbeat.elapsed() < SESSION_HEARTBEAT_INTERVAL {
+    fn heartbeat_with(&mut self, delta: Duration, now_wall_ms: i64) -> Result<(), String> {
+        if delta < SESSION_HEARTBEAT_INTERVAL {
             return Ok(());
         }
-        self.database
-            .heartbeat_game_session(&self.session, self.timestamp())?;
+        if delta > MAX_HEARTBEAT_DELTA {
+            // Split the session across OS suspend/hibernate: close the pre-suspend segment at
+            // its last heartbeat and start a fresh segment at the real post-resume wall clock.
+            self.database
+                .end_game_session(&self.session, self.last_heartbeat_wall_ms)?;
+            let resumed = self
+                .database
+                .start_game_session(&self.session.game_id, now_wall_ms)?;
+            self.session = resumed;
+            self.started = Instant::now();
+            self.last_heartbeat = self.started;
+            self.last_heartbeat_wall_ms = now_wall_ms;
+            return Ok(());
+        }
+        let now = self.timestamp();
+        self.database.heartbeat_game_session(&self.session, now)?;
         self.last_heartbeat = Instant::now();
+        self.last_heartbeat_wall_ms = now;
         Ok(())
     }
 
+    fn heartbeat_if_due(&mut self) -> Result<(), String> {
+        let delta = self.last_heartbeat.elapsed();
+        if delta < SESSION_HEARTBEAT_INTERVAL {
+            return Ok(());
+        }
+        let now_wall_ms = crate::database::now_milliseconds()?;
+        self.heartbeat_with(delta, now_wall_ms)
+    }
+
+    fn finish_at(self, end_wall_ms: i64) -> Result<(), String> {
+        self.database.end_game_session(&self.session, end_wall_ms)
+    }
+
     fn finish(self) -> Result<(), String> {
-        self.database
-            .end_game_session(&self.session, self.timestamp())
+        let end = if self.last_heartbeat.elapsed() > MAX_HEARTBEAT_DELTA {
+            self.last_heartbeat_wall_ms
+        } else {
+            self.timestamp()
+        };
+        self.finish_at(end)
     }
 }
 
@@ -603,6 +644,57 @@ mod tests {
         let closed = database.playtime_summaries(start - 10_000).unwrap();
         assert!(closed[0].total_milliseconds >= active[0].total_milliseconds);
         assert_eq!(closed[0].active_sessions, 0);
+    }
+
+    #[test]
+    fn suspend_across_midnight_splits_segments_for_live_final_and_daily_totals() {
+        let directory = crate::test_support::TempDir::new();
+        let database = Arc::new(Database::open(&directory).unwrap());
+        let game = database
+            .create_game(crate::database::CreateGameInput {
+                name: "Suspended".into(),
+                steam_app_id: None,
+            })
+            .unwrap();
+        let hour = 3_600_000i64;
+        let day1_start = 24 * hour;
+        let midnight = 48 * hour;
+        let day2_end = 72 * hour;
+
+        // Play 1 hour before midnight (22:30 -> 23:30), then suspend until 01:00 on Day 2.
+        let mut tracking =
+            SessionTracking::start_at(Arc::clone(&database), &game.id, midnight - 90 * 60_000)
+                .unwrap();
+        tracking.last_heartbeat_wall_ms = midnight - 30 * 60_000;
+        database
+            .heartbeat_game_session(&tracking.session, tracking.last_heartbeat_wall_ms)
+            .unwrap();
+
+        // Resume at 01:00 on Day 2 after a 1.5-hour suspend gap.
+        let resume_wall_ms = midnight + hour;
+        tracking
+            .heartbeat_with(Duration::from_secs(5400), resume_wall_ms)
+            .unwrap();
+
+        // After 30 minutes of real post-resume play (01:30 on Day 2), live playtime matches
+        // 1h (Day 1) + 30m (Day 2) = 1.5h, excluding the 1.5h sleep gap.
+        let after_resume_play = resume_wall_ms + 30 * 60_000;
+        let live = database.playtime_summaries(after_resume_play).unwrap();
+        assert_eq!(live[0].total_milliseconds, 90 * 60_000);
+        assert_eq!(live[0].active_sessions, 1);
+
+        tracking.finish_at(after_resume_play).unwrap();
+        let final_summary = database.playtime_summaries(after_resume_play).unwrap();
+        assert_eq!(final_summary[0].total_milliseconds, 90 * 60_000);
+        assert_eq!(final_summary[0].active_sessions, 0);
+
+        let daily = crate::playtime_activity::daily_playtime(
+            &database,
+            &[day1_start, midnight, day2_end],
+            after_resume_play,
+        )
+        .unwrap();
+        assert_eq!(daily, vec![hour, 30 * 60_000]);
     }
 
     #[test]

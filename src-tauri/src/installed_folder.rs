@@ -49,18 +49,22 @@ pub struct InstalledFolderInfo {
     total_bytes: u64,
 }
 
+fn resolve_install_directory(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not locate app data: {error}"))?;
+    let state = app.state::<crate::database::DatabaseState>();
+    let database = state.database()?;
+    let root = database.storage_root(&data_dir)?;
+    finalize_install::install_root(database, &root)
+}
+
 #[tauri::command]
 pub async fn get_installed_folder_info(app: AppHandle) -> Result<InstalledFolderInfo, String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("Could not locate app data: {error}"))?;
-        let state = app.state::<crate::database::DatabaseState>();
-        let database = state.database()?;
-        let root = database.storage_root(&data_dir)?;
-        let directory = finalize_install::install_root(database, &root)?;
+    crate::commands::run_blocking("Installed folder", move || {
+        let directory = resolve_install_directory(&app)?;
         let (free_bytes, total_bytes) = disk_space(&directory)?;
         Ok(InstalledFolderInfo {
             directory: directory.to_string_lossy().into_owned(),
@@ -69,7 +73,6 @@ pub async fn get_installed_folder_info(app: AppHandle) -> Result<InstalledFolder
         })
     })
     .await
-    .map_err(|error| format!("Installed folder task failed: {error}"))?
 }
 
 #[cfg(target_os = "linux")]
@@ -134,24 +137,16 @@ pub(crate) fn disk_space(path: &Path) -> Result<(u64, u64), String> {
 #[tauri::command]
 pub async fn open_installed_folder(app: AppHandle) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("Could not locate app data: {error}"))?;
-        let state = app.state::<crate::database::DatabaseState>();
-        let database = state.database()?;
-        let root = database.storage_root(&data_dir)?;
-        open_directory(&finalize_install::install_root(database, &root)?)
+    crate::commands::run_blocking("Installed folder", move || {
+        open_directory(&resolve_install_directory(&app)?)
     })
     .await
-    .map_err(|error| format!("Installed folder task failed: {error}"))?
 }
 
 #[tauri::command]
 pub async fn open_game_folder(app: AppHandle, id: String) -> Result<(), String> {
     crate::startup_recovery::wait(&app).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::commands::run_blocking("Game folder", move || {
         let game = app
             .state::<crate::database::DatabaseState>()
             .database()?
@@ -165,7 +160,6 @@ pub async fn open_game_folder(app: AppHandle, id: String) -> Result<(), String> 
         open_directory(&folder)
     })
     .await
-    .map_err(|error| format!("Game folder task failed: {error}"))?
 }
 
 #[cfg(target_os = "linux")]

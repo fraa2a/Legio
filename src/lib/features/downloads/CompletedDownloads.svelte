@@ -10,13 +10,13 @@
 
   let {
     jobs,
-    busyJob = null,
+    busyJobs = new Set<string>(),
     canPlay,
     onPlay,
     onRemove,
   }: {
     jobs: DownloadJob[];
-    busyJob?: string | null;
+    busyJobs?: ReadonlySet<string>;
     canPlay: (job: DownloadJob) => boolean;
     onPlay: (job: DownloadJob) => void;
     onRemove: (job: DownloadJob) => void;
@@ -64,7 +64,7 @@
           label={t("Rimuovi", $language)}
           variant="secondary"
           size="sm"
-          disabled={busyJob === job.id}
+          disabled={busyJobs.has(job.id)}
           onClick={() => onRemove(job)}
         />
       </div>

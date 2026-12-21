@@ -1179,11 +1179,25 @@ pub(crate) async fn prepare_shortcut_icon(
     if !cfg!(windows) {
         return Ok(None);
     }
-    let game = app.state::<DatabaseState>().database()?.game(game_id)?;
-    let store = app.state::<GameArtworkStore>();
-    let (source, warning) = match store.get(game_id, ArtworkKind::Icon)? {
-        Some(artwork) => (Some(artwork.into_bytes()), None),
-        None => match game.steam_app_id {
+    let read_app = app.clone();
+    let read_game_id = game_id.to_owned();
+    let (custom_icon, steam_app_id) = tauri::async_runtime::spawn_blocking(move || {
+        let game = read_app
+            .state::<DatabaseState>()
+            .database()?
+            .game(&read_game_id)?;
+        let store = read_app.state::<GameArtworkStore>();
+        let custom = store
+            .get(&read_game_id, ArtworkKind::Icon)?
+            .map(|artwork| artwork.into_bytes());
+        Ok::<_, String>((custom, game.steam_app_id))
+    })
+    .await
+    .map_err(|error| format!("Shortcut icon lookup failed: {error}"))??;
+
+    let (source, warning) = match custom_icon {
+        Some(bytes) => (Some(bytes), None),
+        None => match steam_app_id {
             Some(steam_app_id) => match steam_client_icon(app, steam_app_id).await {
                 Ok(bytes) => (Some(bytes), None),
                 Err(error) => (
@@ -1194,12 +1208,19 @@ pub(crate) async fn prepare_shortcut_icon(
             None => (None, None),
         },
     };
-    match source {
-        Some(bytes) => {
-            store.set_shortcut_icon(game_id, crate::image_trim::shortcut_ico(&bytes)?)?
+    let write_app = app.clone();
+    let write_game_id = game_id.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = write_app.state::<GameArtworkStore>();
+        match source {
+            Some(bytes) => {
+                store.set_shortcut_icon(&write_game_id, crate::image_trim::shortcut_ico(&bytes)?)
+            }
+            None => store.remove(&write_game_id, ArtworkKind::ShortcutIcon),
         }
-        None => store.remove(game_id, ArtworkKind::ShortcutIcon)?,
-    }
+    })
+    .await
+    .map_err(|error| format!("Shortcut icon write failed: {error}"))??;
     Ok(warning)
 }
 

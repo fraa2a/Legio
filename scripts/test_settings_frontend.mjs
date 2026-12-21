@@ -138,7 +138,7 @@ const nativeMocks={...mocks,
  'src/lib/services/game-settings':d(`
  export const emptyGameCompatibilityOverrides={};export const getCompatibilityDefaults=async()=>({});export const getGameCompatibilityOverrides=async()=>({});
  export const getGameOnlineFixDetected=async()=>false;export const listCompatibilityRunners=async()=>({});export const saveGameCompatibilityOverrides=async()=>({});
- export const isGraphicsRenderer=()=>false;export const isWaylandMode=()=>false;export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));
+ export const isGraphicsRenderer=()=>false;export const isWaylandMode=()=>false;export const compatibilityRunnerLabel=(runner)=>runner.name;export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));
  export const getNativeLaunchConfig=async()=>structuredClone(globalThis.frontendRepro.nativeConfig);
  export const saveNativeLaunchConfig=async(id,value)=>globalThis.frontendRepro.saveNative(value);`),
 };

@@ -487,6 +487,36 @@ const MIGRATIONS: &[(i64, Migration)] = &[
              );",
         ),
     ),
+    (
+        49,
+        Migration::Sql(
+            "CREATE TABLE game_sessions_v49 (
+                id INTEGER PRIMARY KEY,
+                game_id TEXT REFERENCES games(id) ON DELETE SET NULL,
+                historical_game_id TEXT,
+                game_name TEXT,
+                steam_app_id INTEGER CHECK (steam_app_id IS NULL OR steam_app_id > 0),
+                started_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                end_reason TEXT CHECK (end_reason IN ('finished', 'interrupted')),
+                CHECK (last_seen_at >= started_at),
+                CHECK (ended_at IS NULL OR ended_at >= started_at)
+             );
+             INSERT INTO game_sessions_v49 (id, game_id, historical_game_id, game_name, steam_app_id, started_at, last_seen_at, ended_at, end_reason)
+             SELECT s.id, s.game_id, s.game_id, COALESCE(g.name_override, g.automatic_name), g.steam_app_id,
+                    s.started_at, s.last_seen_at, s.ended_at, s.end_reason
+             FROM game_sessions s LEFT JOIN games g ON g.id = s.game_id;
+             DROP TABLE game_sessions;
+             ALTER TABLE game_sessions_v49 RENAME TO game_sessions;
+             CREATE INDEX game_sessions_game_id_started_at_idx
+                ON game_sessions (game_id, started_at);
+             CREATE INDEX game_sessions_started_at_ended_at_idx
+                ON game_sessions (started_at, ended_at);
+             CREATE UNIQUE INDEX game_sessions_one_open
+                ON game_sessions (game_id) WHERE ended_at IS NULL AND game_id IS NOT NULL;",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {

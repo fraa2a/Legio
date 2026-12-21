@@ -1,6 +1,7 @@
 import type { Game } from "../../services/local-state";
 import type { PlaytimeSummary } from "../../services/playtime";
 import type { GameLaunchState } from "../../services/steam-accounts";
+import { foldSearchText, matchesSearchQuery } from "../../utils/text-search.js";
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 
@@ -26,8 +27,8 @@ export function groupLibraryGames(games: readonly Game[]): Game[][] {
 }
 
 export function filterLibraryGroups(groups: readonly Game[][], query: string): Game[][] {
-  const needle = query.trim().toLowerCase();
-  return groups.filter((group) => !needle || group.some((game) => game.name.toLowerCase().includes(needle)));
+  const needle = foldSearchText(query);
+  return groups.filter((group) => !needle || group.some((game) => matchesSearchQuery(game.name, needle)));
 }
 
 export function libraryGroups(games: Game[], query: string): Game[][] {
@@ -40,10 +41,10 @@ export function libraryItemsUnsorted(
   summaries: Map<string, PlaytimeSummary>,
   launches: Map<string, GameLaunchState>,
 ): LibraryItem[] {
-  const needle = query.trim().toLowerCase();
+  const needle = foldSearchText(query);
   return groups.map((group) => ({
-    game: group.find((game) => launches.get(game.id)?.status === "running" && (!needle || game.name.toLowerCase().includes(needle)))
-      ?? (needle ? group.find((game) => game.name.toLowerCase().includes(needle)) : undefined)
+    game: group.find((game) => launches.get(game.id)?.status === "running" && (!needle || matchesSearchQuery(game.name, needle)))
+      ?? (needle ? group.find((game) => matchesSearchQuery(game.name, needle)) : undefined)
       ?? group.find((game) => game.steamInstallPath !== null)
       ?? group[0],
     group,

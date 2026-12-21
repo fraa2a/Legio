@@ -72,9 +72,13 @@ pub(crate) fn daily_playtime(
     database.with_connection(|connection| {
         let mut statement = connection
             .prepare(
-                "SELECT started_at, MIN(COALESCE(ended_at, ?3), ?3)
+                "SELECT started_at,
+                     CASE WHEN game_id IS NULL THEN COALESCE(ended_at, last_seen_at)
+                          ELSE MIN(COALESCE(ended_at, ?3), ?3) END
                  FROM game_sessions
-                 WHERE started_at < ?2 AND COALESCE(ended_at, ?3) > ?1",
+                 WHERE started_at < ?2
+                   AND CASE WHEN game_id IS NULL THEN COALESCE(ended_at, last_seen_at)
+                            ELSE COALESCE(ended_at, ?3) END > ?1",
             )
             .map_err(|error| format!("could not read playtime activity: {error}"))?;
         let rows = statement
@@ -153,6 +157,30 @@ mod tests {
         ] {
             assert!(daily_playtime(&database, &boundaries, 0).is_err());
         }
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn activity_preserves_sessions_after_game_removal() {
+        let directory =
+            std::env::temp_dir().join(format!("legio-activity-{}", uuid::Uuid::new_v4()));
+        let database = Database::open(&directory).unwrap();
+        let game = database
+            .create_game(CreateGameInput {
+                name: "Removed".to_owned(),
+                steam_app_id: Some(400),
+            })
+            .unwrap();
+        let hour = 3_600_000;
+        let session = database.start_game_session(&game.id, 10 * hour).unwrap();
+        database.end_game_session(&session, 12 * hour).unwrap();
+        database.remove_game(&game.id).unwrap();
+
+        assert_eq!(
+            daily_playtime(&database, &[0, 24 * hour], 24 * hour).unwrap(),
+            vec![2 * hour]
+        );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

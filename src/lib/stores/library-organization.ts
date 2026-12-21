@@ -1,4 +1,4 @@
-import { derived, get } from "svelte/store";
+import { get } from "svelte/store";
 import {
   createCollection,
   deleteCollection,
@@ -12,15 +12,15 @@ import {
   type LibraryOrganization,
   type PlayStatus,
 } from "../services/library-organization";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 import { notifyLibraryLoad } from "./library-notices";
 
 export const libraryOrganization = createResource<LibraryOrganization>({ games: [], collections: [] }, getLibraryOrganization);
 notifyLibraryLoad(libraryOrganization, "Impossibile caricare le raccolte della libreria.");
 
-export const organizationByGame = derived(
+export const organizationByGame = derivedData(
   libraryOrganization,
-  ($organization) => new Map<string, GameOrganization>($organization.data.games.map((game) => [game.gameId, game])),
+  (data) => new Map<string, GameOrganization>(data.games.map((game) => [game.gameId, game])),
 );
 
 async function apply(task: Promise<LibraryOrganization>): Promise<void> {
@@ -39,13 +39,10 @@ export function setCollections(gameIds: string[], collectionIds: string[]): Prom
   return apply(setGamesCollections(gameIds, collectionIds));
 }
 
-/** Creates a collection and returns its ID. */
-export async function addCollection(name: string): Promise<string> {
-  const before = new Set(get(libraryOrganization).data.collections.map((collection) => collection.id));
-  const next = await createCollection(name);
-  libraryOrganization.set(next);
-  const created = next.collections.find((collection) => !before.has(collection.id));
-  if (created === undefined) throw new Error("The new collection was not returned");
+/** Creates a collection (optionally assigning games atomically) and returns its ID. */
+export async function addCollection(name: string, gameIds: string[] = []): Promise<string> {
+  const created = await createCollection(name, gameIds);
+  libraryOrganization.set(created.organization);
   return created.id;
 }
 

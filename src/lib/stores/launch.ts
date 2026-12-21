@@ -1,7 +1,7 @@
 import { showToast } from "./toast";
 import { windowActive, windowVisible } from "./window-activity";
 import { t } from "../i18n";
-import { derived, get, writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import {
   cancelGameLaunch,
   inspectSteamGameLaunch,
@@ -13,28 +13,29 @@ import {
 } from "../services/steam-accounts";
 import type { Game } from "../services/local-state";
 import { toMessage } from "../utils/errors";
-import { createResource } from "./resource";
+import { createResource, derivedData } from "./resource";
 import { appInfo } from "./app-info";
 import { launchGame, type LaunchProfileChoice } from "../services/launch";
 import { getCompatibilityLogsDirectory, usesCompatibilityRunner } from "../services/game-settings";
 import { settings } from "./settings";
 import { hideWindow, showWindow } from "../services/window";
 import { describeModdingError } from "../utils/modding-errors";
+import { createRetryingSubscriptions } from "./event-subscriptions";
 
 export const launchStates = createResource<GameLaunchState[]>([], listGameLaunchStates);
 
-export const launchStateByGame = derived(launchStates, (state) => {
+export const launchStateByGame = derivedData(launchStates, (data) => {
   const index = new Map<string, GameLaunchState>();
-  for (const launch of state.data) index.set(launch.gameId, launch);
+  for (const launch of data) index.set(launch.gameId, launch);
   return index;
 });
 
-export const hasPendingLaunch = derived(launchStates, (state) =>
-  state.data.some((launch) => launch.status !== "idle"),
+export const hasPendingLaunch = derivedData(launchStates, (data) =>
+  data.some((launch) => launch.status !== "idle"),
 );
 
-export const hasRunningGame = derived(launchStates, (state) =>
-  state.data.some((launch) => launch.status === "running"),
+export const hasRunningGame = derivedData(launchStates, (data) =>
+  data.some((launch) => launch.status === "running"),
 );
 
 export const launchError = writable<string | null>(null);
@@ -45,7 +46,7 @@ export const accountSwitchGame = writable<Game | null>(null);
 let accountSwitchProfile: LaunchProfileChoice = { kind: "last_used" };
 
 let eventsReady = false;
-let listening: Promise<void> | null = null;
+let eventsAttempted = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let gameGroupActive = false;
 let restoreOnExit = false;
@@ -94,33 +95,49 @@ windowVisible.subscribe((visible) => {
 
 function configureLaunchPolling(): void {
   if (pollTimer !== null) clearInterval(pollTimer);
-  pollTimer = get(hasPendingLaunch) && (!eventsReady || get(windowActive))
-    ? setInterval(() => void launchStates.load(), eventsReady ? 30000 : 2000)
-    : null;
+  if (get(hasPendingLaunch) && (!eventsReady || get(windowActive))) {
+    pollTimer = setInterval(() => void launchStates.load(), eventsReady ? 30000 : 2000);
+  } else if (eventsAttempted && !eventsReady && get(windowActive)) {
+    // Fallback polling to detect external launches while native launch events are unavailable.
+    pollTimer = setInterval(() => void launchStates.load(), 5000);
+  } else {
+    pollTimer = null;
+  }
 }
 
 hasPendingLaunch.subscribe(configureLaunchPolling);
 windowActive.subscribe((active) => {
-  if (active && eventsReady) void launchStates.load();
+  if (active) void launchStates.load();
   configureLaunchPolling();
 });
 
+const launchEventSubscriptions = createRetryingSubscriptions(
+  [
+    {
+      subscribe: () => onGameLaunchStates((states) => launchStates.set(states)),
+      onReady: () => {
+        eventsReady = true;
+        configureLaunchPolling();
+      },
+      onError: (error) => {
+        console.warn("Game activity events unavailable; polling remains enabled", error);
+      },
+    },
+    {
+      subscribe: () => onShortcutLaunchFailure((message) => launchError.set(message)),
+      onError: (error) => {
+        console.warn("Shortcut failure events unavailable", error);
+      },
+    },
+  ],
+  { retryWarning: "Retrying launch event subscriptions failed" },
+);
+
 export function startLaunchEvents(): Promise<void> {
-  listening ??= (async () => {
-    try {
-      await onGameLaunchStates((states) => launchStates.set(states));
-      eventsReady = true;
-      configureLaunchPolling();
-    } catch (error) {
-      console.warn("Game activity events unavailable; polling remains enabled", error);
-    }
-    try {
-      await onShortcutLaunchFailure((message) => launchError.set(message));
-    } catch (error) {
-      console.warn("Shortcut failure events unavailable", error);
-    }
-  })();
-  return listening;
+  eventsAttempted = true;
+  return launchEventSubscriptions.start().catch(() => {
+    configureLaunchPolling();
+  });
 }
 
 export async function playGame(game: Game, profile: LaunchProfileChoice = { kind: "last_used" }): Promise<void> {

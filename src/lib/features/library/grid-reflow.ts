@@ -4,6 +4,7 @@ import { createGridMorph, type MorphCapture } from "./grid-morph";
 import { motionEasingCss as easing } from "./morph-plan";
 
 const duration = 280;
+const MAX_ANIMATED_CARDS = 150;
 
 interface Slot {
   left: number;
@@ -97,6 +98,10 @@ function observeGrid(grid: HTMLElement, layout?: Readable<unknown>) {
   });
 
   function glide(sameSize: boolean): void {
+    if (grid.children.length > MAX_ANIMATED_CARDS) {
+      slots.clear();
+      return;
+    }
     const viewport = window.innerHeight;
     const viewportTop = -grid.getBoundingClientRect().top;
     const top = viewportTop - viewport;

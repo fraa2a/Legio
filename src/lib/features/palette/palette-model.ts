@@ -1,6 +1,7 @@
 import type { IconName } from "../../components/ui/Icon.svelte";
 import type { Section } from "../../stores/navigation";
 import type { SettingsCategory } from "../settings/settings-categories";
+import { foldSearchText, scoreSearchMatch, splitSearchWords } from "../../utils/text-search.js";
 
 export type PaletteKind = "section" | "game" | "setting" | "action";
 
@@ -11,8 +12,6 @@ export interface PaletteItem {
   hint?: string;
   keywords?: string;
 }
-
-const fold = (value: string): string => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 interface IndexedPaletteItem<T extends PaletteItem> {
   readonly item: T;
@@ -25,27 +24,21 @@ export type PaletteIndex<T extends PaletteItem> = readonly IndexedPaletteItem<T>
 
 export function createPaletteIndex<T extends PaletteItem>(items: readonly T[]): PaletteIndex<T> {
   return items.map((item) => {
-    const foldedLabel = fold(item.label);
-    return { item, foldedLabel, words: foldedLabel.split(/[\s\-_:.]+/), foldedKeywords: item.keywords === undefined ? undefined : fold(item.keywords) };
+    const foldedLabel = foldSearchText(item.label);
+    return { item, foldedLabel, words: splitSearchWords(foldedLabel), foldedKeywords: item.keywords === undefined ? undefined : foldSearchText(item.keywords) };
   });
 }
 
 // Lower is better; null means the query does not match.
 function score({ foldedLabel, words, foldedKeywords }: IndexedPaletteItem<PaletteItem>, query: string): 0 | 1 | 2 | 3 | 4 | null {
-  if (foldedLabel.startsWith(query)) return 0;
-  if (words.some((word) => word.startsWith(query))) return 1;
-  if (foldedLabel.includes(query)) return 2;
-  if (foldedKeywords?.includes(query)) return 3;
-  let position = 0;
-  for (const character of foldedLabel) if (character === query[position]) position += 1;
-  return position === query.length ? 4 : null;
+  return scoreSearchMatch(foldedLabel, words, query, foldedKeywords);
 }
 
 // Items keep their given order inside a score, so callers list the likeliest targets first.
 export function rankIndexedPaletteItems<T extends PaletteItem>(index: PaletteIndex<T>, query: string, limit = 12): T[] {
   limit = Math.trunc(limit);
   if (!(limit > 0)) return [];
-  const needle = fold(query);
+  const needle = foldSearchText(query);
   if (needle === "") return index.slice(0, limit).map(({ item }) => item);
 
   const buckets: T[][] = [[], [], [], [], []];

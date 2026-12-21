@@ -8,7 +8,7 @@
   import Toggle from "../../components/ui/Toggle.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import TextField from "../../components/ui/TextField.svelte";
-  import { compatibilityRunnerLabel } from "../../services/game-settings";
+  import { buildRunnerOptions } from "../settings/runner-options";
   import { onboarding, startOnboarding, changeOnboarding, changeCompatibility, chooseOnboardingDirectory, completeOnboarding, endOnboardingPreview } from "../../stores/onboarding";
   import { appInfo } from "../../stores/app-info";
   import { launcherImport, resetLauncherImport, scanLaunchers } from "../../stores/launcher-import";
@@ -74,7 +74,7 @@
         {#if $onboarding.loading}<p role="status">{t("Caricamento...", $language)}</p>{/if}
         {#if $onboarding.compatibility}
           <SelectField id="onboarding-runner" label={t("Runner", $language)} value={$onboarding.compatibility.runnerPath ?? ""} disabled={$onboarding.loading}
-            options={[{ value: "", label: t("Scelta automatica", $language) }, ...($onboarding.compatibility.runnerPath && !$onboarding.runners.some((r) => r.path === $onboarding.compatibility?.runnerPath) ? [{ value: $onboarding.compatibility.runnerPath, label: $onboarding.compatibility.runnerPath }] : []), ...$onboarding.runners.map((runner) => ({ value: runner.path, label: compatibilityRunnerLabel(runner) }))]}
+            options={buildRunnerOptions($onboarding.runners, $onboarding.compatibility.runnerPath, t("Scelta automatica", $language))}
             onChange={(value) => changeCompatibility({ runnerPath: value || null })} />
           <TextField id="onboarding-prefix-root" label={t("Cartella predefinita dei prefix", $language)} value={$onboarding.compatibility.prefixRoot ?? ""} placeholder={t("Percorso opzionale", $language)} hint={t("Legio crea un prefix per gioco dentro questa cartella.", $language)} disabled={$onboarding.loading || $onboarding.saving} oninput={(value) => changeCompatibility({ prefixRoot: value || null })} />
           <div class="flex flex-wrap gap-2">

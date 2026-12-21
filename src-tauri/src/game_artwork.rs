@@ -193,14 +193,7 @@ impl GameArtworkStore {
             .lock()
             .map_err(|_| "Game artwork store lock was poisoned".to_owned())?;
         let directory = self.directory(kind)?;
-        let paths = existing_paths(&directory, &game_id, kind)?;
-        if paths.len() > 1 {
-            return Err(format!(
-                "More than one custom {} is stored for this game",
-                kind.label()
-            ));
-        }
-        let Some(path) = paths.into_iter().next() else {
+        let Some(path) = unique_artwork_path(&directory, &game_id, kind)? else {
             return Ok(None);
         };
         let mut header = [0; 12];
@@ -209,14 +202,7 @@ impl GameArtworkStore {
             .take(header.len() as u64)
             .read(&mut header)
             .map_err(|error| error.to_string())?;
-        let format = ImageFormat::from_steam_bytes(&header[..count])
-            .ok_or("Stored artwork has an unsupported image format")?;
-        if artwork_path(&directory, &game_id, format) != path {
-            return Err(format!(
-                "Stored {} format does not match its file name",
-                kind.label()
-            ));
-        }
+        validate_stored_format(&directory, &game_id, kind, &path, &header[..count])?;
         Ok(Some(path))
     }
 
@@ -328,11 +314,11 @@ fn existing_paths(
     Ok(paths)
 }
 
-fn load_artwork(
+fn unique_artwork_path(
     directory: &Path,
     game_id: &str,
     kind: ArtworkKind,
-) -> Result<Option<StoredArtwork>, String> {
+) -> Result<Option<PathBuf>, String> {
     let paths = existing_paths(directory, game_id, kind)?;
     if paths.len() > 1 {
         return Err(format!(
@@ -340,11 +326,17 @@ fn load_artwork(
             kind.label()
         ));
     }
-    let Some(path) = paths.into_iter().next() else {
-        return Ok(None);
-    };
-    let bytes = read_image(&path, &format!("stored {}", kind.label()))?;
-    let format = ImageFormat::from_steam_bytes(&bytes)
+    Ok(paths.into_iter().next())
+}
+
+fn validate_stored_format(
+    directory: &Path,
+    game_id: &str,
+    kind: ArtworkKind,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<ImageFormat, String> {
+    let format = ImageFormat::from_steam_bytes(bytes)
         .ok_or_else(|| format!("Stored {} has an unsupported image format", kind.label()))?;
     if artwork_path(directory, game_id, format) != path {
         return Err(format!(
@@ -352,6 +344,19 @@ fn load_artwork(
             kind.label()
         ));
     }
+    Ok(format)
+}
+
+fn load_artwork(
+    directory: &Path,
+    game_id: &str,
+    kind: ArtworkKind,
+) -> Result<Option<StoredArtwork>, String> {
+    let Some(path) = unique_artwork_path(directory, game_id, kind)? else {
+        return Ok(None);
+    };
+    let bytes = read_image(&path, &format!("stored {}", kind.label()))?;
+    let format = validate_stored_format(directory, game_id, kind, &path, &bytes)?;
     Ok(Some(StoredArtwork { bytes, format }))
 }
 

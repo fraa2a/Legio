@@ -9,7 +9,6 @@
   import { coverWidth } from "../library/library-model";
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
-  import { startVisibleRefresh } from "../../stores/visible-refresh";
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
@@ -22,26 +21,25 @@
   import { steamLibrary, importSteamLibrary } from "../../stores/steam-library";
   import { settings } from "../../stores/settings";
   import { markStartup } from "../../utils/startup-metrics";
-  import { playtime, recentGameIds } from "../../stores/playtime";
+  import { playtime, recentGamesList, startActivePlaytimeRefresh } from "../../stores/playtime";
   import GameCard from "../library/GameCard.svelte";
   import GameSettingsDialog from "../library/GameSettingsDialog.svelte";
   import ChangelogPanel from "./ChangelogPanel.svelte";
   import ActivityCalendar from "./ActivityCalendar.svelte";
   import LastPlayedHero from "./LastPlayedHero.svelte";
-  import { recentGames } from "./home-model";
 
   function addGame(): void {
     selectSection("library");
     addGameDialogOpen.set(true);
   }
 
-  const recent = $derived(recentGames($games.data, $playtime.data, $recentGameIds.data));
+  const recent = $derived($recentGamesList);
   const lastPlayed = $derived(recent[0] ?? null);
   let settingsGameId = $state<string | null>(null);
   const settingsGame = $derived($games.data.find((game) => game.id === settingsGameId) ?? null);
   const loading = $derived(($steamLibrary.importing || $games.status === 'idle' || $games.status === 'loading' || $playtime.status === 'idle' || $playtime.status === 'loading') && lastPlayed === null);
 
-  onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
+  onMount(() => startActivePlaytimeRefresh(30000));
 
   $effect(() => {
     if ($activeSection === "home" && !$playtimeRecapOpen && !$settings.data.launchInLibrary

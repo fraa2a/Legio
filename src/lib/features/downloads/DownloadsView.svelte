@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
   import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
-  import type { DownloadJob } from "../../services/downloads";
+  import { forecastDownloadSpace, type DownloadJob, type SpaceForecast } from "../../services/downloads";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
@@ -39,10 +40,11 @@
     splitDownloads,
   } from "./downloads-model";
 
-  let pendingJob = $state<string | null>(null);
+  const busyJobs = new SvelteSet<string>();
   let cancelTarget = $state<DownloadJob | null>(null);
   let removeTarget = $state<DownloadJob | null>(null);
   let clearingFinished = $state(false);
+  let spaceForecast = $state<SpaceForecast | null>(null);
 
   const sections = $derived(splitDownloads($downloads.data));
   const pending = $derived(
@@ -51,6 +53,22 @@
     ),
   );
   const required = $derived(downloadBytes(pending));
+  const queueSpaceKey = $derived(pending.map((job) => `${job.id}:${job.status}:${job.sizeBytes}`).join("|"));
+
+  $effect(() => {
+    void queueSpaceKey;
+    void $installedFolder.data?.directory;
+    if (pending.length === 0) {
+      spaceForecast = null;
+      return;
+    }
+    let cancelled = false;
+    void forecastDownloadSpace(0, null).then(
+      (result) => { if (!cancelled) spaceForecast = result; },
+      () => { if (!cancelled) spaceForecast = null; },
+    );
+    return () => { cancelled = true; };
+  });
   const networkSpeed = $derived(activeSpeed(pending));
   const queueOffset = $derived(
     sections.primary !== null && isReorderable(sections.primary) ? 1 : 0,
@@ -58,16 +76,24 @@
   const gamesById = $derived(new Map($games.data.map((game) => [game.id, game])));
 
   async function run(action: (id: string) => Promise<void>, job: DownloadJob): Promise<void> {
-    pendingJob = job.id;
+    busyJobs.add(job.id);
     try {
       await action(job.id);
       if (action === removeJob) showToast(t("Download di {0} rimosso.", $language, [job.name]), "success");
     } catch (error) {
       showToast(t("Operazione sul download di {0} non riuscita.", $language, [job.name]), "error", { detail: toMessage(error) });
     } finally {
-      pendingJob = null;
+      busyJobs.delete(job.id);
     }
   }
+
+  const listActions = {
+    onPause: (job: DownloadJob) => void run(pauseJob, job),
+    onResume: (job: DownloadJob) => void run(resumeJob, job),
+    onRetry: (job: DownloadJob) => void run(retryJob, job),
+    onCancel: (job: DownloadJob) => { cancelTarget = job; },
+    onRemove: (job: DownloadJob) => { removeTarget = job; },
+  };
 
   async function confirmRemove(): Promise<void> {
     const job = removeTarget;
@@ -98,8 +124,9 @@
   }
 
   function queueReordered(ids: string[]): void {
+    const queueById = new Map(sections.queue.map((job) => [job.id, job]));
     const ordered = ids
-      .map((id) => sections.queue.find((job) => job.id === id))
+      .map((id) => queueById.get(id))
       .filter((job): job is DownloadJob => job !== undefined);
     void applyReorder(reorderPayload(sections.primary, ordered));
   }
@@ -146,7 +173,7 @@
           {#key primary.id}
             <ActiveDownloadCard
               job={primary}
-              busy={pendingJob === primary.id}
+              busy={busyJobs.has(primary.id)}
               onPause={() => void run(pauseJob, primary)}
               onResume={() => void run(resumeJob, primary)}
               onRetry={() => void run(retryJob, primary)}
@@ -160,12 +187,8 @@
           <Panel title={t("In corso", $language)}>
             <DownloadList
               jobs={sections.processing}
-              busyJob={pendingJob}
-              onPause={(job) => void run(pauseJob, job)}
-              onResume={(job) => void run(resumeJob, job)}
-              onRetry={(job) => void run(retryJob, job)}
-              onCancel={(job) => (cancelTarget = job)}
-              onRemove={(job) => (removeTarget = job)}
+              {busyJobs}
+              {...listActions}
             />
           </Panel>
         {/if}
@@ -182,13 +205,9 @@
               reorder
               positions
               positionOffset={queueOffset}
-              busyJob={pendingJob}
+              {busyJobs}
               onReorder={queueReordered}
-              onPause={(job) => void run(pauseJob, job)}
-              onResume={(job) => void run(resumeJob, job)}
-              onRetry={(job) => void run(retryJob, job)}
-              onCancel={(job) => (cancelTarget = job)}
-              onRemove={(job) => (removeTarget = job)}
+              {...listActions}
             />
           </Panel>
         {/if}
@@ -201,14 +220,14 @@
                   label={t("Rimuovi completati ({0})", $language, [$finishedDownloadCount])}
                   variant="secondary"
                   size="sm"
-                  disabled={clearingFinished || pendingJob !== null}
+                  disabled={clearingFinished || busyJobs.size > 0}
                   onClick={() => void clearFinished()}
                 />
               {/if}
             {/snippet}
             <CompletedDownloads
               jobs={sections.finished}
-              busyJob={pendingJob}
+              {busyJobs}
               {canPlay}
               onPlay={play}
               onRemove={(job) => (removeTarget = job)}
@@ -223,6 +242,7 @@
           folder={$installedFolder.data}
           status={$installedFolder.status}
           downloadBytes={required}
+          {spaceForecast}
           speedBps={networkSpeed}
           bandwidthLimit={$bandwidthLimit.data}
           onRetry={() => void installedFolder.load()}

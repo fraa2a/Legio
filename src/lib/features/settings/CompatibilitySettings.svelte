@@ -7,8 +7,9 @@
   import { showToast } from "../../stores/toast";
   import Button from "../../components/ui/Button.svelte";
   import { mapToText, parseMap } from "../../services/launch-fields";
-  import { compatibilityRunnerLabel, isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
+  import { isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
   import { t, language } from "../../i18n";
+  import { buildRunnerOptions } from "./runner-options";
   import { onMount } from "svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
@@ -25,8 +26,16 @@
     type CompatibilityRunner,
   } from "../../services/game-settings";
   import { appInfo } from "../../stores/app-info";
-  import { createAutosave } from "../../services/autosave.svelte.js";
+  import { createDraftAutosave } from "../../services/autosave.svelte.js";
   import { toMessage } from "../../utils/errors";
+
+  interface CompatibilityDraft {
+    defaults: CompatibilityDefaults;
+    argumentsBefore: string;
+    argumentsAfter: string;
+    environmentText: string;
+    dllOverridesText: string;
+  }
 
   let defaults = $state<CompatibilityDefaults>({ ...emptyCompatibilityDefaults });
   let argumentsBefore = $state("");
@@ -37,31 +46,56 @@
   let ntsyncAvailable = $state(false);
   let logsDirectory = $state<string | null>(null);
   let loading = $state(true);
-  let saving = $state(false);
-  let baseline = $state<string | null>(null);
-  let failedSnapshot: string | null = null;
-  const serialized = $derived(JSON.stringify({ defaults, argumentsBefore, argumentsAfter, environmentText, dllOverridesText }));
+
+  function draftFromDefaults(value: CompatibilityDefaults): CompatibilityDraft {
+    return {
+      defaults: value,
+      argumentsBefore: value.argumentsBefore.join("\n"),
+      argumentsAfter: value.argumentsAfter.join("\n"),
+      environmentText: mapToText(value.environment),
+      dllOverridesText: mapToText(value.dllOverrides),
+    };
+  }
+
+  function captureDraft(): CompatibilityDraft {
+    return {
+      defaults: $state.snapshot(defaults),
+      argumentsBefore,
+      argumentsAfter,
+      environmentText,
+      dllOverridesText,
+    };
+  }
+
+  function applyDraft(draft: CompatibilityDraft): void {
+    defaults = draft.defaults;
+    argumentsBefore = draft.argumentsBefore;
+    argumentsAfter = draft.argumentsAfter;
+    environmentText = draft.environmentText;
+    dllOverridesText = draft.dllOverridesText;
+  }
 
   onMount(() => {
     void load();
   });
 
-  const autosave = createAutosave({
-    due: () => baseline !== null && serialized !== baseline && serialized !== failedSnapshot && !saving,
-    save,
-    finalSave: () => {
-      if (baseline === null || serialized === baseline || serialized === failedSnapshot) return null;
-      const snapshot = serialized;
-      const draft = structuredClone($state.snapshot(defaults));
-      const before = argumentsBefore;
-      const after = argumentsAfter;
-      const environment = environmentText;
-      const dll = dllOverridesText;
-      return async () => {
-        if (baseline !== null && snapshot !== baseline && snapshot !== failedSnapshot) {
-          await persist(snapshot, draft, before, after, environment, dll);
-        }
-      };
+  const autosave = createDraftAutosave<CompatibilityDraft>({
+    capture: captureDraft,
+    persist: async (draft, snapshot) => {
+      const updated = await saveCompatibilityDefaults({
+        ...draft.defaults,
+        workingDirectory: null,
+        argumentsBefore: parseArguments(draft.argumentsBefore),
+        argumentsAfter: parseArguments(draft.argumentsAfter),
+        environment: parseMap(draft.environmentText, t("Variabili ambiente", $language)),
+        dllOverrides: parseMap(draft.dllOverridesText, t("Override DLL", $language)),
+      });
+      const canonical = draftFromDefaults(updated);
+      if (JSON.stringify(captureDraft()) === snapshot) applyDraft(canonical);
+      return canonical;
+    },
+    onError: (error) => {
+      showToast(t("Impossibile salvare le impostazioni di compatibilità.", $language), "error", { detail: toMessage(error) });
     },
   });
 
@@ -83,12 +117,9 @@
       getCompatibilityLogsDirectory(),
     ]);
     if (defaultsResult.status === "fulfilled") {
-      defaults = defaultsResult.value;
-      argumentsBefore = defaults.argumentsBefore.join("\n");
-      argumentsAfter = defaults.argumentsAfter.join("\n");
-      environmentText = mapToText(defaults.environment);
-      dllOverridesText = mapToText(defaults.dllOverrides);
-      baseline = serialized;
+      const loaded = draftFromDefaults(defaultsResult.value);
+      applyDraft(loaded);
+      autosave.setBaseline(loaded);
     }
     if (runnersResult.status === "fulfilled") {
       runners = runnersResult.value.runners;
@@ -112,61 +143,7 @@
     return value === "" ? [] : value.split("\n").map((line) => line.replace(/\r$/, ""));
   }
 
-  function save(): Promise<void> {
-    const snapshot = serialized;
-    const draft = structuredClone($state.snapshot(defaults));
-    const before = argumentsBefore;
-    const after = argumentsAfter;
-    const environment = environmentText;
-    const dll = dllOverridesText;
-    return autosave.run(() => persist(snapshot, draft, before, after, environment, dll));
-  }
-
-  async function persist(
-    snapshot: string,
-    draft: CompatibilityDefaults,
-    before: string,
-    after: string,
-    environment: string,
-    dll: string,
-  ): Promise<void> {
-    saving = true;
-    try {
-      const updated = await saveCompatibilityDefaults({
-        ...draft,
-        workingDirectory: null,
-        argumentsBefore: parseArguments(before),
-        argumentsAfter: parseArguments(after),
-        environment: parseMap(environment, t("Variabili ambiente", $language)),
-        dllOverrides: parseMap(dll, t("Override DLL", $language)),
-      });
-      if (serialized === snapshot) {
-        defaults = updated;
-        argumentsBefore = updated.argumentsBefore.join("\n");
-        argumentsAfter = updated.argumentsAfter.join("\n");
-        environmentText = mapToText(updated.environment);
-        dllOverridesText = mapToText(updated.dllOverrides);
-      }
-      baseline = JSON.stringify({ defaults: updated, argumentsBefore: updated.argumentsBefore.join("\n"), argumentsAfter: updated.argumentsAfter.join("\n"), environmentText: mapToText(updated.environment), dllOverridesText: mapToText(updated.dllOverrides) });
-      failedSnapshot = null;
-    } catch (error) {
-      failedSnapshot = snapshot;
-      showToast(t("Impossibile salvare le impostazioni di compatibilità.", $language), "error", { detail: toMessage(error) });
-    } finally {
-      saving = false;
-    }
-  }
-
-  const runnerOptions = $derived([
-    { value: "", label: t("Scelta automatica", $language) },
-    ...(defaults.runnerPath && !runners.some((runner) => runner.path === defaults.runnerPath)
-      ? [{ value: defaults.runnerPath, label: defaults.runnerPath }]
-      : []),
-    ...runners.map((runner) => ({
-      value: runner.path,
-      label: compatibilityRunnerLabel(runner),
-    })),
-  ]);
+  const runnerOptions = $derived(buildRunnerOptions(runners, defaults.runnerPath, t("Scelta automatica", $language)));
 
   function setGraphicsRenderer(value: string): void {
     if (isGraphicsRenderer(value)) defaults = { ...defaults, graphicsRenderer: value };

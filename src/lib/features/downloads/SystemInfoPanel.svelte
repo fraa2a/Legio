@@ -6,6 +6,7 @@
   import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
   import type { LoadStatus } from "../../stores/resource";
+  import type { SpaceForecast } from "../../services/downloads";
   import Button from "../../components/ui/Button.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
   import Panel from "../../components/ui/Panel.svelte";
@@ -17,6 +18,7 @@
     folder,
     status,
     downloadBytes,
+    spaceForecast = null,
     speedBps,
     bandwidthLimit,
     onRetry,
@@ -25,6 +27,7 @@
     folder: { directory: string; freeBytes: number; totalBytes: number } | null;
     status: LoadStatus;
     downloadBytes: number;
+    spaceForecast?: SpaceForecast | null;
     speedBps: number;
     bandwidthLimit: number;
     onRetry: () => void;
@@ -35,12 +38,21 @@
     if (folder === null || folder.totalBytes <= 0) return 0;
     return Math.min(100, ((folder.totalBytes - folder.freeBytes) / folder.totalBytes) * 100);
   });
-  const insufficient = $derived(folder !== null && downloadBytes > folder.freeBytes);
+  const shortVolume = $derived(
+    spaceForecast?.volumes.find((volume) => volume.freeBytes !== null && volume.reservedBytes > volume.freeBytes) ?? null,
+  );
+  const insufficient = $derived(
+    spaceForecast !== null
+      ? spaceForecast.verdict === "insufficient" || shortVolume !== null
+      : (folder !== null && downloadBytes > folder.freeBytes),
+  );
   $effect(() => {
-    if (folder === null) return;
+    if (folder === null && spaceForecast === null) return;
     if (insufficient && !notifiedLowSpace) {
+      const needed = shortVolume?.reservedBytes ?? downloadBytes;
+      const available = shortVolume?.freeBytes ?? folder?.freeBytes ?? 0;
       showToast(t("La coda richiede più spazio di quello disponibile.", $language), "warning", {
-        detail: t("{0} richiesti, {1} disponibili.", $language, [formatBytes(downloadBytes, $language), formatBytes(folder.freeBytes, $language)]),
+        detail: t("{0} richiesti, {1} disponibili.", $language, [formatBytes(needed, $language), formatBytes(available, $language)]),
       });
     }
     notifiedLowSpace = insufficient;

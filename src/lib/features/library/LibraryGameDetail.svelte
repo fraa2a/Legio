@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
+  import { get } from "svelte/store";
   import { onMount } from "svelte";
-  import { startVisibleRefresh } from "../../stores/visible-refresh";
   import { formatDateTime } from "../../utils/format";
   import { games } from "../../stores/games";
   import {
@@ -13,7 +13,7 @@
     stopGameProcess,
   } from "../../stores/launch";
   import { activeSection, closeGame, openGame, selectedGameId } from "../../stores/navigation";
-  import { playtime } from "../../stores/playtime";
+  import { playtime, playtimeByGame, startActivePlaytimeRefresh } from "../../stores/playtime";
   import { steamDetails } from "../../stores/steam-details";
   import Button from "../../components/ui/Button.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
@@ -52,7 +52,7 @@
     ($launchStateByGame.get(id)?.status ?? "idle") !== "idle" || (activeProfileId !== null && $busyProfiles.has(activeProfileId))));
   let switchingVersion = $state(false);
   const versionOptions = $derived(instanceReleaseOptions(libraryVersions.map((candidate) => {
-    const lastPlayed = $playtime.data.find((summary) => summary.gameId === candidate.id)?.lastPlayedAt ?? null;
+    const lastPlayed = $playtimeByGame.get(candidate.id)?.lastPlayedAt ?? null;
     return { id: candidate.id, name: candidate.name, subtitle: lastPlayed === null ? t("Mai giocato", $language) : t("Ultima partita: {0}", $language, [formatDateTime(lastPlayed / 1000, $language)]), isSteam: candidate.steamInstallPath !== null };
   }), modStates));
   const selectedVersionId = $derived(game === null ? "" : selectedInstanceId(game.id, modStates.get(game.id)));
@@ -71,8 +71,8 @@
 
   onMount(() => {
     void loadModdableGames();
-    void libraryOrganization.load();
-    return startVisibleRefresh(() => void playtime.load(), 30000);
+    if (get(libraryOrganization).status === "idle") void libraryOrganization.load();
+    return startActivePlaytimeRefresh(30000);
   });
 
   $effect(() => {

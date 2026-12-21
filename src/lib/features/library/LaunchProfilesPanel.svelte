@@ -4,12 +4,12 @@
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import {
-    compatibilityRunnerLabel,
     getCompatibilityDefaults,
     getGameCompatibilityOverrides,
     listCompatibilityRunners,
     type CompatibilityRunner,
   } from "../../services/game-settings";
+  import { buildRunnerOptions } from "../settings/runner-options";
   import type { LaunchProfile } from "../../services/launch-profiles";
   import { appInfo } from "../../stores/app-info";
   import { usesCompatibilityRunner } from "../../services/game-settings";
@@ -73,12 +73,7 @@
     return () => { disposed = true; };
   });
 
-  const runnerOptions = $derived.by(() => {
-    const known = runners.map((runner) => ({ value: runner.path, label: compatibilityRunnerLabel(runner) }));
-    return draft.runnerPath.length > 0 && !known.some((option) => option.value === draft.runnerPath)
-      ? [{ value: draft.runnerPath, label: draft.runnerPath }, ...known]
-      : known;
-  });
+  const runnerOptions = $derived(buildRunnerOptions(runners, draft.runnerPath));
   const atLimit = $derived(profiles.length >= maxProfilesPerGame);
 
   function startEditing(profile: LaunchProfile | null): void {

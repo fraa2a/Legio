@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { monthCalendar } from "../src/lib/features/home/home-model.ts";
+import { monthCalendar, recentGames } from "../src/lib/features/home/home-model.ts";
+
+test("recentGames aggregates playtime across installations sharing a steamAppId", () => {
+  const games = [
+    { id: "a", name: "Portal", steamAppId: 400 },
+    { id: "b", name: "Portal Modded", steamAppId: 400 },
+    { id: "c", name: "Solo", steamAppId: null },
+  ];
+  const summaries = [
+    { gameId: "a", totalMilliseconds: 1000, activeSessions: 0, lastPlayedAt: 10 },
+    { gameId: "b", totalMilliseconds: 2500, activeSessions: 1, lastPlayedAt: 20 },
+    { gameId: "c", totalMilliseconds: 500, activeSessions: 0, lastPlayedAt: 5 },
+  ];
+  const recent = recentGames(games, summaries, ["a", "c"]);
+  assert.equal(recent.length, 2);
+  assert.deepEqual(recent[0].summary, {
+    gameId: "a",
+    totalMilliseconds: 3500,
+    activeSessions: 1,
+    lastPlayedAt: 20,
+  });
+  assert.equal(recent[1].summary.totalMilliseconds, 500);
+});
 
 test("calendar leaves days outside the month blank and expands to six weeks", () => {
   const october = monthCalendar(2026, 9);

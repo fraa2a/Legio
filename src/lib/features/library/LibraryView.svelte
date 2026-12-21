@@ -1,7 +1,6 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
-  import { startVisibleRefresh } from "../../stores/visible-refresh";
   import Button from "../../components/ui/Button.svelte";
   import { playStatusLabel } from "./library-labels";
   import Skeleton from "../../components/ui/Skeleton.svelte";
@@ -16,7 +15,7 @@
   import { launchStateByGame } from "../../stores/launch";
   import { activeSection, openGame, selectedGameId } from "../../stores/navigation";
   import { showTitleBarContent } from "../../stores/title-bar";
-  import { playtime } from "../../stores/playtime";
+  import { playtimeByGame, startActivePlaytimeRefresh } from "../../stores/playtime";
   import { steamLibrary } from "../../stores/steam-library";
   import { settings } from "../../stores/settings";
   import { showToast } from "../../stores/toast";
@@ -30,12 +29,16 @@
   import { coverWidth, filterLibraryGroups, groupLibraryGames, libraryItemsUnsorted } from "./library-model";
   import { collectionMembership, filterEntries, hasActiveFilters, libraryEntries, sortEntries, type LibraryEntry } from "./library-organize";
 
-  onMount(() => startVisibleRefresh(() => void playtime.load(), 30000));
+  onMount(() => startActivePlaytimeRefresh(30000));
 
   // Membership and insertion times follow games that were added or removed.
+  let lastGameIdsSignature = "";
   $effect(() => {
-    void $games.data;
-    void libraryOrganization.load();
+    const signature = $games.data.map((game) => game.id).join("\0");
+    if (signature !== lastGameIdsSignature || $libraryOrganization.status === "idle") {
+      lastGameIdsSignature = signature;
+      void libraryOrganization.load();
+    }
   });
 
   let organizingId = $state<string | null>(null);
@@ -43,13 +46,13 @@
 
   const allGroups = $derived(groupLibraryGames($games.data));
   const groups = $derived(filterLibraryGroups(allGroups, $libraryQuery));
-  const summaries = $derived(new Map($playtime.data.map((summary) => [summary.gameId, summary])));
   const collections = $derived($libraryOrganization.data.collections);
+  const membership = $derived(collectionMembership(collections));
   const entries = $derived(libraryEntries(
-    libraryItemsUnsorted(groups, $libraryQuery, summaries, $launchStateByGame),
-    summaries,
+    libraryItemsUnsorted(groups, $libraryQuery, $playtimeByGame, $launchStateByGame),
+    $playtimeByGame,
     $organizationByGame,
-    collectionMembership(collections),
+    membership,
   ));
   const collectionFilter = $derived(collections.some((collection) => collection.id === $libraryCollection) ? $libraryCollection : null);
   const visible = $derived(sortEntries(filterEntries(entries, $libraryView, collectionFilter), $libraryView.sort, $libraryView.descending));

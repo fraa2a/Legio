@@ -6,7 +6,9 @@
   import { t, language } from "../../i18n";
   import { notifyResourceErrors } from "../../stores/resource-notifications";
   import { onMount } from "svelte";
-  import { startVisibleRefresh } from "../../stores/visible-refresh";
+  import { get } from "svelte/store";
+  import { hasRunningGame } from "../../stores/launch";
+  import { windowActive } from "../../stores/window-activity";
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
@@ -36,10 +38,64 @@
     void current.load();
     return stop;
   });
-  onMount(() => startVisibleRefresh(() => {
-    now = new Date();
-    if (monthOffset === 0) void activity.load();
-  }, 30000));
+  onMount(() => {
+    let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let wasRunning = get(hasRunningGame);
+
+    const scheduleMidnight = (): void => {
+      if (midnightTimer !== null) clearTimeout(midnightTimer);
+      const current = new Date();
+      const nextMidnight = new Date(current.getFullYear(), current.getMonth(), current.getDate() + 1).getTime();
+      midnightTimer = setTimeout(() => {
+        now = new Date();
+        if (monthOffset === 0) void activity.load();
+        scheduleMidnight();
+      }, Math.max(1000, nextMidnight - current.getTime() + 50));
+    };
+
+    const syncRunningPoll = (): void => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (get(windowActive) && get(hasRunningGame)) {
+        pollTimer = setInterval(() => {
+          if (monthOffset === 0) void activity.load();
+        }, 60000);
+      }
+    };
+
+    scheduleMidnight();
+    syncRunningPoll();
+
+    const stopActive = windowActive.subscribe((active) => {
+      if (active) {
+        const current = new Date();
+        if (current.toDateString() !== now.toDateString()) {
+          now = current;
+          if (monthOffset === 0) void activity.load();
+          scheduleMidnight();
+        }
+      }
+      syncRunningPoll();
+    });
+
+    const stopRunning = hasRunningGame.subscribe((running) => {
+      if (running !== wasRunning) {
+        wasRunning = running;
+        if (monthOffset === 0) void activity.load();
+      }
+      syncRunningPoll();
+    });
+
+    return () => {
+      stopActive();
+      stopRunning();
+      if (midnightTimer !== null) clearTimeout(midnightTimer);
+      if (pollTimer !== null) clearInterval(pollTimer);
+    };
+  });
 </script>
 
 <Panel title={t("Attività di gioco", $language)} description={monthLabel.charAt(0).toLocaleUpperCase() + monthLabel.slice(1)}>

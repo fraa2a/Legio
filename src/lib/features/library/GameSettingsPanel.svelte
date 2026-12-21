@@ -7,6 +7,7 @@
   import { showToast } from "../../stores/toast";
   import { mapToText, parseMap } from "../../services/launch-fields";
   import { isGraphicsRenderer, isWaylandMode } from "../../services/game-settings";
+  import { withConfiguredRunner } from "../settings/runner-options";
   import { t, language } from "../../i18n";
   import { onMount } from "svelte";
   import type { Game } from "../../services/local-state";
@@ -231,12 +232,7 @@
   }
 
   const selectedRunnerPath = $derived(overrides.runnerPath ?? defaults?.runnerPath ?? runners[0]?.path ?? "");
-  const runnerChoices = $derived.by(() => {
-    if (selectedRunnerPath.length > 0 && !runners.some((runner) => runner.path === selectedRunnerPath)) {
-      return [{ kind: "configured", name: selectedRunnerPath, version: "", path: selectedRunnerPath }, ...runners];
-    }
-    return runners;
-  });
+  const runnerChoices = $derived(withConfiguredRunner(runners, selectedRunnerPath));
 
   function selectRunner(path: string): void {
     const inheritedRunner = defaults?.runnerPath ?? runners[0]?.path ?? "";

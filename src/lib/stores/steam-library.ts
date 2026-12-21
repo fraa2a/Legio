@@ -96,7 +96,11 @@ async function syncSteamLibrary(): Promise<void> {
   steamLibrary.update((state) => ({ ...state, status: "loading", importing: true, error: null }));
   try {
     const importResult = await importSteamInstallations();
-    await Promise.all([games.reload(), hiddenSteamGames.reload()]);
+    const changed = importResult.inserted > 0 || importResult.updated > 0 || importResult.removed > 0;
+    const reloads: Promise<void>[] = [];
+    if (changed || get(games).status === "idle") reloads.push(games.reload());
+    if (changed || get(hiddenSteamGames).status === "idle") reloads.push(hiddenSteamGames.reload());
+    if (reloads.length > 0) await Promise.all(reloads);
     reportSyncFailure(null);
     publishDiagnostics(importResult.diagnostics);
     steamLibrary.set({ status: "ready", importing: false, importResult, error: null });

@@ -11,8 +11,9 @@ import { startModLinks } from "./mod-links";
 import { source, refreshSource } from "./source";
 import { checkConnectivity, network } from "./network";
 import { hasPendingLaunch, launchError, launchStates, startLaunchEvents } from "./launch";
-import { playtime } from "./playtime";
+import { playtime, recentGameIds } from "./playtime";
 import { importSteamLibrary } from "./steam-library";
+import { windowVisible } from "./window-activity";
 import { get } from "svelte/store";
 import { showToast } from "./toast";
 import { t } from "../i18n";
@@ -22,6 +23,7 @@ import { databaseFailure } from "./database-recovery";
 import { announceInstalledVersion } from "./update-notes";
 import { toMessage } from "../utils/errors";
 import { markStartup } from "../utils/startup-metrics";
+import { createRetryingSubscriptions } from "./event-subscriptions";
 
 let steamScanTimer: ReturnType<typeof setInterval> | null = null;
 let startupWarningsShown = false;
@@ -31,70 +33,27 @@ export function configureSteamScanInterval(minutes: number): void {
   steamScanTimer = null;
   if (!get(settings).data.syncSteamGames) return;
   steamScanTimer = setInterval(() => {
-    if (get(settings).data.syncSteamGames && !get(hasPendingLaunch)) void importSteamLibrary();
+    if (get(settings).data.syncSteamGames && !get(hasPendingLaunch) && get(windowVisible)) void importSteamLibrary();
   }, minutes * 60 * 1000);
 }
 
-let appEvents: Promise<void> | null = null;
-let appEventsRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let appEventsRetryAttempt = 0;
-const MAX_EVENT_RETRY_ATTEMPTS = 5;
-const EVENT_RETRY_BASE_MS = 1000;
+const appEventSubscriptions = createRetryingSubscriptions(
+  [
+    { subscribe: startQueueShutdown },
+    { subscribe: () => listenDownloadsChanged(() => { void downloads.reload(); }) },
+    {
+      subscribe: () =>
+        listenGameUpdatesChanged(() => {
+          void gameUpdates.reload();
+          void source.reload();
+        }),
+    },
+  ],
+  { retryWarning: "Retrying startup event subscriptions failed" },
+);
 
-interface EventSubscription {
-  subscribe: () => Promise<() => void>;
-  unlisten: (() => void) | null;
-}
-
-const eventSubscriptions: EventSubscription[] = [
-  { subscribe: startQueueShutdown, unlisten: null },
-  { subscribe: () => listenDownloadsChanged(() => { void downloads.reload(); }), unlisten: null },
-  {
-    subscribe: () =>
-      listenGameUpdatesChanged(() => {
-        void gameUpdates.reload();
-        void source.reload();
-      }),
-    unlisten: null,
-  },
-];
-
-function scheduleAppEventsRetry(): void {
-  if (appEventsRetryTimer !== null || appEventsRetryAttempt >= MAX_EVENT_RETRY_ATTEMPTS) return;
-  const delay = EVENT_RETRY_BASE_MS * 2 ** appEventsRetryAttempt;
-  appEventsRetryAttempt += 1;
-  appEventsRetryTimer = setTimeout(() => {
-    appEventsRetryTimer = null;
-    void startAppEvents().catch((error: unknown) => {
-      console.warn("Retrying startup event subscriptions failed", error);
-    });
-  }, delay);
-}
-
-// Keeps already-registered listeners active and retries only failed ones with backoff.
 function startAppEvents(): Promise<void> {
-  appEvents ??= (async () => {
-    let firstError: unknown = null;
-    for (const entry of eventSubscriptions) {
-      if (entry.unlisten !== null) continue;
-      try {
-        entry.unlisten = await entry.subscribe();
-      } catch (error: unknown) {
-        firstError ??= error;
-      }
-    }
-    if (firstError !== null) {
-      appEvents = null;
-      scheduleAppEventsRetry();
-      throw firstError;
-    }
-    if (appEventsRetryTimer !== null) {
-      clearTimeout(appEventsRetryTimer);
-      appEventsRetryTimer = null;
-    }
-    appEventsRetryAttempt = 0;
-  })();
-  return appEvents;
+  return appEventSubscriptions.start();
 }
 
 export async function checkForAppUpdateWhenEnabled(): Promise<void> {
@@ -110,8 +69,10 @@ export async function hydrateApp(): Promise<void> {
     return;
   }
   await startLaunchEvents();
-  if (get(settings).status !== "ready") await settings.load();
-  if (get(appInfo).status !== "ready") await appInfo.load();
+  await Promise.all([
+    get(settings).status !== "ready" ? settings.load() : Promise.resolve(),
+    get(appInfo).status !== "ready" ? appInfo.load() : Promise.resolve(),
+  ]);
   const startup = await getStartupRecoveryStatus();
   markStartup("recovery-ready");
   if (startup.recoveryError !== null) showToast(startup.recoveryError, "error", { persistent: true });
@@ -130,6 +91,7 @@ export async function hydrateApp(): Promise<void> {
     network.load(),
     launchStates.load(),
     playtime.load(),
+    recentGameIds.load(),
   ]);
   startDownloadProgressPolling();
   await startAppEvents().catch((error: unknown) => {

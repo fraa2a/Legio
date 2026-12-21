@@ -240,17 +240,39 @@ impl Database {
         }
 
         self.with_connection(|connection| {
-            let changed = connection
+            let transaction = connection.unchecked_transaction().map_err(database_error)?;
+            snapshot_and_close_sessions_for_game(&transaction, &id)?;
+            let changed = transaction
                 .execute("DELETE FROM games WHERE id = ?1", [&id])
                 .map_err(database_error)?;
             if changed == 0 {
                 return Err("game was not found".to_owned());
             }
-            Ok(())
+            transaction.commit().map_err(database_error)
         })?;
         crate::game_library::flush_registered(self);
         Ok(())
     }
+}
+
+/// Snapshots identity metadata and closes any open session at `last_seen_at` before a game row is deleted.
+pub(crate) fn snapshot_and_close_sessions_for_game(
+    transaction: &rusqlite::Transaction<'_>,
+    game_id: &str,
+) -> Result<(), String> {
+    transaction
+        .execute(
+            "UPDATE game_sessions
+             SET historical_game_id = COALESCE(historical_game_id, game_id),
+                 game_name = COALESCE((SELECT COALESCE(name_override, automatic_name) FROM games WHERE id = ?1), game_name),
+                 steam_app_id = COALESCE((SELECT steam_app_id FROM games WHERE id = ?1), steam_app_id),
+                 ended_at = COALESCE(ended_at, last_seen_at),
+                 end_reason = COALESCE(end_reason, 'interrupted')
+             WHERE game_id = ?1",
+            [game_id],
+        )
+        .map_err(database_error)?;
+    Ok(())
 }
 
 /// The `games` columns that `game_from_row` reads, in its order.

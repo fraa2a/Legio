@@ -1233,6 +1233,19 @@ fn import_locked(
     if conflict.is_some_and(|path| Path::new(&path).exists()) {
         return Err("This library is already registered at another location".into());
     }
+    let manifest_hash = fingerprint(&library)?;
+    let existing_hash: Option<Option<String>> = database.with_connection(|c| {
+        c.query_row(
+            "SELECT manifest_hash FROM game_libraries WHERE root=?1 AND dirty=0",
+            [root.to_string_lossy()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(database_error)
+    })?;
+    if existing_hash.flatten().as_deref() == Some(manifest_hash.as_str()) {
+        return Ok(());
+    }
     index(database, root, &library, true)?;
     let id = register(database, root, Some(&library))?;
     if id != library.library_id {
@@ -1241,7 +1254,7 @@ fn import_locked(
     database.with_connection(|c| {
         c.execute(
             "UPDATE game_libraries SET dirty=0,warning=NULL,manifest_hash=?2 WHERE root=?1",
-            params![root.to_string_lossy(), fingerprint(&library)?],
+            params![root.to_string_lossy(), manifest_hash],
         )
         .map_err(database_error)?;
         Ok(())

@@ -43,12 +43,23 @@ fn import_scan(database: &Database, scan: SteamScan) -> Result<SteamImportResult
             *scanned_counts.entry(game.app_id).or_insert(0usize) += 1;
         }
         {
-            let mut remove = transaction
-                .prepare("DELETE FROM games WHERE steam_app_id = ?1 AND automatic_name = ?2 AND steam_install_path = ?3 AND name_override IS NULL AND steam_account_id IS NULL AND executable_path IS NULL AND favorite = 0 AND play_status = 'none' AND NOT EXISTS (SELECT 1 FROM collection_games WHERE game_id = games.id)")
+            let mut find_removable = transaction
+                .prepare("SELECT id FROM games WHERE steam_app_id = ?1 AND automatic_name = ?2 AND steam_install_path = ?3 AND name_override IS NULL AND steam_account_id IS NULL AND executable_path IS NULL AND favorite = 0 AND play_status = 'none' AND NOT EXISTS (SELECT 1 FROM collection_games WHERE game_id = games.id)")
+                .map_err(database_error)?;
+            let mut remove_by_id = transaction
+                .prepare("DELETE FROM games WHERE id = ?1")
                 .map_err(database_error)?;
             for app in scan.excluded_non_games {
                 if let Ok(name) = required_name(app.name, "automatic name") {
-                    result.removed += remove.execute(params![app.app_id, name, app.install_path]).map_err(database_error)?;
+                    let ids: Vec<String> = find_removable
+                        .query_map(params![app.app_id, name, app.install_path], |row| row.get(0))
+                        .map_err(database_error)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(database_error)?;
+                    for id in ids {
+                        crate::database::snapshot_and_close_sessions_for_game(&transaction, &id)?;
+                        result.removed += remove_by_id.execute([&id]).map_err(database_error)?;
+                    }
                 }
             }
             let mut count = transaction
@@ -532,6 +543,54 @@ mod tests {
         assert_eq!((partial.detected, partial.inserted), (1, 1));
         assert_eq!(partial.diagnostics, diagnostics);
         assert!(database.games().unwrap().contains(&manual));
+    }
+
+    #[test]
+    fn reclassifying_steam_game_with_active_session_closes_session_at_last_seen() {
+        let fixture = Fixture::new();
+        let database = Database::open(&fixture.0).unwrap();
+        fixture.install(228980, "Steamworks Common", "Steamworks Common");
+        let first = import_scan(&database, fixture.scan()).unwrap();
+        assert_eq!(first.inserted, 1);
+        let game = database.games().unwrap().pop().unwrap();
+
+        let hour = 3_600_000i64;
+        let session = database.start_game_session(&game.id, 10 * hour).unwrap();
+        database
+            .heartbeat_game_session(&session, 11 * hour)
+            .unwrap();
+
+        let removed = import_scan(
+            &database,
+            SteamScan {
+                games: Vec::new(),
+                excluded_non_games: vec![steam_local::InstalledSteamGame {
+                    app_id: 228980,
+                    name: "Steamworks Common".to_owned(),
+                    install_dir: "Steamworks Common".to_owned(),
+                    install_path: game.steam_install_path.clone().unwrap(),
+                }],
+                diagnostics: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(removed.removed, 1);
+
+        // Session must be closed at last_seen_at (11h), not accrue up to now (20h).
+        let daily = crate::playtime_activity::daily_playtime(&database, &[0, 24 * hour], 20 * hour)
+            .unwrap();
+        assert_eq!(daily, vec![hour]);
+        let open_count: i64 = database
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM game_sessions WHERE ended_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(database_error)
+            })
+            .unwrap();
+        assert_eq!(open_count, 0);
     }
 
     #[cfg(unix)]

@@ -9,6 +9,7 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes } from "../../utils/format";
+  import DownloadActions from "./DownloadActions.svelte";
   import DownloadCover from "./DownloadCover.svelte";
   import { hasActiveTransfer, isReorderable, phaseLabel, progressOf, progressTone, statusBadge, statusTone } from "./downloads-model";
 
@@ -17,7 +18,7 @@
     reorder = false,
     positions = false,
     positionOffset = 0,
-    busyJob = null,
+    busyJobs = new Set<string>(),
     onReorder,
     onPause,
     onResume,
@@ -29,7 +30,7 @@
     reorder?: boolean;
     positions?: boolean;
     positionOffset?: number;
-    busyJob?: string | null;
+    busyJobs?: ReadonlySet<string>;
     onReorder?: (ids: string[]) => void;
     onPause: (job: DownloadJob) => void;
     onResume: (job: DownloadJob) => void;
@@ -38,47 +39,50 @@
     onRemove: (job: DownloadJob) => void;
   } = $props();
 
-  let fromIndex = $state<number | null>(null);
-  let overIndex = $state<number | null>(null);
+  let draggedId = $state<string | null>(null);
+  let overTarget = $state<string | "end" | null>(null);
   let failure = $state<{ name: string; detail: string } | null>(null);
 
   function reset(): void {
-    fromIndex = null;
-    overIndex = null;
+    draggedId = null;
+    overTarget = null;
   }
 
   function move(from: number, to: number): void {
-    if (onReorder === undefined || from === to || to < 0 || to > jobs.length) return;
+    if (onReorder === undefined || from < 0 || from >= jobs.length || from === to || to < 0 || to > jobs.length) return;
     const next = [...jobs];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
     onReorder(next.map((job) => job.id));
   }
 
-  function start(index: number, event: DragEvent): void {
+  function start(jobId: string, event: DragEvent): void {
     if (!reorder) return;
-    fromIndex = index;
-    event.dataTransfer?.setData("text/plain", String(index));
+    draggedId = jobId;
+    event.dataTransfer?.setData("text/plain", jobId);
     if (event.dataTransfer !== null) event.dataTransfer.effectAllowed = "move";
   }
 
-  function over(index: number, event: DragEvent): void {
-    if (fromIndex === null) return;
+  function over(target: string | "end", event: DragEvent): void {
+    if (draggedId === null) return;
     event.preventDefault();
-    overIndex = index;
+    overTarget = target;
   }
 
-  function drop(index: number, event: DragEvent): void {
+  function drop(target: string | "end", event: DragEvent): void {
     event.preventDefault();
-    const from = fromIndex;
+    const sourceId = draggedId;
     reset();
-    if (from === null) return;
-    move(from, index);
+    if (sourceId === null) return;
+    const from = jobs.findIndex((job) => job.id === sourceId);
+    const to = target === "end" ? jobs.length : jobs.findIndex((job) => job.id === target);
+    if (from < 0 || to < 0) return;
+    move(from, to);
   }
 
   function dropAtEnd(event: DragEvent): void {
     if (event.target !== event.currentTarget) return;
-    drop(jobs.length, event);
+    drop("end", event);
   }
 
 </script>
@@ -87,24 +91,25 @@
   class="flex flex-col gap-2"
   role="list"
   ondragover={(event) => {
-    if (event.target === event.currentTarget) over(jobs.length, event);
+    if (event.target === event.currentTarget) over("end", event);
   }}
   ondrop={dropAtEnd}
 >
   {#each jobs as job, index (job.id)}
     {@const phase = phaseLabel(job, $language)}
+    {@const busy = busyJobs.has(job.id)}
     <li
       class="group flex flex-wrap items-center gap-3 rounded-card legio-glass p-3 transition-colors
-        {fromIndex === index ? 'opacity-40' : ''}
-        {overIndex === index && fromIndex !== index ? 'ring-2 ring-legio-download' : ''}
+        {draggedId === job.id ? 'opacity-40' : ''}
+        {overTarget === job.id && draggedId !== job.id ? 'ring-2 ring-legio-download' : ''}
         {reorder && isReorderable(job) ? 'cursor-grab active:cursor-grabbing' : ''}"
       draggable={reorder && isReorderable(job)}
-      ondragstart={(event) => start(index, event)}
-      ondragover={(event) => over(index, event)}
-      ondrop={(event) => drop(index, event)}
+      ondragstart={(event) => start(job.id, event)}
+      ondragover={(event) => over(job.id, event)}
+      ondrop={(event) => drop(job.id, event)}
       ondragend={reset}
       ondragleave={() => {
-        if (overIndex === index) overIndex = null;
+        if (overTarget === job.id) overTarget = null;
       }}
     >
       {#if positions}
@@ -139,51 +144,16 @@
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        {#if job.actions.pause}
-          <Button
-            label={t("Pausa", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busyJob === job.id}
-            onClick={() => onPause(job)}
-          />
-        {/if}
-        {#if job.actions.resume}
-          <Button
-            label={t("Riprendi", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busyJob === job.id || job.pauseReason === "game_running"}
-            onClick={() => onResume(job)}
-          />
-        {/if}
-        {#if job.actions.retry}
-          <Button
-            label={t("Riprova", $language)}
-            variant="primary"
-            size="sm"
-            disabled={busyJob === job.id || job.pauseReason === "game_running"}
-            onClick={() => onRetry(job)}
-          />
-        {/if}
-        {#if job.actions.cancel}
-          <Button
-            label={t("Annulla", $language)}
-            variant="danger-soft"
-            size="sm"
-            disabled={busyJob === job.id}
-            onClick={() => onCancel(job)}
-          />
-        {/if}
-        {#if job.actions.remove}
-          <Button
-            label={t("Rimuovi", $language)}
-            variant="secondary"
-            size="sm"
-            disabled={busyJob === job.id}
-            onClick={() => onRemove(job)}
-          />
-        {/if}
+        <DownloadActions
+          {job}
+          {busy}
+          compact
+          onPause={() => onPause(job)}
+          onResume={() => onResume(job)}
+          onRetry={() => onRetry(job)}
+          onCancel={() => onCancel(job)}
+          onRemove={() => onRemove(job)}
+        />
       </div>
 
       {#if reorder && onReorder !== undefined && isReorderable(job)}
@@ -194,7 +164,7 @@
             size="inline-sm"
             label={t("Sposta {0} in alto", $language, [job.name])}
             title={t("Sposta in alto", $language)}
-            disabled={index === 0 || busyJob !== null}
+            disabled={index === 0 || busyJobs.size > 0}
             onClick={() => move(index, index - 1)}
           >
             <Icon name="chevron-down" size="sm" class="rotate-180" />
@@ -203,7 +173,7 @@
             size="inline-sm"
             label={t("Sposta {0} in basso", $language, [job.name])}
             title={t("Sposta in basso", $language)}
-            disabled={index === jobs.length - 1 || busyJob !== null}
+            disabled={index === jobs.length - 1 || busyJobs.size > 0}
             onClick={() => move(index, index + 1)}
           >
             <Icon name="chevron-down" size="sm" />
