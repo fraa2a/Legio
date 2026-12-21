@@ -46,6 +46,7 @@ export const accountSwitchGame = writable<Game | null>(null);
 let accountSwitchProfile: LaunchProfileChoice = { kind: "last_used" };
 
 let eventsReady = false;
+let eventsAttempted = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let gameGroupActive = false;
 let restoreOnExit = false;
@@ -96,7 +97,7 @@ function configureLaunchPolling(): void {
   if (pollTimer !== null) clearInterval(pollTimer);
   if (get(hasPendingLaunch) && (!eventsReady || get(windowActive))) {
     pollTimer = setInterval(() => void launchStates.load(), eventsReady ? 30000 : 2000);
-  } else if (!eventsReady && get(windowActive)) {
+  } else if (eventsAttempted && !eventsReady && get(windowActive)) {
     // Fallback polling to detect external launches while native launch events are unavailable.
     pollTimer = setInterval(() => void launchStates.load(), 5000);
   } else {
@@ -133,6 +134,7 @@ const launchEventSubscriptions = createRetryingSubscriptions(
 );
 
 export function startLaunchEvents(): Promise<void> {
+  eventsAttempted = true;
   return launchEventSubscriptions.start().catch(() => {
     configureLaunchPolling();
   });
