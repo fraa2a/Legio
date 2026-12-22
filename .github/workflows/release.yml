@@ -245,7 +245,9 @@ jobs:
           if [[ "$PRERELEASE" == "true" ]]; then
             channel="preview"
           fi
-          mapfile -d '' bundle_files < <(find src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' -o -name '*.sig' \) -print0 | LC_ALL=C sort -z)
+          # Tauri keeps its linuxdeploy AppImages below the bundle directory, so list only the uploaded paths.
+          shopt -s nullglob
+          bundle_files=(src-tauri/target/release/bundle/{deb,rpm,appimage,nsis}/*.{deb,rpm,AppImage,exe,sig})
           python scripts/release_manifest.py build-manifest "build-manifest-${ARTIFACT_NAME}.json" \
             --commit "$GITHUB_SHA" --version "$VERSION" --channel "$channel" "${bundle_files[@]}"
 
