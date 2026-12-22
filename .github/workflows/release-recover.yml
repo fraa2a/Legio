@@ -1,15 +1,15 @@
 name: Recover release
 
-# Publishes the artifacts of a CI run on main whose publish step failed, without rebuilding.
+# Publishes a version whose release failed, from the artifacts of its CI run or from a new build of main.
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: CI run whose build artifacts to publish
-        required: true
+        description: CI run whose build artifacts to publish. Leave empty to build main again
         type: string
+        default: ""
       version:
-        description: Version of that run, for example 1.0.0
+        description: Version in src-tauri/Cargo.toml of the published commit, for example 1.0.0
         required: true
         type: string
       prerelease:

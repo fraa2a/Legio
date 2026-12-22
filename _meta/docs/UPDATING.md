@@ -43,6 +43,8 @@ These steps cannot be done from the repository and must be completed by a mainta
 
 ### Recovering a release
 
+Run the **Recover release** workflow on `main` with the failed version. Set the CI run to publish its existing artifacts, or leave it empty when those artifacts are unusable to build and sign `main` again.
+
 Recovery requires all three provenance manifests, four signed bundles and both CycloneDX inventories. Publishing historical artifacts does not move the stable, preview or AUR channel backwards. Equal versions are not promoted again. A failed channel lookup is not permission to overwrite the previous state. If the preview refresh reports an error, inspect the existing manifest before retrying.
 
 ### Verifying a download
