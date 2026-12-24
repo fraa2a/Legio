@@ -513,6 +513,13 @@ impl DatabaseState {
         Self { database }
     }
 
+    /// A state whose database failed after opening, so the recovery screen can replace it.
+    pub(crate) fn failed(error: String) -> Self {
+        Self {
+            database: Err(error),
+        }
+    }
+
     pub(crate) fn database(&self) -> Result<&Database, String> {
         self.database.as_deref().map_err(Clone::clone)
     }

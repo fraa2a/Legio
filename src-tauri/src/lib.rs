@@ -219,7 +219,7 @@ fn run_application(
                 // Reaching setup means no other instance is running, so no game can be stopped.
                 std::process::exit(cli::report_error("Legio is not running"));
             }
-            setup_links(app)?;
+            setup_links(app);
             let app_data_dir = app.path().app_data_dir()?;
             gofile::initialize(app_data_dir.clone());
             let mut recovery_timings = startup_recovery::RecoveryTimings::default();
@@ -237,21 +237,35 @@ fn run_application(
                 }
             };
             app.manage(data_transfer::ImportFailure(import_failure));
-            let database = database::DatabaseState::new(Ok(app_data_dir.clone()));
-            // A database that cannot open or migrate starts the recovery screen instead of failing.
-            let open_database = match database.database() {
-                Ok(open) => Some(open),
+            let mut database = database::DatabaseState::new(Ok(app_data_dir.clone()));
+            let saved = database.database().map(|open| {
+                Ok::<_, String>((
+                    open.settings()?,
+                    open.download_bandwidth_limit()?,
+                    open.storage_root(&app_data_dir)?,
+                ))
+            });
+            // A database that cannot open, migrate or read its saved settings starts the
+            // recovery screen instead of failing.
+            let saved = match saved {
+                Ok(Ok(saved)) => Some(saved),
+                Ok(Err(error)) => {
+                    application_log::failure("read_saved_settings", &error);
+                    database = database::DatabaseState::failed(format!(
+                        "could not read the saved settings: {error}"
+                    ));
+                    None
+                }
                 Err(error) => {
                     application_log::failure("open_database", &error);
                     None
                 }
             };
-            let database_open = open_database.is_some();
-            let initial_settings = open_database
-                .map(database::Database::settings)
-                .transpose()
-                .map_err(std::io::Error::other)?
-                .unwrap_or_default();
+            let database_open = saved.is_some();
+            let (initial_settings, bandwidth_limit, storage_root) = match saved {
+                Some((settings, limit, root)) => (settings, Some(limit), Some(root)),
+                None => (database::Settings::default(), None, None),
+            };
             app.state::<application_log::ApplicationLog>()
                 .set_enabled(initial_settings.application_logging_enabled);
             // Reclaims the scheme after an update or reinstall moved the executable.
@@ -262,16 +276,10 @@ fn run_application(
                 application_log::failure("register_mod_links", error);
             }
             configure_main_window(app)?;
-            let bandwidth_limit = open_database
-                .map(database::Database::download_bandwidth_limit)
-                .transpose()
-                .map_err(std::io::Error::other)?;
-            let storage_root = open_database
-                .map(|database| database.storage_root(&app_data_dir))
-                .transpose()
-                .map_err(std::io::Error::other)?;
-            let download_changes =
-                open_database.map(database::Database::subscribe_downloads_changes);
+            let download_changes = database
+                .database()
+                .ok()
+                .map(database::Database::subscribe_downloads_changes);
             app.manage(startup_recovery::StartupRecovery::new());
             app.manage(database);
             let download_queue = download_queue::DownloadQueueState::new(
@@ -553,27 +561,26 @@ fn run_application(
     Ok(())
 }
 
-fn setup_links(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn setup_links(app: &tauri::App) {
     let source_links = source_links::SourceLinks::default();
-    source_links
-        .enqueue(std::env::args_os().skip(1))
-        .map_err(std::io::Error::other)?;
+    if let Err(error) = source_links.enqueue(std::env::args_os().skip(1)) {
+        application_log::failure("enqueue_source_link", error);
+    }
     if !tauri::is_dev()
         && !cfg!(debug_assertions)
         && let Err(error) = source_links::register(app.handle())
     {
         application_log::failure("register_source_links", &error);
-        source_links
-            .registration_failed(error)
-            .map_err(std::io::Error::other)?;
+        if let Err(error) = source_links.registration_failed(error) {
+            application_log::failure("record_source_link_registration", error);
+        }
     }
     app.manage(source_links);
     let mod_links = mod_links::ModLinks::default();
-    mod_links
-        .enqueue(std::env::args_os().skip(1))
-        .map_err(std::io::Error::other)?;
+    if let Err(error) = mod_links.enqueue(std::env::args_os().skip(1)) {
+        application_log::failure("enqueue_mod_link", error);
+    }
     app.manage(mod_links);
-    Ok(())
 }
 
 fn configure_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -711,7 +718,12 @@ fn setup_services(
     app.manage(modding::install_commands::InstallCancellations::default());
     queue_shutdown::start(app.handle().clone());
     if database_open {
-        app.manage(discord_presence::PresenceService::start(app.handle())?);
+        match discord_presence::PresenceService::start(app.handle()) {
+            Ok(presence) => {
+                app.manage(presence);
+            }
+            Err(error) => application_log::failure("start_discord_presence", error),
+        }
     }
     Ok(())
 }
