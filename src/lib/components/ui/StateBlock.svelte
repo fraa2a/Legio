@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import { t, language } from "../../i18n";
   import type { LoadStatus } from "../../stores/resource";
+  import Button from "./Button.svelte";
   import EmptyState from "./EmptyState.svelte";
   import type { IconName } from "./Icon.svelte";
   import Skeleton from "./Skeleton.svelte";
@@ -16,6 +17,8 @@
     skeletonClass = "h-24",
     emptyMessage,
     emptyIcon,
+    errorMessage,
+    onRetry,
   }: {
     status: LoadStatus;
     hasData?: boolean;
@@ -25,6 +28,9 @@
     skeletonClass?: string;
     emptyMessage?: string;
     emptyIcon?: IconName;
+    // Shown in place of missing content; the technical detail stays in the notification.
+    errorMessage?: string;
+    onRetry?: () => void;
   } = $props();
 </script>
 
@@ -47,4 +53,8 @@
   </div>
 {:else if status === "empty" && emptyMessage}
   <EmptyState icon={emptyIcon} description={emptyMessage} />
+{:else if status === "error" && !hasData && errorMessage}
+  <EmptyState icon="warning" description={errorMessage}>
+    {#if onRetry}<Button label={t("Riprova", $language)} variant="secondary" onClick={onRetry} />{/if}
+  </EmptyState>
 {/if}
