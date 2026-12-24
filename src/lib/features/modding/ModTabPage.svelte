@@ -45,6 +45,7 @@
   let details = $state<PackageDetails | null>(null);
   let loading = $state(true);
   let loadFailed = $state(false);
+  let loadAttempt = $state(0);
   let chosenVersion = $state("");
   type ModTabView = PackageDocument | "dependencies";
   let view = $state<ModTabView>("readme");
@@ -56,12 +57,14 @@
 
   $effect(() => {
     const name = fullName;
+    void loadAttempt;
     loadFailed = false;
     if (isLocal) {
       loading = false;
       return;
     }
     let cancelled = false;
+    loading = true;
     packageDetails(ecosystemGameId, name).then(
       (value) => {
         if (cancelled) return;
@@ -103,7 +106,9 @@
   const latest = $derived(details?.latestVersion ?? "");
   const installedMod = $derived(installed.get(tab.key) ?? null);
   const isLocal = $derived(installedMod !== null && !installedMod.onlineSource);
-  // Local mods, and installed ones missing from the catalog, only have what the profile stores.
+  const retryLoad = () => loadAttempt++;
+  const loadFailedMessage = $derived(t("Impossibile caricare i dettagli della mod. Controlla la connessione e riprova.", $language));
+  // Local mods, and installed ones missing from the catalog or failing to load, only have what the profile stores.
   const minimal = $derived(installedMod !== null && (isLocal || (!loading && details === null)));
   const versionNumber = $derived(chosenVersion !== "" ? chosenVersion : openOnInstalled && installedMod !== null && details?.versions.some((entry) => entry.versionNumber === installedMod.version) ? installedMod.version : latest);
   const version = $derived(details?.versions.find((entry) => entry.versionNumber === versionNumber) ?? null);
@@ -145,7 +150,16 @@
         </div>
       </div>
     </div>
-    <p class="text-sm text-legio-fg">{isLocal ? t("Mod importata da un archivio locale: non è su Thunderstore.", $language) : t("Il pacchetto non è più nel catalogo. Aggiorna il catalogo e riprova.", $language)}</p>
+    {#if isLocal}
+      <p class="text-sm text-legio-fg">{t("Mod importata da un archivio locale: non è su Thunderstore.", $language)}</p>
+    {:else if loadFailed}
+      <div class="flex flex-wrap items-center gap-3">
+        <p class="min-w-0 flex-1 text-sm text-legio-fg">{loadFailedMessage}</p>
+        <Button label={t("Riprova", $language)} variant="secondary" size="sm" onClick={retryLoad} />
+      </div>
+    {:else}
+      <p class="text-sm text-legio-fg">{t("Il pacchetto non è più nel catalogo. Aggiorna il catalogo e riprova.", $language)}</p>
+    {/if}
     <section aria-label={t("Dipendenze", $language)}>
       <h3 class="text-sm font-semibold text-legio-fg">{t("Dipendenze", $language)}</h3>
       {#if installedMod.dependencies.length === 0}
@@ -172,12 +186,16 @@
         </ul>
       {/if}
     </section>
+  {:else if info === null && loadFailed}
+    <StateBlock status="error" errorMessage={loadFailedMessage} onRetry={retryLoad} />
   {:else if info === null}
+    {#if loading}
     <div class="flex flex-col gap-2" role="status" aria-busy="true">
       <span class="sr-only">{t("Caricamento...", $language)}</span>
       <Skeleton class="h-16" />
       <Skeleton class="h-24" />
     </div>
+    {/if}
   {:else}
     {@const pageUrl = info.packageUrl}
     {@const tags = splitModTags(info.categories)}
@@ -294,6 +312,8 @@
         {/if}
       {/if}
     </div>
+  {:else if loadFailed && !minimal && info !== null}
+    <StateBlock status="error" errorMessage={loadFailedMessage} onRetry={retryLoad} />
   {:else if !loading && !loadFailed && !minimal}
     <p class="text-sm text-legio-fg-muted">{t("Il pacchetto non è più nel catalogo. Aggiorna il catalogo e riprova.", $language)}</p>
   {/if}

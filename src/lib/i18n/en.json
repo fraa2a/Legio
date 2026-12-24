@@ -838,6 +838,7 @@
   "Dipendenze": "Dependencies",
   "Nessuna dipendenza.": "No dependencies.",
   "Il pacchetto non è più nel catalogo. Aggiorna il catalogo e riprova.": "The package is no longer in the catalog. Refresh the catalog and try again.",
+  "Impossibile caricare i dettagli della mod. Controlla la connessione e riprova.": "Could not load the mod details. Check the connection and try again.",
   "Apri su Thunderstore": "Open on Thunderstore",
   "Vanilla (senza mod)": "Vanilla (no mods)",
   "Inserisci un nome.": "Enter a name.",
