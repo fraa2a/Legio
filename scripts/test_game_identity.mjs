@@ -9,6 +9,9 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBe
 for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLMediaElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "MutationObserver"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
+// jsdom has no popovers or animations.
+HTMLElement.prototype.showPopover = () => {};
+HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 const { mount, unmount, flushSync } = await import("svelte");
 const { writable, get } = await import("svelte/store");
 const settle = async () => { for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); flushSync(); } };
