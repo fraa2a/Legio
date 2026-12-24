@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gameUpdatesByGameId, gameUpdatesBySteamAppId } from "../../stores/game-updates";
+  import { gameUpdatesByGameId } from "../../stores/game-updates";
   import { t, language } from "../../i18n";
   import { formatDate } from "../../utils/format";
   import type { Game } from "../../services/local-state";
@@ -43,7 +43,7 @@
   const steamAppId = $derived(game.steamAppId);
   const showTitle = $derived(showLogo && (!portrait || steamAppId === null));
   const status = $derived(launch?.status ?? "idle");
-  const hasUpdate = $derived($gameUpdatesByGameId.has(game.id) || (steamAppId !== null && $gameUpdatesBySteamAppId.has(steamAppId)));
+  const hasUpdate = $derived($gameUpdatesByGameId.has(game.id));
   const statusLabel = $derived(launchLabel(status, $language));
   const fallbackTitle = $derived(showTitle ? "" : game.name);
   const lastPlayedLabel = $derived(

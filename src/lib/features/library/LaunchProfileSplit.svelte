@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { slide } from "svelte/transition";
   import { t, language } from "../../i18n";
   import { popoverDuration, reducedMotion } from "../../utils/motion";
@@ -18,6 +18,7 @@
     disabled = false,
     class: className = "",
     onPlay,
+    trailing,
   }: {
     label: string;
     options: ProfileMenuOption[];
@@ -30,6 +31,8 @@
     disabled?: boolean;
     class?: string;
     onPlay: (profileId: string | null) => void;
+    // A segment after the chevron, such as the game update.
+    trailing?: Snippet;
   } = $props();
 
   const menuId = $props.id();
@@ -96,15 +99,16 @@
   onpointerdown={(event) => { if (open && !root.contains(event.target as Node)) close(false); }}
 />
 
-<div bind:this={root} class="relative flex shrink-0 flex-col {menuAbove ? 'justify-end' : 'justify-start'} {rowHeight}">
-  <div class="relative z-20 flex shrink-0 overflow-hidden {menuAbove ? 'flex-col-reverse' : 'flex-col'} {boxShape} {surface ? 'legio-popover shadow-xl shadow-black/30 light:shadow-zinc-900/15' : ''}">
-    <div class="flex shrink-0 {rowHeight}">
+<div bind:this={root} class="relative flex w-full min-w-0 shrink-0 flex-col {menuAbove ? 'justify-end' : 'justify-start'} {rowHeight}">
+  <!-- No overflow clipping here: it would cut the focus outline of the segments. -->
+  <div class="relative z-20 flex shrink-0 {menuAbove ? 'flex-col-reverse' : 'flex-col'} {boxShape} {surface ? 'legio-popover shadow-xl shadow-black/30 light:shadow-zinc-900/15' : ''}">
+    <div class="flex shrink-0 rounded-[inherit] [&>:first-child]:rounded-s-[inherit] [&>:last-child]:rounded-e-[inherit] {surface ? (menuAbove ? 'rounded-t-none' : 'rounded-b-none') : ''} {rowHeight}">
       <button
         type="button"
         {disabled}
         title={t("Avvia con il profilo: {0}", $language, [selected.name])}
         onclick={() => onPlay(selectedId)}
-        class="inline-flex min-w-0 flex-1 items-center justify-center gap-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50 {hero ? 'px-4 text-xl font-bold' : 'px-4 text-sm font-medium'} {colors} {className}"
+        class="relative inline-flex min-w-0 flex-1 items-center justify-center gap-2 transition-colors focus-visible:z-10 disabled:cursor-not-allowed disabled:opacity-50 {hero ? `${trailing ? 'px-2' : 'px-4'} text-xl font-bold` : 'px-4 text-sm font-medium'} {colors} {className}"
       >
         <Icon name="play" size={iconSize} />
         {label}
@@ -119,10 +123,11 @@
         aria-controls={open ? menuId : undefined}
         onkeydown={handleKeydown}
         onclick={() => (open ? close(true) : void expand())}
-        class="flex shrink-0 items-center justify-center border-l {variant === 'primary' ? 'border-white/25' : 'border-legio-line-subtle'} transition-colors disabled:cursor-not-allowed disabled:opacity-50 {hero ? 'w-control-hero' : 'w-control-md'} {colors}"
+        class="relative flex shrink-0 items-center justify-center border-l focus-visible:z-10 {variant === 'primary' ? 'border-white/25' : 'border-legio-line-subtle'} transition-colors disabled:cursor-not-allowed disabled:opacity-50 {hero ? 'w-control-lg' : 'w-control-md'} {colors}"
       >
         <span class="transition-transform motion-reduce:transition-none {open ? (menuAbove ? '' : 'rotate-180') : (menuAbove ? 'rotate-180' : '')}"><Icon name="chevron-down" size={iconSize} /></span>
       </button>
+      {@render trailing?.()}
     </div>
     {#if open}
       <div
