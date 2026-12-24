@@ -106,7 +106,7 @@
   }
 </script>
 
-<div class="@container flex min-h-full flex-col gap-4">
+<div class="@container flex min-h-full flex-col gap-4 pt-2">
   {#if $recapYears.status === "error"}
     <StateBlock status="error" errorMessage={t("Impossibile caricare gli anni di gioco.", $language)} onRetry={() => void recapYears.load()} />
   {:else if $recapYears.status === "empty"}
