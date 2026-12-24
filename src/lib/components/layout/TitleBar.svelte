@@ -146,10 +146,11 @@
 
 <!-- Only elements carrying data-tauri-drag-region drag the window, so every non-interactive wrapper has it.
      The side columns share the width equally, so the search stays centered on the window on every page.
-     The right side never shrinks; the path truncates when space runs out. -->
-<div class="@container my-1.5 grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(var(--spacing-control-md),28rem)_minmax(max-content,1fr)] items-center gap-2" data-tauri-drag-region>
+     The right side never shrinks; the search narrows first, then the path truncates down to its minimum. -->
+<div class="@container my-1.5 grid shrink-0 grid-cols-[minmax(min-content,1fr)_minmax(var(--spacing-control-md),28rem)_minmax(max-content,1fr)] items-center gap-2" data-tauri-drag-region>
   <div class="flex min-w-0 items-center gap-2" data-tauri-drag-region>
-    <nav aria-label={t("Percorso", $language)} class="legio-glass flex h-control-md min-w-0 items-center rounded-card px-1" data-tauri-drag-region>
+    <!-- The path keeps room for the back crumb and the start of the page name; page controls shrink first. -->
+    <nav aria-label={t("Percorso", $language)} class="legio-glass flex h-control-md min-w-44 items-center rounded-card px-1" data-tauri-drag-region>
       <ol class="flex min-w-0 items-center gap-1 text-sm" data-tauri-drag-region>
         {#if path.back !== null}
           <li class="flex min-w-0 items-center gap-1" data-tauri-drag-region>
@@ -158,7 +159,7 @@
               title={path.back}
               aria-label={t("Torna a {0}", $language, [path.back])}
               onclick={navigateBack}
-              class="flex h-control-sm max-w-48 min-w-0 items-center gap-1.5 rounded-control px-2 font-medium text-legio-fg-muted transition-colors hover:bg-legio-fill-hover hover:text-legio-fg"
+              class="flex h-control-sm max-w-48 min-w-16 items-center gap-1.5 rounded-control px-2 font-medium text-legio-fg-muted transition-colors hover:bg-legio-fill-hover hover:text-legio-fg"
             >
               <span class="shrink-0"><Icon name="back" size="sm" /></span>
               <span class="truncate">{path.back}</span>

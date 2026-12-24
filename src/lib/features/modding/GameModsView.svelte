@@ -39,6 +39,7 @@
     shownProfile,
   } from "./modding-model";
   import ModConfigEditor from "./ModConfigEditor.svelte";
+  import ProfileActionsMenu from "./ProfileActionsMenu.svelte";
   import ProfileImportDialog from "./ProfileImportDialog.svelte";
   import ProfileNameDialog from "./ProfileNameDialog.svelte";
   import ProfileShareDialog from "./ProfileShareDialog.svelte";
@@ -145,28 +146,22 @@
 {/snippet}
 
 {#snippet profileActions()}
-  <div class="legio-glass flex h-control-md items-center gap-0.5 rounded-card p-1" role="toolbar" aria-label={t("Profilo delle mod", $language)}>
-    <IconButton label={t("Nuovo profilo", $language)} title={t("Nuovo profilo", $language)} onClick={() => controller.afterDiscard(() => (controller.nameDialog = { kind: "create" }))}>
-      <Icon name="plus" />
-    </IconButton>
-    <IconButton label={t("Rinomina profilo", $language)} title={t("Rinomina profilo", $language)} disabled={profile === null} onClick={() => (controller.nameDialog = { kind: "rename" })}>
-      <Icon name="pencil" />
-    </IconButton>
-    <IconButton label={t("Duplica profilo", $language)} title={t("Duplica profilo", $language)} disabled={profile === null || installing} onClick={() => controller.afterDiscard(() => (controller.nameDialog = { kind: "duplicate" }))}>
-      <Icon name="copy" />
-    </IconButton>
-    <IconButton label={t("Importa profilo", $language)} title={t("Importa profilo", $language)} onClick={() => (controller.importOpen = true)}>
-      <Icon name="upload" />
-    </IconButton>
-    <IconButton label={t("Condividi profilo", $language)} title={t("Condividi profilo", $language)} disabled={profile === null} onClick={() => (controller.shareOpen = true)}>
-      <Icon name="share" />
-    </IconButton>
-    <IconButton label={t("Apri la cartella del profilo", $language)} title={t("Apri la cartella del profilo", $language)} disabled={profile === null} onClick={() => void controller.openFolder()}>
-      <Icon name="folder-open" />
-    </IconButton>
-    <IconButton variant="danger" label={t("Elimina profilo", $language)} title={t("Elimina profilo", $language)} disabled={profile === null || running || installing} onClick={() => (controller.deleteOpen = true)}>
-      <Icon name="trash" />
-    </IconButton>
+  <div class="flex items-center gap-2">
+    <div class="legio-glass flex h-control-md items-center rounded-card p-1">
+      <IconButton label={t("Nuovo profilo", $language)} title={t("Nuovo profilo", $language)} onClick={() => controller.afterDiscard(() => (controller.nameDialog = { kind: "create" }))}>
+        <Icon name="plus" />
+      </IconButton>
+    </div>
+    <ProfileActionsMenu
+      actions={[
+        { label: t("Rinomina profilo", $language), icon: "pencil", disabled: profile === null, run: () => (controller.nameDialog = { kind: "rename" }) },
+        { label: t("Duplica profilo", $language), icon: "copy", disabled: profile === null || installing, run: () => controller.afterDiscard(() => (controller.nameDialog = { kind: "duplicate" })) },
+        { label: t("Importa profilo", $language), icon: "upload", run: () => (controller.importOpen = true) },
+        { label: t("Condividi profilo", $language), icon: "share", disabled: profile === null, run: () => (controller.shareOpen = true) },
+        { label: t("Apri la cartella del profilo", $language), icon: "folder-open", disabled: profile === null, run: () => void controller.openFolder() },
+        { label: t("Elimina profilo", $language), icon: "trash", danger: true, disabled: profile === null || running || installing, run: () => (controller.deleteOpen = true) },
+      ]}
+    />
   </div>
 {/snippet}
 
