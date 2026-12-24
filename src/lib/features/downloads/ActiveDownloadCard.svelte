@@ -74,7 +74,7 @@
           class="h-2.5"
         />
         <div class="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-legio-fg-muted">
-          <span class="tabular-nums">{formatBytes(job.downloadedBytes, $language)}{#if job.sizeBytes > 0} / {formatBytes(job.sizeBytes, $language)}{/if}</span>
+          <span class="tabular-nums">{formatBytes(job.downloadedBytes, $language)}{#if job.sizeBytes > 0}{" / "}{formatBytes(job.sizeBytes, $language)}{/if}</span>
           {#if downloading}
             <span class="tabular-nums">{formatBytes(job.speedBps, $language)}/s</span>
             {#if job.etaSeconds !== null}<span class="tabular-nums">{t("Rimanenti {0}", $language, [formatEta(job.etaSeconds)])}</span>{/if}

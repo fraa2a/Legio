@@ -13,6 +13,8 @@
   import { appInfo } from "../../stores/app-info";
   import { launcherImport, resetLauncherImport, scanLaunchers } from "../../stores/launcher-import";
   import LauncherImportStep from "./LauncherImportStep.svelte";
+  const languageOptions = $derived([{ value: "system", label: t("Sistema", $language) }, { value: "it", label: "Italiano" }, { value: "en", label: "English" }]);
+  const themeName = (theme: string): string => theme === "system" ? t("Sistema", $language) : t(themePresets.find((preset) => preset.id === theme)?.name ?? theme, $language);
   let stepName = $state("Benvenuto in Legio");
   let appearanceBusy = $state(false);
   const linux = $derived($appInfo.data.platform === "linux");
@@ -23,7 +25,7 @@
   async function moveStep(delta: number) { stepName = steps[step + delta]; await tick(); document.getElementById("onboarding-title")?.focus(); }
 </script>
 
-<main class="legio-content min-h-0 flex-1 overflow-auto rounded-card bg-black p-6 light:bg-zinc-50" aria-labelledby="onboarding-title">
+<main class="legio-content min-h-0 flex-1 overflow-auto rounded-card p-6" aria-labelledby="onboarding-title">
   <div class="mx-auto flex max-w-2xl flex-col gap-6">
   <div class="flex items-center gap-3 px-6 text-legio-fg">
     <Logo size="size-9" />
@@ -44,7 +46,7 @@
       {#if stepName === "Benvenuto in Legio"}
         <p class="text-sm text-legio-fg">{t("Configuriamo insieme le impostazioni principali del launcher.", $language)}</p>
         <SelectField id="onboarding-language" label={t("Lingua dell'interfaccia", $language)} value={$onboarding.draft.language} disabled={$onboarding.saving}
-          options={[{ value: "system", label: t("Sistema", $language) }, { value: "it", label: "Italiano" }, { value: "en", label: "English" }]}
+          options={languageOptions}
           onChange={(value) => { if (value === "system" || value === "it" || value === "en") changeOnboarding({ language: value }); }} />
       {:else if stepName === "Personalizzazione / Aspetto"}
         <ThemeSettings
@@ -60,7 +62,6 @@
           <Button label={t("Imposta cartella...", $language)} variant="secondary" onClick={() => void chooseOnboardingDirectory()} />
           <Button label={t("Usa cartella predefinita", $language)} variant="secondary" onClick={() => changeOnboarding({ downloadPath: null })} />
         </div>
-        <p class="text-sm text-legio-fg-muted">{t("La verifica aiuta a rilevare archivi corrotti o alterati. Ti consigliamo di lasciarla attiva.", $language)}</p>
       {:else if stepName === "Come vuoi usare Legio"}
         {#if $appInfo.data.trayAvailable}
         <Toggle label={t("Riduci nell'area di notifica alla chiusura", $language)} checked={$onboarding.draft.closeToTray} onChange={(checked) => changeOnboarding({ closeToTray: checked })} />
@@ -89,8 +90,8 @@
       {:else}
         <p class="text-sm text-legio-fg">{t("Salva la configurazione e apri la tua libreria. Potrai aggiungere giochi manualmente o cercarli nello store.", $language)}</p>
         <dl class="grid grid-cols-2 gap-3 text-sm text-legio-fg">
-          <dt>{t("Lingua", $language)}</dt><dd>{$onboarding.draft.language}</dd>
-          <dt>{t("Tema", $language)}</dt><dd>{t(themePresets.find((preset) => preset.id === $onboarding.draft?.theme)?.name ?? $onboarding.draft.theme, $language)}</dd>
+          <dt>{t("Lingua", $language)}</dt><dd>{languageOptions.find((option) => option.value === $onboarding.draft?.language)?.label}</dd>
+          <dt>{t("Tema", $language)}</dt><dd>{themeName($onboarding.draft.theme)}</dd>
           <dt>{t("Cartella giochi", $language)}</dt><dd class="break-all">{$onboarding.draft.downloadPath ?? t("Cartella predefinita di Legio", $language)}</dd>
         </dl>
       {/if}

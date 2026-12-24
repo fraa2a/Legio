@@ -7,6 +7,7 @@
   import Logo from "../../components/ui/Logo.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { databaseRecovery, loadDatabaseBackups, openDatabaseFolder, restoreSelectedBackup, selectDatabaseBackup, startWithNewDatabase } from "../../stores/database-recovery";
   import { formatDateTime } from "../../utils/format";
 
@@ -41,7 +42,7 @@
       {#if !$databaseRecovery.backupsLoaded}
         <p class="text-sm text-zinc-400 light:text-zinc-600" role="status">{t("Caricamento...", $language)}</p>
       {:else if $databaseRecovery.backupsUnavailable}
-        <Button label={t("Riprova", $language)} variant="secondary" disabled={busy} onClick={() => void loadDatabaseBackups()} />
+        <StateBlock status="error" errorMessage={t("Impossibile leggere i backup.", $language)} onRetry={() => void loadDatabaseBackups()} />
       {:else if backupOptions.length === 0}
         <p class="text-sm text-zinc-400 light:text-zinc-600">{t("Nessun backup disponibile.", $language)}</p>
       {:else}

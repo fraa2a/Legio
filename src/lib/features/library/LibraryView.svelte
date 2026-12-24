@@ -57,6 +57,7 @@
   const collectionFilter = $derived(collections.some((collection) => collection.id === $libraryCollection) ? $libraryCollection : null);
   const visible = $derived(sortEntries(filterEntries(entries, $libraryView, collectionFilter), $libraryView.sort, $libraryView.descending));
   const onPage = $derived($activeSection === "library" && $selectedGameId === null && $games.data.length > 0);
+  const filtering = $derived($libraryQuery.trim() !== "" || hasActiveFilters($libraryView) || collectionFilter !== null);
   const organizing = $derived(organizingId === null ? null : (entries.find((entry) => entry.game.id === organizingId) ?? null));
   const tileWidth = $derived(coverWidth($libraryView.coverScale, $libraryPortrait));
   const listStatus = $derived(
@@ -95,21 +96,17 @@
     hasData={$games.data.length > 0}
     loadingContent={libraryPlaceholder}
     emptyIcon="library"
+    errorMessage={t("Impossibile caricare la libreria.", $language)}
+    onRetry={() => void games.load()}
     emptyMessage={$settings.data.syncSteamGames
       ? t("Nessun gioco visibile. Puoi ripristinare i giochi Steam nascosti nelle impostazioni delle librerie.", $language)
       : t("La libreria è vuota. La sincronizzazione con Steam è disattivata.", $language)}
   />
 
-  {#if listStatus === "error"}
-    <div class="flex justify-center">
-      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
-    </div>
-  {:else if listStatus === "empty"}
+  {#if listStatus === "empty"}
     <div class="flex justify-center">
       <Button label={t("Aggiungi gioco", $language)} onClick={() => addGameDialogOpen.set(true)} />
     </div>
-  {:else if listStatus === "loading" && $games.data.length > 0}
-    <p class="text-sm text-legio-fg-muted" role="status">{t("Aggiornamento in corso...", $language)}</p>
   {/if}
 
   {#snippet libraryPlaceholder()}
@@ -137,17 +134,24 @@
     />
   {/snippet}
 
-  {#if onPage && listStatus === "ready" && ($libraryQuery.trim() || hasActiveFilters($libraryView) || collectionFilter !== null)}
-    <div class="flex flex-wrap items-center gap-2 text-sm text-legio-fg-muted">
-      <span class="tabular-nums" role="status">{t("Risultati", $language)} ({visible.length})</span>
-      {#if collectionFilter !== null}<span>{collections.find((collection) => collection.id === collectionFilter)?.name}</span>{/if}
-      {#if $libraryView.favoritesOnly}<span>{t("Solo preferiti", $language)}</span>{/if}
-      {#if $libraryView.playStatus !== null}<span>{playStatusLabel($libraryView.playStatus, $language)}</span>{/if}
-      {#if $libraryQuery.trim()}
-        <Button size="sm" variant="secondary" label={t("Cancella ricerca", $language)} onClick={() => libraryQuery.set("")} />
-      {/if}
-      {#if hasActiveFilters($libraryView) || collectionFilter !== null}
-        <Button size="sm" variant="secondary" label={t("Azzera i filtri", $language)} onClick={() => { libraryCollection.set(null); changeView({ favoritesOnly: false, playStatus: null }); }} />
+  <!-- Always reserved, so that typing a search or setting a filter does not move the grid. -->
+  {#if listStatus === "ready" || listStatus === "loading"}
+    <div class="flex h-control-sm shrink-0 items-center gap-2 overflow-hidden text-sm text-legio-fg-muted">
+      {#if listStatus === "loading"}
+        {#if $games.data.length > 0}<span class="truncate" role="status">{t("Aggiornamento in corso...", $language)}</span>{/if}
+      {:else if filtering}
+        <span class="shrink-0 tabular-nums" role="status">{t("Risultati", $language)} ({visible.length})</span>
+        {#if collectionFilter !== null}<span class="min-w-0 truncate">{collections.find((collection) => collection.id === collectionFilter)?.name}</span>{/if}
+        {#if $libraryView.favoritesOnly}<span class="min-w-0 truncate">{t("Solo preferiti", $language)}</span>{/if}
+        {#if $libraryView.playStatus !== null}<span class="min-w-0 truncate">{playStatusLabel($libraryView.playStatus, $language)}</span>{/if}
+        {#if $libraryQuery.trim()}
+          <Button size="sm" variant="secondary" class="shrink-0" label={t("Cancella ricerca", $language)} onClick={() => libraryQuery.set("")} />
+        {/if}
+        {#if hasActiveFilters($libraryView) || collectionFilter !== null}
+          <Button size="sm" variant="secondary" class="shrink-0" label={t("Azzera i filtri", $language)} onClick={() => { libraryCollection.set(null); changeView({ favoritesOnly: false, playStatus: null }); }} />
+        {/if}
+      {:else}
+        <span class="truncate tabular-nums">{visible.length === 1 ? t("1 gioco", $language) : t("{0} giochi", $language, [visible.length])}</span>
       {/if}
     </div>
   {/if}
