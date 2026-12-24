@@ -56,6 +56,22 @@ pub enum NetworkStatus {
     Online,
 }
 
+/// Validators of a fetched source catalog, sent back to ask whether it changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceValidators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+pub(crate) enum SourceFetch {
+    Modified {
+        bytes: Vec<u8>,
+        validators: SourceValidators,
+    },
+    NotModified,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectivityCheck {
@@ -185,7 +201,13 @@ impl NetworkState {
         self.get(url, MAX_ASSET_BYTES, Operation::SteamAsset).await
     }
 
-    pub async fn legio_source(&self, url: &str) -> Result<Vec<u8>, NetworkError> {
+    /// Fetches a source catalog. With `validators` from an earlier response of the same
+    /// URL, an unchanged catalog answers [`SourceFetch::NotModified`] without a body.
+    pub(crate) async fn legio_source(
+        &self,
+        url: &str,
+        validators: Option<&SourceValidators>,
+    ) -> Result<SourceFetch, NetworkError> {
         let mut log = self.diagnostics.request(Operation::LegioSource);
         let result = async {
             let url = crate::legio_source::validate_manifest_url(url)
@@ -195,8 +217,20 @@ impl NetworkState {
                     message: "The catalog URL must point to a public HTTPS host".into(),
                 });
             }
-            let response = self.source_client.get(url).send().await?;
+            let mut request = self.source_client.get(url);
+            if let Some(validators) = validators {
+                if let Some(etag) = validators.etag.as_deref() {
+                    request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+                }
+                if let Some(modified) = validators.last_modified.as_deref() {
+                    request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
+                }
+            }
+            let response = request.send().await?;
             log.set_status(response.status().as_u16());
+            if validators.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
+                return Ok(SourceFetch::NotModified);
+            }
             if response.headers().get("cf-mitigated").is_some_and(|value| value == "challenge") {
                 return Err(NetworkError::Transport {
                     message: "The source requires a browser challenge. Import a local copy of its JSON catalog.".into(),
@@ -216,7 +250,20 @@ impl NetworkState {
                     message: "The source returned a web page. Use a direct JSON URL or import a local JSON file.".into(),
                 });
             }
-            Self::read_bounded_to(response, crate::hydra_source::MAX_BYTES, &mut log).await
+            let header = |name: reqwest::header::HeaderName| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let validators = SourceValidators {
+                etag: header(reqwest::header::ETAG),
+                last_modified: header(reqwest::header::LAST_MODIFIED),
+            };
+            let bytes =
+                Self::read_bounded_to(response, crate::hydra_source::MAX_BYTES, &mut log).await?;
+            Ok(SourceFetch::Modified { bytes, validators })
         }
         .await;
         log.finish(&result);

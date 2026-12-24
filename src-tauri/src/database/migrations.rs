@@ -525,6 +525,10 @@ const MIGRATIONS: &[(i64, Migration)] = &[
             "TEXT CHECK (staging_kind IN ('update', 'import'))",
         ),
     ),
+    (
+        51,
+        Migration::AddColumn("download_sources", "http_validators", "TEXT"),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {

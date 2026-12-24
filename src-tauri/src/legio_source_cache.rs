@@ -1,5 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{
+    Arc, LazyLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use crate::source_catalog::{self, SourceCatalog, SourceFormat};
 use serde::Serialize;
@@ -10,12 +13,32 @@ use crate::{
     database::{Database, DatabaseState, now_seconds},
     identification_control::IdentificationControl,
     legio_source::{self, Manifest},
-    network::NetworkState,
+    network::{NetworkState, SourceFetch, SourceValidators},
 };
 
 const STALE_SECONDS: i64 = 24 * 60 * 60;
 const MAX_SOURCES: i64 = 16;
 const NO_SOURCE_REVISION: &str = "none";
+/// Bump when parsing a fetched source changes, so saved validators cannot keep an older parse.
+const SOURCE_PARSER: u32 = 1;
+
+/// HTTP validators of the cached catalog, valid only for `url` and the current parser.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredValidators {
+    url: String,
+    parser: u32,
+    #[serde(flatten)]
+    validators: SourceValidators,
+}
+
+/// Serializes refreshes of every source. The counter of finished ones lets a call that
+/// waited for a running refresh reuse its result instead of fetching everything again.
+static FULL_REFRESH: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+static FULL_REFRESHES: AtomicU64 = AtomicU64::new(0);
+/// Whether the last finished refresh of every source looked up titles without a match again.
+static FULL_REFRESH_RETRIED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,13 +89,14 @@ pub(crate) struct SourceRow {
     manual_titles: Vec<String>,
     pub fetched_at: i64,
     pub warning: Option<String>,
+    validators: Option<SourceValidators>,
 }
 
 fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
     let stored = database.with_connection(|connection| {
         let mut statement = connection
             .prepare(
-                "SELECT id,url,manifest,fetched_at,warning FROM download_sources ORDER BY rowid",
+                "SELECT id,url,manifest,fetched_at,warning,http_validators FROM download_sources ORDER BY rowid",
             )
             .map_err(db_error)?;
         statement
@@ -83,6 +107,7 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
                     row.get::<_, Vec<u8>>(2)?,
                     row.get::<_, i64>(3)?,
                     row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .map_err(db_error)?
@@ -111,9 +136,9 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
     })?;
     stored
         .into_iter()
-        .map(|(id, url, bytes, fetched_at, warning)| {
-            let (catalog, warning) = match source_catalog::decode_cache(&bytes) {
-                Ok(catalog) => (catalog, warning),
+        .map(|(id, url, bytes, fetched_at, warning, validators)| {
+            let (catalog, warning, intact) = match source_catalog::decode_cache(&bytes) {
+                Ok(catalog) => (catalog, warning, true),
                 Err(error) => {
                     let warning = format!("Cached source is invalid: {error}");
                     // Keep the source visible so it can still be refreshed or removed.
@@ -125,9 +150,15 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
                         verified: Vec::new(),
                         unverified: Vec::new(),
                     });
-                    (catalog, Some(warning))
+                    (catalog, Some(warning), false)
                 }
             };
+            // Validators only skip a download while the catalog they describe is cached intact.
+            let validators = validators
+                .filter(|_| intact)
+                .and_then(|text| serde_json::from_str::<StoredValidators>(&text).ok())
+                .filter(|stored| stored.url == url && stored.parser == SOURCE_PARSER)
+                .map(|stored| stored.validators);
             let (catalog, manual_titles) = match overrides.remove(&id) {
                 Some(overrides) => {
                     let mut titles: Vec<_> = overrides.keys().cloned().collect();
@@ -144,6 +175,7 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
                 manual_titles,
                 fetched_at,
                 warning,
+                validators,
             })
         })
         .collect()
@@ -385,15 +417,16 @@ fn update(
     update_catalog(
         database,
         id,
-        fetched.map(SourceCatalog::native),
+        fetched.map(|manifest| (SourceCatalog::native(manifest), None)),
         current_time,
     )
 }
 
+/// Saves a fetched catalog with the validators of its response, or the fetch error.
 fn update_catalog(
     database: &Database,
     id: &str,
-    fetched: Result<SourceCatalog, String>,
+    fetched: Result<(SourceCatalog, Option<String>), String>,
     current_time: i64,
 ) -> Result<(), String> {
     let mut cache = database
@@ -402,8 +435,8 @@ fn update_catalog(
         .map_err(|_| "Source cache is unavailable".to_owned())?;
     database.with_connection(|connection| {
         match fetched {
-            Ok(manifest) => {
-                connection.execute("UPDATE download_sources SET manifest = ?1, fetched_at = ?2, warning = NULL WHERE id = ?3", rusqlite::params![source_catalog::encode_cache(&manifest)?, current_time, id]).map_err(db_error)?;
+            Ok((manifest, validators)) => {
+                connection.execute("UPDATE download_sources SET manifest = ?1, fetched_at = ?2, warning = NULL, http_validators = ?4 WHERE id = ?3", rusqlite::params![source_catalog::encode_cache(&manifest)?, current_time, id, validators]).map_err(db_error)?;
             }
             Err(error) => {
                 connection.execute("UPDATE download_sources SET warning = ?1 WHERE id = ?2", rusqlite::params![error, id]).map_err(db_error)?;
@@ -463,37 +496,84 @@ fn parse_fetched_catalog(bytes: &[u8], database: &Database) -> Result<SourceCata
     })
 }
 
+/// The previous catalog with the validators of the response that confirmed it.
+struct Previous<'a> {
+    catalog: &'a SourceCatalog,
+    validators: Option<&'a SourceValidators>,
+}
+
+/// Fetches and parses a source, then looks up its unidentified Hydra titles. Titles
+/// that had no match are skipped unless `retry_misses`. Returns the catalog and the
+/// encoded validators to save with it.
 async fn fetch_catalog(
     app: &tauri::AppHandle,
     network: &NetworkState,
     database: Arc<Database>,
     url: &str,
-    previous: Option<&SourceCatalog>,
-) -> Result<SourceCatalog, String> {
-    let bytes = if url.starts_with("file:") {
+    previous: Option<Previous<'_>>,
+    retry_misses: bool,
+) -> Result<(SourceCatalog, Option<String>), String> {
+    let (fetched, validators) = if url.starts_with("file:") {
         let url = url.to_owned();
-        tauri::async_runtime::spawn_blocking(move || crate::local_source::read(&url))
+        let bytes = tauri::async_runtime::spawn_blocking(move || crate::local_source::read(&url))
             .await
-            .map_err(|error| format!("Local source task failed: {error}"))??
+            .map_err(|error| format!("Local source task failed: {error}"))??;
+        (Some(bytes), None)
     } else {
-        network
-            .legio_source(url)
+        let sent = previous.as_ref().and_then(|previous| previous.validators);
+        match network
+            .legio_source(url, sent)
             .await
             .map_err(|error| format!("Could not fetch source: {error}"))?
+        {
+            SourceFetch::Modified { bytes, validators } => (Some(bytes), Some(validators)),
+            SourceFetch::NotModified => (None, sent.cloned()),
+        }
     };
-    let mut catalog =
-        tauri::async_runtime::spawn_blocking(move || parse_fetched_catalog(&bytes, &database))
-            .await
-            .map_err(|error| error.to_string())??;
+    let validators = validators
+        .filter(|validators| validators.etag.is_some() || validators.last_modified.is_some())
+        .map(|validators| {
+            serde_json::to_string(&StoredValidators {
+                url: url.to_owned(),
+                parser: SOURCE_PARSER,
+                validators,
+            })
+            .map_err(|error| error.to_string())
+        })
+        .transpose()?;
+    let mut catalog = match fetched {
+        Some(bytes) => {
+            tauri::async_runtime::spawn_blocking(move || parse_fetched_catalog(&bytes, &database))
+                .await
+                .map_err(|error| error.to_string())??
+        }
+        // Unchanged: the cached catalog is reused, and its titles still pending are looked up.
+        None => {
+            let mut catalog = previous
+                .as_ref()
+                .ok_or("The source answered unchanged without a cached copy")?
+                .catalog
+                .clone();
+            if let Some(raw) = &catalog.raw_hydra {
+                catalog.diagnostics.reasons = raw.diagnostics.reasons.clone();
+            }
+            catalog
+        }
+    };
     let Some(raw) = catalog.raw_hydra.take() else {
-        return Ok(catalog);
+        return Ok((catalog, validators));
     };
+    let previous = previous.map(|previous| previous.catalog);
     let mut matches = previous
         .map(|source| source.matches.clone())
         .unwrap_or_default();
     matches.extend(catalog.matches);
+    let mut misses = match previous {
+        Some(source) if !retry_misses => source.misses.clone(),
+        _ => HashSet::new(),
+    };
     let mut pending = std::collections::VecDeque::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for entry in &raw.downloads {
         if matches.contains_key(&entry.title)
             || !entry
@@ -504,7 +584,7 @@ async fn fetch_catalog(
             continue;
         }
         let title = crate::source_matching::normalized_title(&entry.title);
-        if seen.insert(title.clone()) {
+        if !misses.contains(&title) && seen.insert(title.clone()) {
             pending.push_back(title);
         }
     }
@@ -560,11 +640,13 @@ async fn fetch_catalog(
         };
         let (title, result) = result.map_err(|error| format!("Title lookup failed: {error}"))?;
         match result {
-            Ok(matched) => {
+            Ok(crate::source_matching::MatchResult::Matched(id)) => {
                 consecutive_failures = 0;
-                if let crate::source_matching::MatchResult::Matched(id) = matched {
-                    lookup_matches.insert(title, id);
-                }
+                lookup_matches.insert(title, id);
+            }
+            Ok(_) => {
+                consecutive_failures = 0;
+                misses.insert(title);
             }
             Err(error) => {
                 consecutive_failures += 1;
@@ -591,16 +673,20 @@ async fn fetch_catalog(
                 .into(),
         );
     }
+    let mut present = HashSet::new();
     for entry in &raw.downloads {
         let normalized = crate::source_matching::normalized_title(&entry.title);
         if let Some(id) = lookup_matches.get(&normalized) {
             matches.insert(entry.title.clone(), *id);
         }
+        present.insert(normalized);
     }
+    misses.retain(|title| present.contains(title));
     let mut result = source_catalog::from_hydra(raw, &[], matches);
+    result.misses = misses;
     result.diagnostics.reasons = catalog.diagnostics.reasons;
     result.diagnostics.reasons.extend(lookup_failures);
-    Ok(result)
+    Ok((result, validators))
 }
 
 fn emit_progress(
@@ -662,7 +748,7 @@ async fn install_source(
     if exists {
         return cached_source(app).await;
     }
-    let manifest = fetch_catalog(&app, network, database.clone(), &url, None).await?;
+    let (manifest, _) = fetch_catalog(&app, network, database.clone(), &url, None, true).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let current_time = now_seconds()?;
         insert_catalog(&database, &url, manifest, current_time)?;
@@ -787,6 +873,27 @@ pub async fn refresh_source(
 ) -> Result<SourceSnapshot, String> {
     let database = app.state::<DatabaseState>().shared_database()?;
     let refresh_all = source_id.is_none();
+    let finished = FULL_REFRESHES.load(Ordering::SeqCst);
+    let _full_refresh = if refresh_all {
+        let guard = FULL_REFRESH.lock().await;
+        // The refresh this call waited for already did the same work.
+        if FULL_REFRESHES.load(Ordering::SeqCst) != finished
+            && (!manual || FULL_REFRESH_RETRIED.load(Ordering::SeqCst))
+        {
+            drop(guard);
+            if manual {
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::link_check::clear_failures(&database, None)
+                })
+                .await
+                .map_err(|error| format!("Link cache task failed: {error}"))??;
+            }
+            return cached_source(app).await;
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let read_database = database.clone();
     let sources = tauri::async_runtime::spawn_blocking(move || {
         let mut sources = rows(&read_database)?;
@@ -812,7 +919,11 @@ pub async fn refresh_source(
                 &network,
                 database.clone(),
                 &row.url,
-                Some(row.catalog.as_ref()),
+                Some(Previous {
+                    catalog: row.catalog.as_ref(),
+                    validators: row.validators.as_ref(),
+                }),
+                manual,
             )
             .await;
             tauri::async_runtime::spawn_blocking(move || {
@@ -825,7 +936,7 @@ pub async fn refresh_source(
                                 .as_ref()
                                 .ok()
                                 .into_iter()
-                                .flat_map(SourceCatalog::link_uris),
+                                .flat_map(|(catalog, _)| catalog.link_uris()),
                         )
                         .collect();
                     crate::link_check::clear_failures(&database, Some(&uris))?;
@@ -838,6 +949,10 @@ pub async fn refresh_source(
     }
     while let Some(result) = tasks.join_next().await {
         result.map_err(|error| format!("Source refresh task failed: {error}"))??;
+    }
+    if refresh_all {
+        FULL_REFRESH_RETRIED.store(manual, Ordering::SeqCst);
+        FULL_REFRESHES.fetch_add(1, Ordering::SeqCst);
     }
     if manual && refresh_all {
         tauri::async_runtime::spawn_blocking(move || {
@@ -1017,7 +1132,7 @@ mod tests {
             Ok(())
         }).unwrap();
         save_title_override(&database, id, "Unknown release", 400).unwrap();
-        update_catalog(&database, id, Ok(catalog()), 101).unwrap();
+        update_catalog(&database, id, Ok((catalog(), None)), 101).unwrap();
         let restored = snapshot(&database, 102).unwrap();
         assert_eq!(restored.manifest.unwrap().unverified[0].steam_app_id, 400);
         assert!(restored.sources[0].unidentified_titles.is_empty());
