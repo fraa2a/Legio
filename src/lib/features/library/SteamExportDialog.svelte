@@ -12,6 +12,7 @@
     type SteamShortcutPreview,
   } from "../../services/steam-shortcuts";
   import { toMessage } from "../../utils/errors";
+  import CloseButton from "../../components/ui/CloseButton.svelte";
   import Button from "../../components/ui/Button.svelte";
   import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
@@ -119,6 +120,9 @@
 </script>
 
 <Dialog open title={t("Aggiungi a Steam", $language)} {onClose}>
+  {#snippet actions(close)}
+    <CloseButton label={t("Chiudi", $language)} onClick={close} />
+  {/snippet}
   {#snippet children(close)}
     <p class="text-sm text-legio-fg-muted">{t("I giochi compaiono in Steam come giochi non Steam e si avviano tramite Legio, quindi tempo di gioco e impostazioni restano quelli di Legio.", $language)}</p>
 
@@ -127,6 +131,8 @@
       hasData={accounts !== null && accounts.accounts.length > 0}
       loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
       emptyMessage={t("Nessun account Steam con dati locali trovato su questo dispositivo.", $language)}
+      errorMessage={t("Non è stato possibile leggere gli account Steam di questo dispositivo.", $language)}
+      onRetry={() => void loadAccounts()}
     />
 
     {#if accounts !== null && accounts.accounts.length > 0}

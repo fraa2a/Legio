@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { JSDOM } from "jsdom";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 const { load } = createModuleLoader({ "src/lib/i18n": dataModule("export const t = s => s;") });
 
@@ -37,4 +38,34 @@ test("closing a draft waits for its current save then flushes the latest revisio
   await assert.rejects(queue.run(async () => { throw new Error("failed"); }), /failed/);
   await queue.run(async () => { calls.push("retry"); });
   assert.equal(calls.at(-1), "retry");
+});
+
+test("text typed during a save is kept and saved afterwards", async () => {
+  const dom = new JSDOM("<!doctype html><body></body>");
+  for (const name of ["window", "document", "Node", "Element", "HTMLElement", "Text", "Comment", "DocumentFragment"]) {
+    globalThis[name] = dom.window[name];
+  }
+  const { load } = createModuleLoader({
+    "src/lib/i18n": dataModule("export const t = s => s;"),
+    "src/lib/stores/toast": dataModule("export const showToast = () => 0; export const dismissToastEntry = () => {};"),
+  });
+  const { mount, unmount, flushSync } = await import("svelte");
+  const { default: Harness } = await import(await load("scripts/fixtures/DraftAutosaveHarness.svelte"));
+  const saved = [];
+  let finish;
+  const persist = (draft) => { saved.push(draft); return new Promise((resolve) => { finish = resolve; }); };
+  const harness = mount(Harness, { target: document.body, props: { persist } });
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 700));
+
+  harness.type("Prova");
+  flushSync();
+  await pause();
+  harness.type("ProvaXYZ");
+  flushSync();
+  finish();
+  await pause();
+  assert.deepEqual(saved, ["Prova", "ProvaXYZ"]);
+  assert.equal(harness.read(), "ProvaXYZ");
+  finish();
+  await unmount(harness);
 });

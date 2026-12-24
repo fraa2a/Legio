@@ -192,15 +192,18 @@
         {/if}
       </div>
 
-    <TextField
-      id="add-game-name"
-      label={t("Nome gioco", $language)}
-      value={$manualImport.gameName}
-      placeholder={t("Nome da mostrare in libreria", $language)}
-      disabled={pending}
-      hint={duplicateName ? t("Il nome è già usato per questo gioco Steam. Scegli un nome diverso.", $language) : undefined}
-      oninput={setScanGameName}
-    />
+    <!-- Room for the duplicate name error under the field. -->
+    <div class="min-h-22">
+      <TextField
+        id="add-game-name"
+        label={t("Nome gioco", $language)}
+        value={$manualImport.gameName}
+        placeholder={t("Nome da mostrare in libreria", $language)}
+        disabled={pending}
+        error={duplicateName ? t("Il nome è già usato per questo gioco Steam. Scegli un nome diverso.", $language) : null}
+        oninput={setScanGameName}
+      />
+    </div>
 
     <div class="flex flex-col gap-2 border-t border-legio-line-subtle pt-4">
       <span class="text-sm font-medium text-legio-fg">{t("Eseguibile del gioco", $language)}</span>

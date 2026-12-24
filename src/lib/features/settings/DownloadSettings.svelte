@@ -86,7 +86,7 @@
           disabled={$bandwidthLimit.status === "error"} class="min-w-0 flex-1 basis-48" onInput={(value) => { limitDraft = stopBytes(value); typedLimit = null; }} />
         <div class="flex shrink-0 items-center gap-2">
           <TextField id="download-bandwidth-input" label={t("Limite di banda in MB/s", $language)} labelHidden type="number" inputmode="numeric" min="0" max="200" step="1"
-            placeholder={t("Senza limite", $language)} class="w-28 tabular-nums" disabled={$bandwidthLimit.status === "error"}
+            placeholder={t("Senza limite", $language)} class="w-36 tabular-nums" disabled={$bandwidthLimit.status === "error"}
             value={typedLimit ?? limitText} oninput={(value) => { typedLimit = value; }} onchange={commitTypedLimit} />
           <span class="text-sm text-legio-fg-muted">{t("MB/s", $language)}</span>
         </div>
@@ -96,7 +96,7 @@
   </SettingsGroup>
 
   <SettingsGroup icon="integrity" title={t("Integrità dei download", $language)}>
-    <ToggleSetting label={t("Verifica SHA-256 dei giochi verified (consigliato)", $language)} checked={$settings.data.verifyVerifiedDownloads} defaultValue={defaultSettings.verifyVerifiedDownloads} disabled={$settings.status !== "ready"} onChange={(checked) => void updateSettings({ verifyVerifiedDownloads: checked })} />
+    <ToggleSetting label={t("Verifica SHA-256 dei giochi verificati (consigliato)", $language)} checked={$settings.data.verifyVerifiedDownloads} defaultValue={defaultSettings.verifyVerifiedDownloads} disabled={$settings.status !== "ready"} onChange={(checked) => void updateSettings({ verifyVerifiedDownloads: checked })} />
   </SettingsGroup>
 
   <SettingsGroup icon="bell" title={t("Notifiche dei download", $language)}>

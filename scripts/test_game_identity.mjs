@@ -34,7 +34,7 @@ async function fixture(steamAppId, nameOverride = "My custom version") {
     "src/lib/services/catalog": dataModule(`export const cachedCatalogSearch=()=>null;
       export const searchCatalog=async()=>({games:[${JSON.stringify(catalogGame)}]});
       export const refreshCatalogCached=async()=>({games:[${JSON.stringify(catalogGame)}]});`),
-    "src/lib/stores/toast": dataModule('export const showToast=message=>globalThis.identityFixture.errors.push(message);'),
+    "src/lib/stores/toast": dataModule('export const showToast=message=>globalThis.identityFixture.errors.push(message);export const dismissToastEntry=()=>{};'),
   });
   const code = compile('<script>import Panel from "./src/lib/features/library/GameDetailsPanel.svelte"; let { game }=$props();</script><Panel game={$game} onRemoved={()=>{}}/>', { generate: "client" }).js.code;
   const Component = (await import(dataModule(await resolveImports(code, "wrapper.svelte")))).default;

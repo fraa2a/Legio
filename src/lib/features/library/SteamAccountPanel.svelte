@@ -1,7 +1,8 @@
 <script lang="ts">
   import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { createDraftAutosave } from "../../services/autosave.svelte.js";
   import type { Game } from "../../services/local-state";
   import { toMessage } from "../../utils/errors";
   import {
@@ -35,38 +36,20 @@
 
   // The parent remounts this panel per game, so the stored account is read once.
   let selection = $state(untrack(() => game.steamAccountId ?? noAccount));
-  let pending = $state(false);
-  let failedSelection: string | null = null;
 
-  const selectedSteamId = $derived(selection === noAccount ? null : selection);
-  const changed = $derived(selectedSteamId !== game.steamAccountId);
+  const autosave = createDraftAutosave<string>({
+    capture: () => selection,
+    persist: async (value) => { await saveGameSteamAccount(game.id, value === noAccount ? null : value); },
+    onError: (error) => showToast(toMessage(error), "error", { persistent: true }),
+  });
+  autosave.setBaseline(untrack(() => selection));
 
   onMount(ensureSavedSteamAccounts);
-
-  $effect(() => {
-    if (!changed || pending || loading || selection === failedSelection) return;
-    const timer = setTimeout(() => void save(), 200);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => { if (changed && !pending && selection !== failedSelection) void save(); });
 
   function refresh(): void {
     void savedSteamAccounts.load();
   }
 
-  async function save(): Promise<void> {
-    pending = true;
-    try {
-      await saveGameSteamAccount(game.id, selectedSteamId);
-      failedSelection = null;
-    } catch (error) {
-      failedSelection = selection;
-      showToast(toMessage(error), "error", { persistent: true });
-    } finally {
-      pending = false;
-    }
-  }
 </script>
 
 <Panel title={t("Account Steam", $language)}>
@@ -75,10 +58,12 @@
   {/snippet}
 
   <StateBlock
-    status={$savedSteamAccounts.status === "error" && accounts.length === 0 ? "empty" : $savedSteamAccounts.status}
+    status={$savedSteamAccounts.status}
     hasData={accounts.length > 0}
     loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
     emptyMessage={t("Nessun account Steam salvato trovato su questo dispositivo.", $language)}
+    errorMessage={t("Non è stato possibile leggere gli account Steam salvati.", $language)}
+    onRetry={refresh}
   />
 
   <p class="text-sm text-legio-fg-muted">{t("L'account scelto viene applicato al prossimo avvio. Steam viene chiuso e riavviato quando serve per passare all'account salvato.", $language)}</p>
@@ -88,10 +73,6 @@
     label={t("Account per l'avvio", $language)}
     bind:value={selection}
     {options}
-    disabled={pending || loading}
-  /></div><ResetSetting label={t("Ripristina account Steam", $language)} disabled={pending || loading || selection === noAccount} onClick={() => { selection = noAccount; }} /></div>
-
-
-
-  {#if pending}<p class="text-sm text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
+    disabled={loading}
+  /></div><ResetSetting label={t("Ripristina account Steam", $language)} disabled={loading || selection === noAccount} onClick={() => { selection = noAccount; }} /></div>
 </Panel>

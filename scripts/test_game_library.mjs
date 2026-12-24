@@ -5,12 +5,14 @@ import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLMediaElement", "HTMLDialogElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");
 const { get, writable } = await import("svelte/store");
 globalThis.matchMedia = () => ({ matches: false });
+globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(0), 0);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 dom.window.HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 dom.window.HTMLCanvasElement.prototype.getContext = () => null;
 dom.window.HTMLMediaElement.prototype.pause = function () {};
