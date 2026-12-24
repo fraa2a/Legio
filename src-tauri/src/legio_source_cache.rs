@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{
-    Arc, LazyLock,
+    Arc, LazyLock, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -39,6 +39,9 @@ static FULL_REFRESH: LazyLock<tokio::sync::Mutex<()>> =
 static FULL_REFRESHES: AtomicU64 = AtomicU64::new(0);
 /// Whether the last finished refresh of every source looked up titles without a match again.
 static FULL_REFRESH_RETRIED: AtomicBool = AtomicBool::new(false);
+/// One lock per source ID, held from reading its cached copy to saving the new one.
+static SOURCE_REFRESHES: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Mutex::default);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,14 +96,19 @@ pub(crate) struct SourceRow {
 }
 
 fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
+    read_rows(database, None)
+}
+
+/// Loads the source `only`, or every source.
+fn read_rows(database: &Database, only: Option<&str>) -> Result<Vec<SourceRow>, String> {
     let stored = database.with_connection(|connection| {
         let mut statement = connection
             .prepare(
-                "SELECT id,url,manifest,fetched_at,warning,http_validators FROM download_sources ORDER BY rowid",
+                "SELECT id,url,manifest,fetched_at,warning,http_validators FROM download_sources WHERE ?1 IS NULL OR id = ?1 ORDER BY rowid",
             )
             .map_err(db_error)?;
         statement
-            .query_map([], |row| {
+            .query_map([only], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -116,11 +124,11 @@ fn rows(database: &Database) -> Result<Vec<SourceRow>, String> {
     })?;
     let mut overrides = database.with_connection(|connection| {
         let mut statement = connection
-            .prepare("SELECT source_id, title, steam_app_id FROM source_title_overrides")
+            .prepare("SELECT source_id, title, steam_app_id FROM source_title_overrides WHERE ?1 IS NULL OR source_id = ?1")
             .map_err(db_error)?;
         let mut overrides = HashMap::<String, HashMap<String, u32>>::new();
         let rows = statement
-            .query_map([], |row| {
+            .query_map([only], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -865,6 +873,43 @@ fn remove_title_override(database: &Database, source_id: &str, title: &str) -> R
     Ok(())
 }
 
+/// Runs `refresh` on the current copy of a source while no other refresh of it can run, so a
+/// late or unchanged answer never replaces a newer catalog. `None` when the source is gone.
+async fn with_source<T, F: Future<Output = Result<T, String>>>(
+    database: &Arc<Database>,
+    id: String,
+    refresh: impl FnOnce(SourceRow) -> F,
+) -> Result<Option<T>, String> {
+    let lock = SOURCE_REFRESHES
+        .lock()
+        .map_err(|_| "Source refresh lock was poisoned")?
+        .entry(id.clone())
+        .or_default()
+        .clone();
+    let _guard = lock.lock().await;
+    let database = database.clone();
+    let row = tauri::async_runtime::spawn_blocking(move || read_rows(&database, Some(&id)))
+        .await
+        .map_err(|error| format!("Source lookup task failed: {error}"))??
+        .pop();
+    match row {
+        Some(row) => refresh(row).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+fn source_ids(database: &Database) -> Result<Vec<String>, String> {
+    database.with_connection(|connection| {
+        connection
+            .prepare("SELECT id FROM download_sources ORDER BY rowid")
+            .map_err(db_error)?
+            .query_map([], |row| row.get(0))
+            .map_err(db_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_error)
+    })
+}
+
 pub async fn refresh_source(
     app: tauri::AppHandle,
     network: &NetworkState,
@@ -894,57 +939,62 @@ pub async fn refresh_source(
     } else {
         None
     };
-    let read_database = database.clone();
-    let sources = tauri::async_runtime::spawn_blocking(move || {
-        let mut sources = rows(&read_database)?;
-        if let Some(id) = source_id {
-            sources.retain(|row| row.id == id);
-            if sources.is_empty() {
-                return Err("Download source is unavailable".to_owned());
-            }
+    let sources = match source_id {
+        Some(id) => vec![id],
+        None => {
+            let database = database.clone();
+            tauri::async_runtime::spawn_blocking(move || source_ids(&database))
+                .await
+                .map_err(|error| format!("Source lookup task failed: {error}"))??
         }
-        Ok(sources)
-    })
-    .await
-    .map_err(|error| format!("Source lookup task failed: {error}"))??;
+    };
     let mut tasks = tokio::task::JoinSet::new();
     // Each source has a bounded request and an independent cache.
-    for row in sources {
+    for id in sources {
         let network = network.clone();
         let database = database.clone();
         let import_app = app.clone();
         tasks.spawn(async move {
-            let fetched = fetch_catalog(
-                &import_app,
-                &network,
-                database.clone(),
-                &row.url,
-                Some(Previous {
-                    catalog: row.catalog.as_ref(),
-                    validators: row.validators.as_ref(),
-                }),
-                manual,
-            )
-            .await;
-            tauri::async_runtime::spawn_blocking(move || {
-                if manual && !refresh_all {
-                    let uris = row
-                        .catalog
-                        .link_uris()
-                        .chain(
-                            fetched
-                                .as_ref()
-                                .ok()
-                                .into_iter()
-                                .flat_map(|(catalog, _)| catalog.link_uris()),
-                        )
-                        .collect();
-                    crate::link_check::clear_failures(&database, Some(&uris))?;
-                }
-                update_catalog(&database, &row.id, fetched, now_seconds()?)
+            let cache = database.clone();
+            let refreshed = with_source(&cache, id, |row| async move {
+                let fetched = fetch_catalog(
+                    &import_app,
+                    &network,
+                    database.clone(),
+                    &row.url,
+                    Some(Previous {
+                        catalog: row.catalog.as_ref(),
+                        validators: row.validators.as_ref(),
+                    }),
+                    manual,
+                )
+                .await;
+                tauri::async_runtime::spawn_blocking(move || {
+                    if manual && !refresh_all {
+                        let uris = row
+                            .catalog
+                            .link_uris()
+                            .chain(
+                                fetched
+                                    .as_ref()
+                                    .ok()
+                                    .into_iter()
+                                    .flat_map(|(catalog, _)| catalog.link_uris()),
+                            )
+                            .collect();
+                        crate::link_check::clear_failures(&database, Some(&uris))?;
+                    }
+                    update_catalog(&database, &row.id, fetched, now_seconds()?)
+                })
+                .await
+                .map_err(|error| format!("Source refresh task failed: {error}"))?
             })
-            .await
-            .map_err(|error| format!("Source refresh task failed: {error}"))?
+            .await?;
+            // A source removed during a refresh of every source has nothing left to update.
+            if refreshed.is_none() && !refresh_all {
+                return Err("Download source is unavailable".to_owned());
+            }
+            Ok(())
         });
     }
     while let Some(result) = tasks.join_next().await {
@@ -1080,6 +1130,56 @@ mod tests {
         let new_id = snapshot(&database, 103).unwrap().sources[0].id.clone();
         update(&database, &new_id, Ok(valid(402)), 104).unwrap();
         assert!(snapshot(&database, 104).unwrap().warning.is_none());
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn refreshes_of_one_source_never_overlap() {
+        let (directory, database) = database();
+        insert(
+            &database,
+            "https://example.invalid/one.json",
+            valid(400),
+            100,
+        )
+        .unwrap();
+        let database = Arc::new(database);
+        let id = source_ids(&database).unwrap().remove(0);
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        let slow = with_source(&database, id.clone(), |row| {
+            let database = &database;
+            async move {
+                started.send(()).unwrap();
+                answered.await.unwrap();
+                update(database, &row.id, Ok(valid(401)), 101)
+            }
+        });
+        // Answers "unchanged": it saves again the copy it was given.
+        let unchanged = async {
+            running.await.unwrap();
+            let refresh = with_source(&database, id.clone(), |row| {
+                let database = &database;
+                async move {
+                    let catalog = row.catalog.as_ref().clone();
+                    update_catalog(database, &row.id, Ok((catalog, None)), 102)
+                }
+            });
+            tokio::pin!(refresh);
+            let early =
+                tokio::time::timeout(std::time::Duration::from_millis(100), &mut refresh).await;
+            assert!(early.is_err());
+            answer.send(()).unwrap();
+            refresh.await
+        };
+        let (slow, unchanged) = tokio::join!(slow, unchanged);
+        assert_eq!((slow, unchanged), (Ok(Some(())), Ok(Some(()))));
+        let saved = cached_rows(&database).unwrap();
+        assert_eq!(saved[0].manifest.verified[0].steam_app_id, 401);
+        remove(&database, &id).unwrap();
+        let gone = with_source(&database, id, |_| async { Ok(()) }).await;
+        assert_eq!(gone, Ok(None));
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }
