@@ -3,11 +3,10 @@
   import type { DownloadJob } from "../../services/downloads";
   import Badge from "../../components/ui/Badge.svelte";
   import Button from "../../components/ui/Button.svelte";
-  import ProgressBar from "../../components/ui/ProgressBar.svelte";
   import { formatBytes, formatDate } from "../../utils/format";
   import DownloadCover from "./DownloadCover.svelte";
   import DownloadDetailsDialog from "./DownloadDetailsDialog.svelte";
-  import { progressOf, statusBadge, statusTone } from "./downloads-model";
+  import { statusBadge, statusTone } from "./downloads-model";
 
   let {
     jobs,
@@ -47,14 +46,6 @@
         <p class="mt-0.5 truncate text-xs text-legio-fg-muted">
           {t("Versione {0}", $language, [job.releaseVersion])} · {formatBytes(job.sizeBytes, $language)} · {completedOn(job)}
         </p>
-        {#if job.status === "installed"}
-          <ProgressBar
-            value={progressOf(job)}
-            tone="success"
-            label={t("Avanzamento di {0}", $language, [job.name])}
-            class="mt-2 h-1.5"
-          />
-        {/if}
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">

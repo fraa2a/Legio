@@ -14,7 +14,7 @@
   import Sidebar from "./lib/components/layout/Sidebar.svelte";
   import OnboardingView from "./lib/features/onboarding/OnboardingView.svelte";
   import DatabaseRecoveryView from "./lib/features/recovery/DatabaseRecoveryView.svelte";
-  import Button from "./lib/components/ui/Button.svelte";
+  import StateBlock from "./lib/components/ui/StateBlock.svelte";
   import MainContainer from "./lib/components/layout/MainContainer.svelte";
   import TitleBar from "./lib/components/layout/TitleBar.svelte";
   import SettingsDialog from "./lib/features/settings/SettingsDialog.svelte";
@@ -135,7 +135,7 @@
     {#if $databaseFailure.data !== null}
       <DatabaseRecoveryView failure={$databaseFailure.data} />
     {:else if $settings.status === "error" || $appInfo.status === "error"}
-      <div class="p-6"><Button label={t("Riprova", $language)} disabled={hydrating} onClick={startHydration} /></div>
+      <div class="p-6"><StateBlock status="error" errorMessage={t("Impossibile caricare la configurazione.", $language)} onRetry={startHydration} /></div>
     {:else if $settings.status !== "ready" || $appInfo.status !== "ready"}
       <p class="p-6" role="status">{t("Caricamento...", $language)}</p>
     {:else if !$settings.data.onboardingCompleted}

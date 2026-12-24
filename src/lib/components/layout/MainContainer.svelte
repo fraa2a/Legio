@@ -9,7 +9,8 @@
   import { logApplicationEvent } from "../../services/application-log";
 
   import { animateForeground, type ForegroundAnimation } from "../../utils/foreground-transition";
-  import { t } from "../../i18n";
+  import { t, language } from "../../i18n";
+  import StateBlock from "../ui/StateBlock.svelte";
   import { showToast } from "../../stores/toast";
   import { toMessage } from "../../utils/errors";
   import type { Component } from "svelte";
@@ -200,25 +201,17 @@
           {#key routeAttempt}
             {#await loadDisplayedRoute(displayedKind)}
               <div
-                class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-text-secondary"
+                class="flex h-full min-h-[12rem] items-center justify-center p-8 text-sm text-legio-fg-muted"
                 role="status"
                 aria-live="polite"
               >
-                {t("Caricamento...")}
+                {t("Caricamento...", $language)}
               </div>
             {:then LoadedComponent}
               <LoadedComponent {...displayedProps} />
             {:catch}
-              <div
-                class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
-              >
-                <button
-                  type="button"
-                  class="rounded-control border border-border-default bg-surface-elevated px-4 py-2 text-sm font-medium text-text-primary transition-colors hover:bg-surface-hover"
-                  onclick={() => retryLazyRoute(displayedKind)}
-                >
-                  {t("Riprova")}
-                </button>
+              <div class="flex h-full min-h-[12rem] flex-col items-center justify-center p-8">
+                <StateBlock status="error" errorMessage={t("Impossibile aprire la pagina.", $language)} onRetry={() => retryLazyRoute(displayedKind)} />
               </div>
             {/await}
           {/key}

@@ -38,7 +38,7 @@ const DOWNLOAD_BANDWIDTH_LIMIT_KEY: &str = "download_bandwidth_limit_bytes_per_s
 const DEFAULT_STEAM_LIBRARY_POLL_MINUTES: u32 = 30;
 const MIN_STEAM_LIBRARY_POLL_MINUTES: u32 = 5;
 const MAX_STEAM_LIBRARY_POLL_MINUTES: u32 = 120;
-pub(crate) const SCHEMA_VERSION: i64 = 50;
+pub(crate) const SCHEMA_VERSION: i64 = 52;
 pub(crate) const DATABASE_FILE_NAME: &str = "legio.sqlite3";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -511,6 +511,13 @@ impl DatabaseState {
             .and_then(|data_dir| Database::open(&data_dir).map(std::sync::Arc::new));
 
         Self { database }
+    }
+
+    /// A state whose database failed after opening, so the recovery screen can replace it.
+    pub(crate) fn failed(error: String) -> Self {
+        Self {
+            database: Err(error),
+        }
     }
 
     pub(crate) fn database(&self) -> Result<&Database, String> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import type { GameLaunchState } from "../../services/steam-accounts";
@@ -6,6 +7,10 @@
   import Button from "../../components/ui/Button.svelte";
   import Icon from "../../components/ui/Icon.svelte";
   import { launchProfiles } from "../../stores/launch-profiles";
+  import { findUpdateJob } from "../../services/game-updates";
+  import { downloads } from "../../stores/downloads";
+  import { gameUpdates, gameUpdatesByGameId } from "../../stores/game-updates";
+  import GameUpdateButton from "./GameUpdateButton.svelte";
   import LaunchProfileSplit from "./LaunchProfileSplit.svelte";
   import { lastUsedProfileId, profileMenuOptions, profilesOf } from "./launch-profiles";
 
@@ -57,6 +62,13 @@
   const profiles = $derived(profilesOf($launchProfiles.data, game.id));
   const launchable = $derived(game.steamInstallPath !== null || game.executablePath !== null);
 
+  const update = $derived($gameUpdatesByGameId.get(game.id));
+  const updateJob = $derived(findUpdateJob($downloads.data, game.id, update));
+  const hasUpdatePart = $derived(update !== undefined || updateJob !== undefined);
+  const split = $derived(status === "idle" && profiles.length > 0 && !revealOnHover);
+
+  onMount(() => { void gameUpdates.load(); });
+
   $effect(() => {
     if (launchable && $launchProfiles.status === "idle") void launchProfiles.load();
   });
@@ -72,32 +84,42 @@
   }
 </script>
 
-{#if launchable}
-  {#if status === "idle" && profiles.length > 0 && !revealOnHover}
-    <LaunchProfileSplit
-      label={playLabel}
-      options={profileMenuOptions(profiles, t("Predefinito", $language))}
-      selectedId={lastUsedProfileId($launchProfiles.data, game.id)}
-      {variant}
-      {shape}
-      {size}
-      {menuAbove}
-      class={className}
-      disabled={actionPending}
-      onPlay={(profileId) => void play(profileId)}
-    />
-  {:else}
-    <!-- One button for every state, so the color transitions instead of switching. -->
-    <Button
-      label={status === "idle" ? playLabel : status === "launching" ? (cancelPending ? t("ANNULLAMENTO...", $language) : launchingLabel) : t("FERMA", $language)}
-      variant={actionVariant}
-      {shape}
-      {size}
-      class="duration-(--legio-motion-slow) {status === 'idle' && revealOnHover ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : className}"
-      disabled={status === "idle" ? actionPending : status === "launching" ? cancelPending : actionPending}
-      onClick={() => (status === "idle" ? void onPlay(game) : status === "launching" ? onCancel(game) : onStop(game))}
-    >
-      <Icon name={status === "idle" ? "play" : status === "launching" ? "close" : "stop"} size={iconSize} />
-    </Button>
-  {/if}
+{#snippet updatePart()}
+  <GameUpdateButton gameId={game.id} {update} job={updateJob} running={status !== "idle"} alone={!launchable} />
+{/snippet}
+
+<!-- The width comes from the caller and stays the same in every state. -->
+{#if launchable || hasUpdatePart}
+  <div class="flex shrink-0 {className}">
+    {#if !launchable}
+      {@render updatePart()}
+    {:else if split}
+      <LaunchProfileSplit
+        label={playLabel}
+        options={profileMenuOptions(profiles, t("Predefinito", $language))}
+        selectedId={lastUsedProfileId($launchProfiles.data, game.id)}
+        {variant}
+        {shape}
+        {size}
+        {menuAbove}
+        disabled={actionPending}
+        onPlay={(profileId) => void play(profileId)}
+        trailing={hasUpdatePart ? updatePart : undefined}
+      />
+    {:else}
+      <!-- One button for every state, so the color transitions instead of switching. -->
+      <Button
+        label={status === "idle" ? playLabel : status === "launching" ? (cancelPending ? t("ANNULLAMENTO...", $language) : launchingLabel) : t("FERMA", $language)}
+        variant={actionVariant}
+        {shape}
+        {size}
+        class="relative min-w-0 flex-1 leading-tight duration-(--legio-motion-slow) focus-visible:z-10 {hasUpdatePart ? 'rounded-e-none px-2!' : ''} {hasUpdatePart && launch?.steamWait ? 'text-sm!' : ''} {status === 'idle' && revealOnHover ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : ''}"
+        disabled={status === "idle" ? actionPending : status === "launching" ? cancelPending : actionPending}
+        onClick={() => (status === "idle" ? void onPlay(game) : status === "launching" ? onCancel(game) : onStop(game))}
+      >
+        <Icon name={status === "idle" ? "play" : status === "launching" ? "close" : "stop"} size={iconSize} />
+      </Button>
+      {#if hasUpdatePart}{@render updatePart()}{/if}
+    {/if}
+  </div>
 {/if}

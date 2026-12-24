@@ -116,7 +116,7 @@
       class="legio-popover pointer-events-auto shrink-0 flex flex-wrap items-start gap-3 rounded-card p-inset-compact text-sm text-legio-fg shadow-xl shadow-black/30 inset-ring light:shadow-zinc-900/15 {tone.line}"
     >
       <span class="mt-0.5 shrink-0 {tone.text}"><Icon name={tone.icon} /></span>
-      <div class="min-w-0 flex-1 basis-40 select-text [overflow-wrap:anywhere]" data-selectable>
+      <div class="min-w-40 flex-1 select-text [overflow-wrap:anywhere]" data-selectable>
         <p>{notification.message}</p>
         {#if technical !== null}
           <Disclosure label={t("Dettagli tecnici", $language)}>

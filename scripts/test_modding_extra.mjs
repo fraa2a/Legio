@@ -147,8 +147,8 @@ test("config editor saves only changed entries and resets values to their defaul
     assert.equal(speed.getAttribute("aria-invalid"), "true");
     assert.equal(globalThis.extraToasts.length, 0);
     speed.dispatchEvent(new Event("blur"));
-    assert.equal(globalThis.extraToasts[0][0], "Il valore massimo è 10");
-    assert.ok(!target.textContent.includes("Il valore massimo è 10"));
+    assert.equal(globalThis.extraToasts.length, 0, "leaving a field shows no toast");
+    assert.ok(target.textContent.includes("Il valore massimo è 10"), "the hint line shows the error");
     typeInto(target.querySelector("#mod-config-line-4"), "1.5");
     await settle();
     assert.equal(buttonWith(target, "Salva").disabled, false);
@@ -215,6 +215,9 @@ test("import dialog imports a code with progress, a summary and the new profile"
     assert.deepEqual(globalThis.extraToasts, []);
     target.querySelector("#mod-profile-import-code").dispatchEvent(new Event("blur"));
     await settle();
+    assert.deepEqual(globalThis.extraToasts, [], "leaving the field does not validate");
+    buttonWith(target, "Importa").click();
+    await settle();
     assert.equal(target.querySelector("#mod-profile-import-code").getAttribute("aria-invalid"), "true");
     assert.match(globalThis.extraToasts[0][0], /Il codice deve avere il formato/);
     assert.ok(!target.textContent.includes("Il codice deve avere il formato"));
@@ -253,7 +256,7 @@ test("import dialog imports a code with progress, a summary and the new profile"
     assert.ok(globalThis.extraToasts.some(([message, tone]) => message === 'Profilo "Shared" importato: 2 mod installate.' && tone === "success"));
     assert.ok(globalThis.extraToasts.some(([, tone, options]) => tone === "warning" && options.detail.includes("Gone-Mod-1.0.0")));
     assert.ok(globalThis.extraToasts.some(([, tone, options]) => tone === "warning" && options.detail.includes("x.exe")));
-    assert.ok(!target.textContent.includes("importato:"));
+    assert.ok(target.textContent.includes('Profilo "Shared" importato: 2 mod installate.'), "the dialog keeps the outcome");
     assert.equal(globalThis.extraListeners.size, 0, "the progress listener is released");
   } finally { await dispose(); }
 });

@@ -130,7 +130,14 @@
         onClick={() => selectSection("downloads")}
       />
     {:else if unavailable}
-      <Button label={t("Riprova", $language)} variant="secondary" disabled={checkingLinks} onClick={retryLinks} />
+      <!-- Same size as SCARICA, so a failed check moves nothing. -->
+      <Button label={t("Riprova il controllo dei link di download", $language)} variant="secondary" size="hero" iconOnly class="w-60! gap-3 px-4" disabled={checkingLinks} onClick={retryLinks}>
+        <Icon name="reload" size="xl" />
+        <span class="flex min-w-0 flex-col items-start leading-tight">
+          <span class="text-base font-bold">{t("Riprova", $language)}</span>
+          <span class="text-xs font-medium text-legio-fg-muted">{t("Link non raggiungibili", $language)}</span>
+        </span>
+      </Button>
     {:else if release !== null}
       <Button label={checkingLinks && mirrorUris.length === 0 ? t("Verifica dei link di download...", $language) : t("SCARICA", $language)} variant="download" size="hero" class="w-60" disabled={download.queueing || download.choosingLibrary || (checkingLinks && mirrorUris.length === 0)} onClick={() => void download.request()}>
         <Icon name="download" size="xl" />
@@ -138,7 +145,7 @@
     {/if}
     {#if versionOptions.length > 0}
       <ReleasePicker
-        class="min-w-88 max-w-md flex-1"
+        class="w-88 min-w-0 max-w-md flex-1"
         {steamAppId}
         options={versionOptions}
         selectedId={selectedVersionId}

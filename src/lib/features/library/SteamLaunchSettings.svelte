@@ -1,7 +1,9 @@
 <script lang="ts">
   import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
+  import { createDraftAutosave } from "../../services/autosave.svelte.js";
+  import { readParseError } from "../../services/launch-fields";
   import type { Game } from "../../services/local-state";
   import { getSteamLaunchConfig, saveSteamLaunchConfig } from "../../services/game-settings";
   import { toMessage } from "../../utils/errors";
@@ -13,46 +15,20 @@
   let { game }: { game: Game } = $props();
   let argumentsText = $state("");
   let loading = $state(true);
-  let saving = $state(false);
-  let baseline = $state<string | null>(null);
-  let failedValue: string | null = null;
-  let savingTask: Promise<void> | null = null;
+
+  const autosave = createDraftAutosave<string>({
+    capture: () => argumentsText,
+    invalid: (value) => readParseError(() => parseLaunchArguments(value)),
+    persist: async (value) => { await saveSteamLaunchConfig(game.id, { arguments: parseLaunchArguments(value) }); },
+    onError: (cause) => showToast(toMessage(cause), "error", { persistent: true }),
+  });
 
   onMount(() => {
     void getSteamLaunchConfig(game.id)
-      .then((config) => { argumentsText = formatLaunchArguments(config.arguments); baseline = argumentsText; })
+      .then((config) => { argumentsText = formatLaunchArguments(config.arguments); autosave.setBaseline(argumentsText); })
       .catch((cause) => { showToast(toMessage(cause), "error", { persistent: true }); })
       .finally(() => (loading = false));
   });
-
-  $effect(() => {
-    if (loading || saving || baseline === null || argumentsText === baseline || argumentsText === failedValue) return;
-    const timer = setTimeout(() => void save(), 550);
-    return () => clearTimeout(timer);
-  });
-
-  onDestroy(() => { if (!loading && !saving && baseline !== null && argumentsText !== baseline && argumentsText !== failedValue) void save(); });
-
-  function save(): Promise<void> {
-    if (savingTask !== null) return savingTask;
-    const value = argumentsText;
-    savingTask = (async () => {
-      saving = true;
-      try {
-        await saveSteamLaunchConfig(game.id, { arguments: parseLaunchArguments(value) });
-        baseline = value;
-        failedValue = null;
-        showToast(t("Salvato", $language), "success");
-      } catch (cause) {
-        failedValue = value;
-        showToast(toMessage(cause), "error", { persistent: true });
-      } finally {
-        saving = false;
-        savingTask = null;
-      }
-    })();
-    return savingTask;
-  }
 </script>
 
 <Panel title={t("Argomenti di avvio Steam", $language)}>
@@ -63,11 +39,9 @@
     value={argumentsText}
     placeholder="-windowed -novid"
     hint={t("Aggiungi argomenti oppure racchiudi un valore con spazi tra virgolette.", $language)}
-    disabled={loading || saving}
+    disabled={loading}
+    onblur={autosave.reportInvalid}
     oninput={(value) => (argumentsText = value)}
-  /></div><ResetSetting label={t("Ripristina opzioni di avvio", $language)} disabled={loading || saving || argumentsText === ""} onClick={() => { argumentsText = ""; }} /></div>
+  /></div><ResetSetting label={t("Ripristina opzioni di avvio", $language)} disabled={loading || argumentsText === ""} onClick={() => { argumentsText = ""; }} /></div>
   <p class="text-xs text-legio-fg-subtle">{t("Gli argomenti vengono passati a Steam quando avvii questo gioco da Legio.", $language)}</p>
-  <div class="flex items-center gap-3">
-    {#if saving}<span class="text-sm text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</span>{/if}
-  </div>
 </Panel>

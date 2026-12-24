@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { showToast } from "../../stores/toast";
+  import { dismissToastEntry, showToast } from "../../stores/toast";
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { fadeDuration } from "../../utils/motion";
@@ -11,6 +11,7 @@
   import { gameLibraries } from "../../stores/game-libraries";
   import LibraryPickerDialog from "./LibraryPickerDialog.svelte";
   import Button from "../../components/ui/Button.svelte";
+  import Spinner from "../../components/ui/Spinner.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
   import { toMessage } from "../../utils/errors";
   import SettingsNavigation from "../../components/ui/SettingsNavigation.svelte";
@@ -71,13 +72,15 @@
   async function moveGame(library: GameLibrary): Promise<void> {
     transferPickerOpen = false;
     transferPending = true;
+    // The dialog can change section or close while the files move.
+    const notice = showToast(t("Trasferimento di {0} in corso...", $language, [game.name]), "info", { persistent: true });
     try {
       const result = await transferGame(game.id, library.id);
       reconcileGame(result.game);
       if (result.warning) showToast(result.warning, "warning", { persistent: true });
       showToast(t("Gioco trasferito.", $language), "success");
     } catch (error) { showToast(toMessage(error), "error", { persistent: true }); }
-    finally { transferPending = false; void gameLibraries.reload(); }
+    finally { dismissToastEntry(notice); transferPending = false; void gameLibraries.reload(); }
   }
 
   async function addDesktopShortcut(): Promise<void> {
@@ -147,7 +150,7 @@
               <div class="flex flex-col gap-3">
                 <p class="break-all text-sm text-legio-fg-muted">{currentLibrary === null ? t("Questo gioco non si trova in una libreria di Legio.", $language) : t("Libreria attuale: {0}", $language, [currentLibrary.root])}</p>
                 <div><Button label={transferPending ? t("Trasferimento...", $language) : t("Sposta in un'altra libreria...", $language)}
-                  disabled={running || transferPending} onClick={() => (transferPickerOpen = true)} /></div>
+                  disabled={running || transferPending} onClick={() => (transferPickerOpen = true)}>{#if transferPending}<Spinner />{/if}</Button></div>
                 {#if running}<p class="text-sm text-legio-fg-muted">{t("Chiudi il gioco prima di trasferirlo.", $language)}</p>{/if}
 
               </div>

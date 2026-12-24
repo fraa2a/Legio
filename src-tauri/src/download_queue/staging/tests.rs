@@ -9,6 +9,7 @@ use crate::{
         store::{change_status, list},
         test_support::*,
     },
+    download_resolver::PlainHttp,
 };
 
 #[test]
@@ -181,6 +182,85 @@ fn migration_recovers_unverified_trust_for_existing_downloads() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+fn set_verification(database: &Database, enabled: bool) {
+    database
+        .save_settings(crate::database::Settings {
+            verify_verified_downloads: enabled,
+            ..crate::database::Settings::default()
+        })
+        .unwrap();
+}
+
+/// Starts the transfer of a job whose archive is already on disk, then marks it downloaded.
+fn transfer(database: &Database, id: &str) -> PlainHttp {
+    set_status(database, id, DownloadStatus::Queued);
+    let policy = store::claim(database).unwrap().unwrap().plain_http;
+    set_status(database, id, DownloadStatus::Downloaded);
+    policy
+}
+
+/// Gives a verified job without any byte a hash that never matches its archive.
+fn set_wrong_hash(database: &Database, id: &str) {
+    database
+        .with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE downloads SET sha256 = ?1, downloaded_bytes = 0 WHERE id = ?2",
+                    params![TEST_HASH, id],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn hash_requirement_survives_settings_changes_and_resume() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    set_wrong_hash(&database, &job.id);
+    set_verification(&database, true);
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Allowed);
+    set_verification(&database, false);
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Allowed);
+    assert!(stage_one(&queue, &database, &job.id).is_err());
+
+    // Without any file left, a retry follows the current setting.
+    store::restart_mirror_plan(&database, &job.id, true).unwrap();
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Refused);
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn enabling_verification_during_a_transfer_checks_the_hash() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    set_wrong_hash(&database, &job.id);
+    set_verification(&database, false);
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Refused);
+    set_verification(&database, true);
+    assert!(stage_one(&queue, &database, &job.id).is_err());
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn bytes_without_a_recorded_policy_require_the_hash() {
+    let (database, queue, job, directory) = downloaded_fixture();
+    set_wrong_hash(&database, &job.id);
+    set_verification(&database, false);
+    database
+        .with_connection(|connection| {
+            connection
+                .execute("UPDATE downloads SET downloaded_bytes = 1", [])
+                .map_err(database_error)
+        })
+        .unwrap();
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Allowed);
+    assert!(stage_one(&queue, &database, &job.id).is_err());
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 fn staging_hash_policy_respects_trust_and_the_global_setting() {
     // The stored hash never matches the archive, so staging succeeds only when verification is skipped.
@@ -196,13 +276,14 @@ fn staging_hash_policy_respects_trust_and_the_global_setting() {
             .with_connection(|connection| {
                 connection
                     .execute(
-                        "UPDATE downloads SET sha256 = ?1, source_verified = ?2 WHERE id = ?3",
+                        "UPDATE downloads SET sha256 = ?1, source_verified = ?2, downloaded_bytes = 0 WHERE id = ?3",
                         params![TEST_HASH, verified, job.id],
                     )
                     .map_err(database_error)?;
                 Ok(())
             })
             .unwrap();
+        transfer(&database, &job.id);
         let skipped = verified && !enabled;
         assert_eq!(stage_one(&queue, &database, &job.id).is_ok(), skipped);
         assert_eq!(queue.path(&job.id, "archive").unwrap().exists(), skipped);
@@ -217,6 +298,41 @@ fn staging_hash_policy_respects_trust_and_the_global_setting() {
         drop(database);
         fs::remove_dir_all(directory).unwrap();
     }
+}
+
+#[test]
+fn plain_http_link_is_verified_when_checking_is_disabled() {
+    // Only the alternative link is plain HTTP; the stored hash never matches the archive.
+    let (database, queue, job, directory) = downloaded_fixture();
+    database
+        .save_settings(crate::database::Settings {
+            verify_verified_downloads: false,
+            ..crate::database::Settings::default()
+        })
+        .unwrap();
+    let plan = crate::download_selection::MirrorPlan::new(
+        vec![
+            "https://example.invalid/portal.zip".to_owned(),
+            "http://example.invalid/portal.zip".to_owned(),
+        ],
+        None,
+    );
+    database
+        .with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE downloads SET sha256 = ?1, source_verified = 1, mirror_plan = ?2, downloaded_bytes = 0 WHERE id = ?3",
+                    params![TEST_HASH, plan.save().unwrap(), job.id],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(transfer(&database, &job.id), PlainHttp::Allowed);
+    assert!(stage_one(&queue, &database, &job.id).is_err());
+    assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Failed);
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

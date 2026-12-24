@@ -16,6 +16,7 @@
   import SegmentedControl from "../../components/ui/SegmentedControl.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
   import { createRecapResource, recapYears } from "../../stores/playtime-recap";
   import { showToast } from "../../stores/toast";
@@ -105,9 +106,9 @@
   }
 </script>
 
-<div class="@container flex min-h-full flex-col gap-4">
+<div class="@container flex min-h-full flex-col gap-4 pt-2">
   {#if $recapYears.status === "error"}
-    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void recapYears.load()} />
+    <StateBlock status="error" errorMessage={t("Impossibile caricare gli anni di gioco.", $language)} onRetry={() => void recapYears.load()} />
   {:else if $recapYears.status === "empty"}
     <EmptyState icon="calendar" title={t("Nessuna partita registrata", $language)} description={t("Quando avrai giocato, qui troverai il riepilogo del tuo anno.", $language)} />
   {:else if selection === null}
@@ -120,23 +121,21 @@
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="min-w-0">
         <h1 class="legio-page-title">{formatRecapPeriod(displayedPeriod ?? selection, locale)}</h1>
-        <p class="mt-0.5 text-sm text-legio-fg-muted">{t("Annata di gioco", $language)}</p>
+        <p class="mt-0.5 text-sm text-legio-fg-muted" role="status">{loading && kept ? t("Aggiornamento in corso...", $language) : t("Annata di gioco", $language)}</p>
       </div>
       <div class="flex flex-wrap items-end gap-2">
+        <!-- Kept in the layout in year mode, so that the other controls do not move. -->
+        <SelectField id="recap-month" label={t("Mese", $language)} labelHidden class="w-40 {selection.mode === "month" ? "" : "invisible"}" value={String(selection.month)} options={monthOptions(locale)} onChange={(value) => select({ month: Number(value) })} />
         <SegmentedControl name="recap-mode" label={t("Periodo", $language)} labelHidden class="shrink-0" options={modeOptions} value={selection.mode} onChange={(value) => select({ mode: value === "month" ? "month" : "year" })} />
         <SelectField id="recap-year" label={t("Anno", $language)} labelHidden class="w-28" value={String(selection.year)} options={yearOptions(years)} onChange={(value) => select({ year: Number(value) })} />
-        {#if selection.mode === "month"}
-          <SelectField id="recap-month" label={t("Mese", $language)} labelHidden class="w-40" value={String(selection.month)} options={monthOptions(locale)} onChange={(value) => select({ month: Number(value) })} />
-        {/if}
         <Button label={exporting ? t("Salvataggio...", $language) : t("Esporta scheda", $language)} variant="secondary" disabled={loaded === null || exporting} onClick={() => void exportCard()}>
           <Icon name="image" />
         </Button>
       </div>
     </div>
 
-    {#if loading && kept}<p role="status" class="text-sm text-legio-fg-muted">{t("Aggiornamento in corso...", $language)}</p>{/if}
     {#if recap?.status === "error"}
-      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void resource?.load()} />
+      <StateBlock status="error" errorMessage={t("Impossibile caricare l’annata di gioco.", $language)} onRetry={() => void resource?.load()} />
     {:else if recap?.status === "empty"}
       <EmptyState icon="calendar" title={t("Nessuna partita in questo periodo", $language)} description={t("Non ci sono sessioni di gioco registrate. Scegli un altro periodo.", $language)} />
     {:else if data === null}

@@ -20,7 +20,6 @@
   import Icon from "../../components/ui/Icon.svelte";
   import GameDetailShell from "./GameDetailShell.svelte";
   import GameSettingsDialog from "./GameSettingsDialog.svelte";
-  import GameUpdateButton from "./GameUpdateButton.svelte";
   import GameLaunchControls from "./GameLaunchControls.svelte";
   import ReleasePicker from "./ReleasePicker.svelte";
   import AddGameDialog from "./AddGameDialog.svelte";
@@ -127,7 +126,7 @@
   {#if $games.status === "idle" || $games.status === "loading"}
     <StateBlock status="loading" skeletonRows={1} skeletonClass="h-32" />
   {:else if $games.status === "error"}
-    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
+    <StateBlock status="error" errorMessage={t("Impossibile caricare la libreria.", $language)} onRetry={() => void games.load()} />
   {:else}
     <p class="legio-glass rounded-card p-6 text-legio-fg-muted">{t("Il gioco non è più disponibile.", $language)}</p>
   {/if}
@@ -147,7 +146,7 @@
         {launch}
         variant="primary"
         size="hero"
-        class="w-60"
+        class="w-84"
         actionPending={$pendingGameId === game.id}
         cancelPending={$cancelPendingGameId === game.id}
         onPlay={playGame}
@@ -156,7 +155,7 @@
       />
       {#if versionOptions.length > 0}
         <ReleasePicker
-          class="min-w-88 max-w-md flex-1"
+          class="w-88 min-w-0 max-w-md flex-1"
           {steamAppId}
           options={versionOptions}
           selectedId={selectedVersionId}
@@ -183,10 +182,6 @@
       <Button label={t("Impostazioni del gioco", $language)} iconOnly variant="overlay" size="hero" onClick={() => (gameSettingsOpen = true)}>
         <Icon name="settings" size="xl" />
       </Button>
-    {/snippet}
-
-    {#snippet notices()}
-      <GameUpdateButton gameId={game.id} />
     {/snippet}
 
     {#snippet sidebar()}

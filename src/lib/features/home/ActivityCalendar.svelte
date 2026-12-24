@@ -107,11 +107,8 @@
     </div>
   {/snippet}
 
-  <StateBlock status={$activity.status} hasData={$activity.data !== null} loadingMessage={t("Caricamento attività...", $language)} />
-
-  {#if $activity.status === "error" && $activity.data === null}
-    <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void activity.load()} />
-  {/if}
+  <StateBlock status={$activity.status} hasData={$activity.data !== null} loadingMessage={t("Caricamento attività...", $language)}
+    errorMessage={t("Impossibile caricare l’attività di gioco.", $language)} onRetry={() => void activity.load()} />
 
   {#if $activity.data !== null}
     <div class="flex shrink-0 items-center gap-3 text-xs text-legio-fg-muted" role="img" aria-label={t("Intensità proporzionale alle ore giocate, da 0 a 8 ore o più", $language)}>

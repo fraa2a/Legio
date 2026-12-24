@@ -1,13 +1,16 @@
 <script lang="ts">
   import { showToast } from "../../stores/toast";
   import { t, language } from "../../i18n";
-  import { createAutosave } from "../../services/autosave.svelte.js";
+  import { createDraftAutosave } from "../../services/autosave.svelte.js";
+  import { untrack } from "svelte";
+  import { get } from "svelte/store";
   import type { Game } from "../../services/local-state";
   import { toMessage } from "../../utils/errors";
-  import { deleteGame, hideSteamGame, saveGame } from "../../stores/games";
+  import { deleteGame, games, hideSteamGame, saveGame } from "../../stores/games";
   import { settings } from "../../stores/settings";
   import SteamGameSearch from "./SteamGameSearch.svelte";
   import UninstallGameDialog from "./UninstallGameDialog.svelte";
+  import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import TextField from "../../components/ui/TextField.svelte";
@@ -21,64 +24,43 @@
     running?: boolean;
   } = $props();
 
-  let nameDraft = $state<string | null>(null);
+  // The custom name; null means the automatic one is used.
+  let name = $state<string | null>(untrack(() => game.nameOverride));
   const cannotUninstall = $derived(t("Chiudi il gioco prima di disinstallarlo.", $language));
-  const cannotRemove = $derived(t("Disattiva Sync Steam games nelle impostazioni per rimuoverlo, oppure usa Nascondi dalla libreria per nascondere solo questo gioco.", $language));
+  const cannotRemove = $derived(t("Disattiva la sincronizzazione dei giochi Steam nelle impostazioni per rimuoverlo, oppure usa Nascondi dalla libreria per nascondere solo questo gioco.", $language));
 
   let pending = $state(false);
   let confirmingRemove = $state(false);
   let confirmingUninstall = $state(false);
   let identityPending = $state(false);
-  let failedName: string | null = null;
 
-  const nameValue = $derived(nameDraft ?? game.nameOverride ?? game.name);
-  const trimmedName = $derived(nameValue.trim());
-  const nameChanged = $derived(nameDraft !== null && trimmedName !== (game.nameOverride ?? game.name).trim());
-  const canResetName = $derived(game.automaticName !== null && (game.nameOverride !== null || nameChanged));
+  const nameValue = $derived(name ?? game.automaticName ?? game.name);
+  const canResetName = $derived(game.automaticName !== null && name !== null);
   const removeBlocked = $derived(game.steamInstallPath !== null && $settings.data.syncSteamGames);
 
-  const autosave = createAutosave({
-    due: () => nameChanged && trimmedName.length > 0 && !pending && !identityPending && trimmedName !== failedName,
-    save: () => saveName(trimmedName),
-    finalSave: () => {
-      if (!nameChanged || trimmedName.length === 0 || pending || identityPending || trimmedName === failedName) return null;
-      const finalName = trimmedName;
-      return () => persistName(finalName);
+  // Every save sends the whole identity, so it starts from the last saved one. The store is
+  // read because a queued save can run after this panel closes, when `game` no longer updates.
+  function savedGame(): Game {
+    return get(games).data.find((item) => item.id === game.id) ?? game;
+  }
+
+  const autosave = createDraftAutosave<string | null>({
+    capture: () => name === null ? null : name.trim(),
+    invalid: (override) => override === "" ? t("Il nome visualizzato non può essere vuoto.", $language) : null,
+    persist: async (override) => {
+      const { id, steamAppId, automaticName } = savedGame();
+      await saveGame({ id, steamAppId, automaticName, nameOverride: override });
     },
+    onError: (error) => showToast(toMessage(error), "error", { persistent: true }),
   });
-
-  function handleNameInput(value: string): void {
-    nameDraft = value;
-  }
-
-  function saveName(override: string | null): Promise<void> {
-    return autosave.run(() => persistName(override));
-  }
-
-  async function persistName(override: string | null): Promise<void> {
-    pending = true;
-    try {
-      await saveGame({
-        id: game.id,
-        steamAppId: game.steamAppId,
-        automaticName: game.automaticName,
-        nameOverride: override,
-      });
-      nameDraft = null;
-      failedName = null;
-    } catch (error) {
-      failedName = override;
-      showToast(toMessage(error), "error", { persistent: true });
-    } finally {
-      pending = false;
-    }
-  }
+  autosave.setBaseline(untrack(() => name?.trim() ?? null));
 
   async function remove(): Promise<void> {
     pending = true;
     try {
       await deleteGame(game.id);
       confirmingRemove = false;
+      autosave.clearBaseline();
       onRemoved(game);
     } catch (error) {
       showToast(toMessage(error), "error", { persistent: true });
@@ -91,6 +73,7 @@
     pending = true;
     try {
       await hideSteamGame(game.id);
+      autosave.clearBaseline();
       onRemoved(game);
     } catch (error) {
       showToast(toMessage(error), "error", { persistent: true });
@@ -103,14 +86,17 @@
     if (pending || identityPending) return false;
     identityPending = true;
     try {
-      await saveGame({
-        id: game.id,
-        steamAppId: candidate.steamAppId,
-        automaticName: candidate.name,
-        nameOverride: nameDraft !== null ? trimmedName : game.nameOverride,
+      await autosave.enqueue(async () => {
+        const saved = savedGame();
+        const override = name?.trim() || saved.nameOverride;
+        await saveGame({
+          id: saved.id,
+          steamAppId: candidate.steamAppId,
+          automaticName: candidate.name,
+          nameOverride: override,
+        });
+        autosave.setBaseline(override);
       });
-      nameDraft = null;
-      failedName = null;
       return true;
     } catch (error) {
       showToast(toMessage(error), "error", { persistent: true });
@@ -127,16 +113,14 @@
     id="game-name"
     label={t("Nome visualizzato", $language)}
     value={nameValue}
-    oninput={handleNameInput}
-    disabled={pending || identityPending}
+    oninput={(value) => (name = value)}
+    onblur={autosave.reportInvalid}
     hint={game.automaticName !== null
       ? t("Nome automatico: {0}", $language, [game.automaticName])
       : t("Nessun nome automatico disponibile per questa voce.", $language)}
   /></div>
-    {#if canResetName}<ResetSetting label={t("Ripristina nome automatico", $language)} disabled={pending || identityPending} onClick={() => { nameDraft = null; if (game.nameOverride !== null) void saveName(null); }} />{/if}
+    {#if canResetName}<ResetSetting label={t("Ripristina nome automatico", $language)} onClick={() => { name = null; void autosave.saveNow(); }} />{/if}
   </div>
-
-  {#if pending}<p class="text-xs text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
 </Panel>
 
 {#if game.steamInstallPath === null && game.executablePath !== null}
@@ -147,8 +131,6 @@
       </p>
     {/if}
     <SteamGameSearch id="edit-steam-game-search" disabled={pending || identityPending} onSelect={linkCandidate} />
-    {#if identityPending}<p class="text-xs text-legio-fg-muted" role="status">{t("Salvataggio...", $language)}</p>{/if}
-
   </Panel>
 {/if}
 
@@ -173,22 +155,22 @@
   {/if}
 {/if}
 <Panel title={t("Rimuovi dalla libreria", $language)}>
-
-  {#if confirmingRemove}
-    <p class="text-sm text-legio-fg">
-      {t("{0} verrà rimosso dalla libreria. I file installati non vengono eliminati.", $language, [game.name])}
-    </p>
-    <div class="flex flex-wrap gap-2">
-      <Button label={t("Annulla", $language)} variant="secondary" disabled={pending || identityPending} onClick={() => (confirmingRemove = false)} />
-      <Button label={t("Rimuovi", $language)} variant="danger" disabled={pending || identityPending || removeBlocked} onClick={() => void remove()} />
-    </div>
-  {:else}
-    <p class="text-sm text-legio-fg-muted">{t("Rimuovi questa voce senza toccare i file del gioco.", $language)}</p>
-    <div title={removeBlocked ? cannotRemove : undefined}>
-      <Button label={t("Rimuovi gioco", $language)} variant="danger-soft" disabled={removeBlocked || pending || identityPending} onClick={() => (confirmingRemove = true)}>
-        {#if removeBlocked}<span class="sr-only">{cannotRemove}</span>{/if}
-      </Button>
-    </div>
-  {/if}
+  <p class="text-sm text-legio-fg-muted">{t("Rimuovi questa voce senza toccare i file del gioco.", $language)}</p>
+  <div title={removeBlocked ? cannotRemove : undefined}>
+    <Button label={t("Rimuovi gioco", $language)} variant="danger-soft" disabled={removeBlocked || pending || identityPending} onClick={() => (confirmingRemove = true)}>
+      {#if removeBlocked}<span class="sr-only">{cannotRemove}</span>{/if}
+    </Button>
+  </div>
 </Panel>
+<ConfirmDialog
+  open={confirmingRemove}
+  title={t("Rimuovi dalla libreria", $language)}
+  message={t("{0} verrà rimosso dalla libreria. I file installati non vengono eliminati.", $language, [game.name])}
+  confirmLabel={t("Rimuovi", $language)}
+  tone="danger"
+  pending={pending}
+  confirmDisabled={identityPending || removeBlocked}
+  onConfirm={() => void remove()}
+  onClose={() => (confirmingRemove = false)}
+/>
 {/if}

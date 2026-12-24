@@ -20,3 +20,12 @@ import { t } from "../i18n";
     return result;
   }
 
+  // The message a parser would throw, or null when the value can be saved.
+  export function readParseError(parse: () => unknown): string | null {
+    try {
+      parse();
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }

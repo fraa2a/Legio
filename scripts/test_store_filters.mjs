@@ -96,7 +96,7 @@ test("store controls combine filters and reset pagination when either choice cha
     loadMore(); await settle();
     assert.equal(pages.at(-1), 2);
     loadMore(); await settle();
-    await choose("Disponibilità", "Solo verified");
+    await choose("Disponibilità", "Solo verificati");
     assert.deepEqual(calls.at(-1), ["portal", { sort: "name_desc", availability: "verified" }]);
     loadMore(); await settle();
     assert.equal(current(), "Pagina 2");

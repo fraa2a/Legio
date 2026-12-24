@@ -13,7 +13,7 @@
   let open = $state(false);
   let dismissedVersion: string | null = null;
 
-  const canInstall = $derived($appInfo.data.platform !== "linux" && !$updateState.aur);
+  const canInstall = $derived(!$updateState.aur);
 
   // A re-check clears the version for a moment, so an open dialog is never closed by it.
   $effect(() => {

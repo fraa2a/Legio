@@ -1,4 +1,6 @@
 import { onDestroy } from "svelte";
+import { t } from "../i18n";
+import { dismissToastEntry, showToast } from "../stores/toast";
 import { createSaveQueue } from "./save-queue";
 
 const autosaveDelay = 500;
@@ -13,7 +15,7 @@ interface AutosaveOptions {
 
 // Saves a draft once it stops changing for a moment, and once more when the component goes away.
 // Must be called while a component initializes.
-export function createAutosave({ due, save, finalSave }: AutosaveOptions): { run: (save: () => Promise<void>) => Promise<void> } {
+export function createAutosave({ due, save, finalSave }: AutosaveOptions): ReturnType<typeof createSaveQueue> {
   const queue = createSaveQueue();
 
   $effect(() => {
@@ -28,7 +30,7 @@ export function createAutosave({ due, save, finalSave }: AutosaveOptions): { run
     queue.flush(last).catch((reason: unknown) => console.error("Could not finish saving settings", reason));
   });
 
-  return { run: queue.run };
+  return queue;
 }
 
 export interface DraftAutosaveOptions<T> {
@@ -40,6 +42,8 @@ export interface DraftAutosaveOptions<T> {
   persist: (draft: T, snapshot: string) => Promise<T | void>;
   // Optional error handler; failed snapshot is remembered until the draft changes.
   onError?: (error: unknown) => void;
+  // Message for a draft that is not complete yet. Such a draft is never saved.
+  invalid?: (draft: T) => string | null;
 }
 
 export interface DraftAutosave<T> {
@@ -48,6 +52,10 @@ export interface DraftAutosave<T> {
   setBaseline: (draft: T) => void;
   clearBaseline: () => void;
   saveNow: () => Promise<void>;
+  // Runs another save of the same record after any save in progress. The draft waits until it ends.
+  enqueue: (save: () => Promise<void>) => Promise<void>;
+  // Call when the user leaves a field: says why the draft is not being saved.
+  reportInvalid: () => void;
 }
 
 // Consolidates baseline tracking, in-flight save locking, failed-snapshot suppression,
@@ -57,6 +65,7 @@ export function createDraftAutosave<T>({
   serialize = (value) => JSON.stringify(value),
   persist,
   onError,
+  invalid = () => null,
 }: DraftAutosaveOptions<T>): DraftAutosave<T> {
   let baseline = $state<string | null>(null);
   let saving = $state(false);
@@ -64,6 +73,18 @@ export function createDraftAutosave<T>({
 
   const currentSnapshot = $derived(serialize(capture()));
   const dirty = $derived(baseline !== null && currentSnapshot !== baseline);
+
+  const problem = $derived(invalid(capture()));
+  let notice: number | null = null;
+
+  function clearNotice(): void {
+    if (notice !== null) dismissToastEntry(notice);
+    notice = null;
+  }
+
+  $effect(() => {
+    if (problem === null || !dirty) clearNotice();
+  });
 
   async function execute(draft: T, snapshot: string): Promise<void> {
     saving = true;
@@ -80,7 +101,7 @@ export function createDraftAutosave<T>({
   }
 
   const autosave = createAutosave({
-    due: () => dirty && !saving && currentSnapshot !== failedSnapshot,
+    due: () => dirty && !saving && problem === null && currentSnapshot !== failedSnapshot,
     save: () => {
       const draft = capture();
       const snapshot = serialize(draft);
@@ -88,6 +109,11 @@ export function createDraftAutosave<T>({
     },
     finalSave: () => {
       if (baseline === null || currentSnapshot === failedSnapshot) return null;
+      if (problem !== null) {
+        clearNotice();
+        if (dirty) showToast(t("Impostazioni non salvate. {0}", undefined, [problem]), "error", { persistent: true });
+        return null;
+      }
       const draft = capture();
       const snapshot = serialize(draft);
       return async () => {
@@ -109,10 +135,25 @@ export function createDraftAutosave<T>({
       baseline = null;
       failedSnapshot = null;
     },
+    reportInvalid() {
+      if (!dirty || problem === null) return;
+      clearNotice();
+      notice = showToast(problem, "error", { persistent: true });
+    },
     saveNow() {
       const draft = capture();
       const snapshot = serialize(draft);
       return autosave.run(() => execute(draft, snapshot));
+    },
+    enqueue(save) {
+      return autosave.enqueue(async () => {
+        saving = true;
+        try {
+          await save();
+        } finally {
+          saving = false;
+        }
+      });
     },
   };
 }

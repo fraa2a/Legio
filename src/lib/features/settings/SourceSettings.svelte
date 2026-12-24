@@ -7,6 +7,7 @@
   import TextField from "../../components/ui/TextField.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
+  import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
   import CopyButton from "../../components/ui/CopyButton.svelte";
   import RefreshIcon from "../../components/ui/RefreshIcon.svelte";
   import { source, sourceBusy, addLocalSource, addSource, assignTitle, removeTitle, removeSource, refreshSource } from "../../stores/source";
@@ -20,6 +21,7 @@
   let stopping = $state(false);
   let sourceDialog = $state<{ id: string; view: "details" | "matches" } | null>(null);
   const dialogSource = $derived($source.data.sources.find((installed) => installed.id === sourceDialog?.id));
+  let removeTarget = $state<{ id: string; name: string } | null>(null);
   let sourceTitle = $state("");
   let steamQuery = $state("");
   onMount(() => {
@@ -32,6 +34,12 @@
     });
     return () => { disposed = true; stop?.(); };
   });
+
+  function confirmRemove(): void {
+    if (removeTarget === null) return;
+    void removeSource(removeTarget.id);
+    removeTarget = null;
+  }
 
   function openMatches(id: string): void {
     sourceTitle = "";
@@ -72,18 +80,18 @@
     <p class="text-sm text-legio-fg-muted">{t("Aggiungi un catalogo HTTPS o un file JSON locale in formato Legio o Hydra.", $language)}</p>
     <form class="flex flex-col gap-3" onsubmit={submit}>
       <TextField id="source-url" label={t("URL della sorgente", $language)} bind:value={url} placeholder="https://catalogo.example/games.json" disabled={$sourceBusy} />
-      <div class="flex flex-wrap justify-end gap-3">
+      <div class="flex flex-wrap items-center justify-end gap-3">
+        <div class="mr-auto flex items-center gap-3">
+          {#if $sourceBusy && progress}
+            <p role="status" class="text-sm text-legio-fg-muted">{t("Identificazione giochi", $language)}: {progress.processed}/{progress.total}</p>
+            <Button label={t("Interrompi", $language)} variant="secondary" size="sm" disabled={stopping} onClick={() => { void stopIdentification(); }} />
+          {/if}
+        </div>
         <Button label={t("Scegli file JSON", $language)} variant="secondary" disabled={$sourceBusy} onClick={() => { void chooseLocalSource(); }} />
         <Button type="submit" label={t("Aggiungi sorgente", $language)} disabled={$sourceBusy || !url.trim()} />
       </div>
     </form>
     <p class="text-xs text-legio-fg-subtle">{t("I file locali vengono riletti con Aggiorna sorgenti. Se il file non è disponibile, resta utilizzabile la cache.", $language)}</p>
-    {#if $sourceBusy && progress}
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <p role="status" class="text-sm text-legio-fg-muted">{t("Identificazione giochi", $language)}: {progress.processed}/{progress.total}</p>
-        <Button label={t("Interrompi", $language)} variant="secondary" size="sm" disabled={stopping} onClick={() => { void stopIdentification(); }} />
-      </div>
-    {/if}
   </SettingsGroup>
 
   <SettingsGroup title={t("Sorgenti installate", $language)}>
@@ -105,7 +113,7 @@
                   <Button label={t("Associa un titolo a Steam", $language)} variant="secondary" disabled={$sourceBusy} onClick={() => openMatches(installed.id)} />
                 {/if}
                 <Button label={t("Aggiorna sorgente", $language)} variant="secondary" disabled={$sourceBusy} onClick={() => { void refreshSources(installed.id); }} />
-                <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={$sourceBusy} onClick={() => { void removeSource(installed.id); }} />
+                <Button label={t("Rimuovi", $language)} variant="danger-soft" disabled={$sourceBusy} onClick={() => { removeTarget = installed; }} />
               </div>
             </div>
           </li>
@@ -118,6 +126,16 @@
   </SettingsGroup>
   <p class="text-xs text-legio-fg-subtle">{t("Puoi aggiungere una sorgente anche aprendo un collegamento legio://add-source?url=... dopo il primo avvio di Legio.", $language)}</p>
 </div>
+
+<ConfirmDialog
+  open={removeTarget !== null}
+  title={t("Rimuovi sorgente", $language)}
+  message={t("Rimuovere {0}? I suoi giochi non saranno più disponibili nello Store e le associazioni manuali dei titoli andranno perse. I giochi già installati restano nella libreria.", $language, [removeTarget?.name ?? ""])}
+  confirmLabel={t("Rimuovi", $language)}
+  tone="danger"
+  onConfirm={confirmRemove}
+  onClose={() => { removeTarget = null; }}
+/>
 
 <Dialog
   open={dialogSource !== undefined && sourceDialog?.view === "details"}

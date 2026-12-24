@@ -5,12 +5,14 @@ import { compile } from "svelte/compiler";
 import { createModuleLoader, dataModule } from "./test_module_loader.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLMediaElement", "HTMLDialogElement", "HTMLInputElement", "Element", "customElements", "Node", "Text", "Comment", "Event", "CustomEvent", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
 }
 const { mount, unmount, flushSync } = await import("svelte");
 const { get, writable } = await import("svelte/store");
 globalThis.matchMedia = () => ({ matches: false });
+globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(0), 0);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 dom.window.HTMLElement.prototype.animate = () => ({ set onfinish(callback) { callback(); }, cancel() {} });
 dom.window.HTMLCanvasElement.prototype.getContext = () => null;
 dom.window.HTMLMediaElement.prototype.pause = function () {};
@@ -22,7 +24,7 @@ test("uninstall previews the exact directory and requires a second confirmation"
   const { load } = createModuleLoader({
     "src/lib/i18n": dataModule(`import { writable } from "${import.meta.resolve("svelte/store")}"; export const language=writable("it"); export const t=value=>value;`),
     "src/lib/services/local-state": dataModule('export const getGameUninstallTarget=async id=>{globalThis.uninstallFixture.calls.push(["preview",id]);return "/games/My Game";};'),
-    "src/lib/stores/games": dataModule('export const deleteGame=async()=>{}; export const hideSteamGame=async()=>{}; export const saveGame=async()=>{}; export const uninstallGame=async(...args)=>globalThis.uninstallFixture.calls.push(["uninstall",...args]);'),
+    "src/lib/stores/games": dataModule('export const games={subscribe(run){run({data:[]});return ()=>{};}}; export const deleteGame=async()=>{}; export const hideSteamGame=async()=>{}; export const saveGame=async()=>{}; export const uninstallGame=async(...args)=>globalThis.uninstallFixture.calls.push(["uninstall",...args]);'),
     "src/lib/stores/settings": dataModule(`import { writable } from "${import.meta.resolve("svelte/store")}"; export const settings=writable({data:{syncSteamGames:true}});`),
     "src/lib/features/library/SteamGameSearch.svelte": dataModule(await createModuleLoader({}).resolveImports(compile('<div></div>', { generate: "client" }).js.code, "stub.svelte")),
     "src/lib/components/ui/Dialog.svelte": dataModule(await createModuleLoader({}).resolveImports(compile('<script>let {open,children,onClose}=$props();</script>{#if open}<section role="dialog">{@render children(onClose)}</section>{/if}', { generate: "client" }).js.code, "stub.svelte")),
@@ -116,7 +118,7 @@ test("Steam game settings offer hide and block removal while sync is enabled", a
   const mocks = {
     "src/lib/i18n": dataModule(`import { writable } from "${import.meta.resolve("svelte/store")}"; export const language=writable("it"); export const t=value=>value;`),
     "src/lib/stores/settings": dataModule("export const settings = globalThis.steamGameActions.settings;"),
-    "src/lib/stores/games": dataModule("export const uninstallGame=async()=>{}; export const deleteGame = async id => globalThis.steamGameActions.calls.push(['remove', id]); export const hideSteamGame = async id => globalThis.steamGameActions.calls.push(['hide', id]); export const saveGame = async () => {};"),
+    "src/lib/stores/games": dataModule("export const games={subscribe(run){run({data:[]});return ()=>{};}}; export const uninstallGame=async()=>{}; export const deleteGame = async id => globalThis.steamGameActions.calls.push(['remove', id]); export const hideSteamGame = async id => globalThis.steamGameActions.calls.push(['hide', id]); export const saveGame = async () => {};"),
     "src/lib/features/library/SteamGameSearch.svelte": empty,
   };
   const { load } = createModuleLoader(mocks);

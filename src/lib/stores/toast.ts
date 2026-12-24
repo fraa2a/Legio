@@ -14,6 +14,10 @@ export function dismissToast(id: number): void {
   toast.update((notices) => notices.filter((notice) => notice.id !== id));
 }
 
+export function dismissToastEntry(entryId: number): void {
+  for (const notice of get(toast)) if (notice.entryId === entryId) dismissToast(notice.id);
+}
+
 export function updateToast(entryId: number, message: string, detail: string): void {
   updateNotification(entryId, message, detail);
   toast.update((notices) => notices.map((notice) => notice.entryId === entryId ? { ...notice, message, detail } : notice));

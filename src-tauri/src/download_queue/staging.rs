@@ -45,17 +45,15 @@ pub(super) fn stage_one(
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (hash, verified) = store::mark_staging(database, &id)?;
+    let (hash, verified, hash_required) = store::mark_staging(database, &id)?;
 
     let outcome: Result<PathBuf, String> = (|| {
         if verified && hash.is_empty() {
             return Err("SHA-256 is required for verified downloads".into());
         }
-        let verify = if verified {
-            database.settings()?.verify_verified_downloads
-        } else {
-            !hash.is_empty()
-        };
+        // The current setting can add the check, never drop the one the transfer relied on.
+        let verify =
+            !hash.is_empty() && (hash_required || database.settings()?.verify_verified_downloads);
         let stage = queue.path(&id, "stage")?;
         finalize_install::remove_stage_directory(&stage)?;
         let layout = stored_layout(database, &id)?;

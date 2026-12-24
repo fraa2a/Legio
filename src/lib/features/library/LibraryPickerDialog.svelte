@@ -38,10 +38,6 @@
     void gameLibraries.reload();
   });
 
-  $effect(() => {
-    if (open && short) showToast(t("Lo spazio libero potrebbe non bastare per questo gioco."), "warning");
-  });
-
   async function add(): Promise<void> {
     adding = true;
     try {
@@ -87,6 +83,7 @@
       </Button>
       <Button label={t("Gestisci librerie", $language)} variant="link" size="sm" onClick={manage} />
     </div>
+    <p class="min-h-4 text-xs text-legio-warning" role="status">{short ? t("Lo spazio libero potrebbe non bastare per questo gioco.", $language) : ""}</p>
     <div class="flex justify-end gap-2">
       <Button label={t("Annulla", $language)} variant="secondary" onClick={close} />
       <Button label={confirmLabel} disabled={selected === null || adding} onClick={() => { if (selected !== null) onSelect(selected); }} />

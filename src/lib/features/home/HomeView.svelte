@@ -13,6 +13,7 @@
   import Icon from "../../components/ui/Icon.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { games } from "../../stores/games";
   import { launchStateByGame } from "../../stores/launch";
   import { activeSection, openGame, openSettings, playtimeRecapOpen, selectSection } from "../../stores/navigation";
@@ -57,7 +58,7 @@
           <LastPlayedHero game={lastPlayed.game} summary={lastPlayed.summary} onSettings={() => settingsGameId = lastPlayed?.game.id ?? null} />
         {/key}
       {:else if $games.status === "error" && !$games.data.length}
-        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void games.load()} />
+        <StateBlock status="error" errorMessage={t("Impossibile caricare la libreria.", $language)} onRetry={() => void games.load()} />
       {:else if loading}
         <div class="legio-glass flex min-h-0 flex-1 flex-col justify-end gap-3 overflow-hidden rounded-panel p-inset-wide" role="status" aria-busy="true">
           <span class="sr-only">{t("Caricamento dell'ultima partita...", $language)}</span>

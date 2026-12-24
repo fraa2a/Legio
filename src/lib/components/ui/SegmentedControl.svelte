@@ -22,9 +22,9 @@
 
 <fieldset {disabled} class="min-w-0 {className}">
   <legend class={labelHidden ? "sr-only" : "mb-1.5 text-sm font-medium text-legio-fg"}>{label}</legend>
-  <div class="flex gap-1 legio-glass rounded-card p-1">
+  <div class="grid grid-flow-col auto-cols-fr gap-1 legio-glass rounded-card p-1">
     {#each options as option (option.value)}
-      <label class="min-w-0 flex-1 cursor-pointer has-disabled:cursor-not-allowed has-disabled:opacity-50">
+      <label class="min-w-0 cursor-pointer has-disabled:cursor-not-allowed has-disabled:opacity-50">
         <input
           class="peer sr-only"
           type="radio"

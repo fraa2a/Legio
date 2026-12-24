@@ -9,7 +9,7 @@ use serde::{
 };
 use serde_json::value::RawValue;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
 };
 
@@ -30,6 +30,8 @@ pub(crate) struct SourceCatalog {
     pub diagnostics: ImportDiagnostics,
     pub raw_hydra: Option<HydraSource>,
     pub matches: HashMap<String, u32>,
+    /// Normalized Hydra titles the title lookup found no game for.
+    pub misses: HashSet<String>,
 }
 
 impl SourceCatalog {
@@ -77,6 +79,7 @@ impl SourceCatalog {
             let mut catalog = from_hydra(raw, &[], effective);
             // Refresh reuses automatic matches. Overrides belong to the separate SQLite table.
             catalog.matches = self.matches;
+            catalog.misses = self.misses;
             catalog.diagnostics.reasons = self.diagnostics.reasons;
             catalog
         } else {
@@ -128,6 +131,7 @@ impl SourceCatalog {
             diagnostics: ImportDiagnostics::default(),
             raw_hydra: None,
             matches: HashMap::new(),
+            misses: HashSet::new(),
         }
     }
 }
@@ -338,6 +342,7 @@ fn from_hydra_with_search(
         diagnostics,
         raw_hydra: Some(raw),
         matches,
+        misses: HashSet::new(),
     }
 }
 
@@ -350,6 +355,7 @@ pub(crate) fn encode_cache(source: &SourceCatalog) -> Result<Vec<u8>, String> {
         format: SourceFormat,
         raw_hydra: &'a HydraSource,
         matches: &'a HashMap<String, u32>,
+        misses: &'a HashSet<String>,
         diagnostics: &'a ImportDiagnostics,
     }
     let bytes = match &source.raw_hydra {
@@ -357,6 +363,7 @@ pub(crate) fn encode_cache(source: &SourceCatalog) -> Result<Vec<u8>, String> {
             format: SourceFormat::Hydra,
             raw_hydra,
             matches: &source.matches,
+            misses: &source.misses,
             diagnostics: &source.diagnostics,
         }),
         None => serde_json::to_vec(&source.manifest),
@@ -378,6 +385,8 @@ pub(crate) fn decode_cache(bytes: &[u8]) -> Result<SourceCatalog, String> {
         diagnostics: ImportDiagnostics,
         raw_hydra: Option<HydraSource>,
         matches: HashMap<String, u32>,
+        #[serde(default)]
+        misses: HashSet<String>,
     }
 
     if is_native_schema(bytes).map_err(|_| "Invalid source cache JSON")? {
@@ -394,6 +403,7 @@ pub(crate) fn decode_cache(bytes: &[u8]) -> Result<SourceCatalog, String> {
     }
     let raw = source.raw_hydra.ok_or("Missing original Hydra records")?;
     let mut restored = from_hydra(raw, &[], source.matches);
+    restored.misses = source.misses;
     restored.diagnostics.reasons = source.diagnostics.reasons;
     Ok(restored)
 }

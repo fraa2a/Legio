@@ -19,7 +19,7 @@
   const availabilities = $derived<{ value: CatalogAvailability; label: string }[]>([
     { value: "all", label: t("Tutti", $language) },
     { value: "available", label: t("Solo disponibili", $language) },
-    { value: "verified", label: t("Solo verified", $language) },
+    { value: "verified", label: t("Solo verificati", $language) },
   ]);
 </script>
 

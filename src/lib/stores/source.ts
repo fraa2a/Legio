@@ -75,7 +75,7 @@ let pending: Promise<unknown> = Promise.resolve();
 
 function changeSource(
   action: () => Promise<SourceSnapshot>,
-  successMessage: string,
+  successMessage: string | null,
   onRetry?: () => void,
 ): Promise<boolean> {
   const result = pending.then(async () => {
@@ -83,7 +83,7 @@ function changeSource(
     try {
       source.set(await action());
       await gameUpdates.reload();
-      showToast(t(successMessage), "success");
+      if (successMessage !== null) showToast(t(successMessage), "success");
       return true;
     } catch (error) {
       showToast(t(onRetry ? "Impossibile aggiornare le sorgenti." : "Impossibile modificare le sorgenti."), "error", { detail: toMessage(error), onRetry });
@@ -116,6 +116,7 @@ export function removeSource(id: string): Promise<boolean> {
   return changeSource(() => removeDownloadSource(id), "Sorgente rimossa.");
 }
 
-export async function refreshSource(sourceId?: string): Promise<void> {
-  await changeSource(() => refreshLegioSource(sourceId), "Sorgenti aggiornate.", () => void refreshSource(sourceId));
+// `manual` is off for refreshes the user did not ask for: only their failures are reported.
+export async function refreshSource(sourceId?: string, { manual = true } = {}): Promise<void> {
+  await changeSource(() => refreshLegioSource(sourceId, manual), manual ? "Sorgenti aggiornate." : null, () => void refreshSource(sourceId));
 }

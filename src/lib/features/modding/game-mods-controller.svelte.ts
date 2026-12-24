@@ -106,6 +106,12 @@ export class GameModsController {
     });
   };
 
+  retryAutoBind = (gameId: string, ecosystemGameId: string): void => {
+    this.autoBindFailed = false;
+    this.#autoBindAttemptedFor = null;
+    this.tryAutoBind(gameId, ecosystemGameId);
+  };
+
   guardLeave = (proceed: () => void): boolean => {
     if (!this.configDirty) return false;
     this.discardAction = proceed;

@@ -135,6 +135,9 @@ A nested radius is the outer radius minus the padding, as in `SegmentedControl`
 - Actions are the hero Play control (`GameLaunchControls`, `hero` size), a labelled "Dettagli" button and the
   settings icon button. Below 30rem of hero width Play fills the row and "Dettagli" becomes icon-only.
 - The recently played panel hides on windows shorter than 700px and the changelog on short containers.
+- `GameLaunchControls` is one control on the home and on the game page: Play, the launch profile chevron and,
+  when an update is offered or running, the update segment (`GameUpdateButton`). Its width comes from the caller
+  and is the same in every state, so the buttons beside it never move.
 
 ## Title bar
 

@@ -129,11 +129,11 @@
     }
   }
 
-  async function openFile(path: string): Promise<void> {
+  // A reload after saving keeps the entry filter, the open sections and the scroll position.
+  async function openFile(path: string, reload = false): Promise<void> {
     const request = ++fileRequest;
     selectedPath = path;
-    fileLoading = true;
-
+    if (!reload) fileLoading = true;
 
     try {
       const result = await readModConfigFile(gameId, profileId, path);
@@ -141,8 +141,10 @@
       file = result;
       rawText = result.text;
       changes = {};
-      entryQuery = "";
-      openSections = result.bepinex === null ? [] : initialOpenSections(result.bepinex);
+      if (!reload) {
+        entryQuery = "";
+        openSections = result.bepinex === null ? [] : initialOpenSections(result.bepinex);
+      }
     } catch (reason) {
       if (request !== fileRequest) return;
       file = null;
@@ -191,7 +193,7 @@
       else if (config !== null) await saveModConfigEntries(gameId, profileId, path, collectEdits(config, changes));
       if (disposed) return;
       showToast(t("Configurazione salvata.", $language), "success");
-      await Promise.all([openFile(path), refreshFiles()]);
+      await Promise.all([openFile(path, true), refreshFiles()]);
     } catch (reason) {
       if (!disposed) showModdingFailure(reason, $language);
     } finally {

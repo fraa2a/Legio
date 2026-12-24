@@ -319,23 +319,61 @@ pub(super) fn resume_manual(
     )
 }
 
+/// Starts the next queued job. The hash requirement its requests rely on is saved with the job:
+/// once set it outlives pauses and settings changes, until no transferred byte is left.
 pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
+    // Read first: the settings use the same connection.
+    let verification = database.settings()?.verify_verified_downloads;
     database.with_connection(|connection| {
-        let row: Option<(String, String, i64, Option<String>, String)> = connection
+        type Row = (
+            String,
+            String,
+            i64,
+            Option<String>,
+            String,
+            bool,
+            Option<String>,
+            bool,
+        );
+        let row: Option<Row> = connection
             .query_row(
-                "SELECT id, url, size_bytes, etag, sha256 FROM downloads WHERE status = ?1 ORDER BY queue_position, created_at, id LIMIT 1",
+                // Bytes without a recorded policy may have come over plain HTTP.
+                "SELECT id, url, size_bytes, etag, sha256, source_verified, mirror_plan,
+                    COALESCE(hash_required, downloaded_bytes > 0)
+                 FROM downloads WHERE status = ?1 ORDER BY queue_position, created_at, id LIMIT 1",
                 [DownloadStatus::Queued],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
             )
             .optional()
             .map_err(database_error)?;
-        let Some((id, url, size, etag, hash)) = row else {
+        let Some((id, url, size, etag, hash, verified, plan, already_required)) = row else {
             return Ok(None);
+        };
+        let hash_required = !hash.is_empty()
+            && (already_required
+                || verification
+                || !verified
+                || has_plain_http_link(&url, plan.as_deref()));
+        let plain_http = if hash_required {
+            PlainHttp::Allowed
+        } else {
+            PlainHttp::Refused
         };
         connection
             .execute(
-                "UPDATE downloads SET status = ?2, updated_at = ?3 WHERE id = ?1 AND status = ?4",
-                params![id, DownloadStatus::Downloading, now_seconds()?, DownloadStatus::Queued],
+                "UPDATE downloads SET status = ?2, updated_at = ?3, hash_required = ?5 WHERE id = ?1 AND status = ?4",
+                params![id, DownloadStatus::Downloading, now_seconds()?, DownloadStatus::Queued, hash_required],
             )
             .map_err(database_error)?;
         Ok(Some(Transfer {
@@ -343,7 +381,7 @@ pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
             url,
             size: u64::try_from(size).map_err(|_| "Invalid stored download size".to_owned())?,
             etag,
-            plain_http: PlainHttp::for_hash(Some(&hash)),
+            plain_http,
         }))
     })
 }
@@ -470,7 +508,8 @@ pub(super) fn save_mirror_state(
     })
 }
 
-/// Starts every link of a failed job's mirror plan again.
+/// Starts every link of a failed job's mirror plan again. `reset` is for a job without any
+/// file left, whose next transfer decides again whether the hash is required.
 pub(super) fn restart_mirror_plan(
     database: &Database,
     id: &str,
@@ -495,6 +534,7 @@ pub(super) fn restart_mirror_plan(
             .execute(
                 "UPDATE downloads SET mirror_plan = ?2,
              downloaded_bytes = CASE WHEN ?3 THEN 0 ELSE downloaded_bytes END,
+             hash_required = CASE WHEN ?3 THEN NULL ELSE hash_required END,
              etag = CASE WHEN ?3 THEN NULL ELSE etag END WHERE id = ?1",
                 params![id, plan.as_ref().map(MirrorPlan::save).transpose()?, reset],
             )
@@ -594,18 +634,31 @@ pub(super) fn installable_ids(database: &Database) -> Result<Vec<String>, String
     })
 }
 
-/// Moves a downloaded job to staging and returns its hash and whether its source is verified.
-pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, bool), String> {
+/// Whether the job's link or any link of its plan is not HTTPS. An unreadable plan counts as plain HTTP.
+fn has_plain_http_link(url: &str, plan: Option<&str>) -> bool {
+    let is_plain = |uri: &str| !reqwest::Url::parse(uri).is_ok_and(|uri| uri.scheme() == "https");
+    is_plain(url)
+        || plan.is_some_and(|plan| {
+            MirrorPlan::load(plan)
+                .ok()
+                .is_none_or(|plan| plan.uris.iter().any(|uri| is_plain(uri)))
+        })
+}
+
+/// Moves a downloaded job to staging and returns its hash, whether its source is verified
+/// and whether its transfer requires checking that hash.
+pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, bool, bool), String> {
     database.with_connection(|connection| {
-        let row: Option<(String, DownloadStatus, bool)> = connection
+        let row: Option<(String, DownloadStatus, bool, bool)> = connection
             .query_row(
-                "SELECT sha256, status, source_verified FROM downloads WHERE id = ?1",
+                // Without a recorded policy the bytes may have come over plain HTTP.
+                "SELECT sha256, status, source_verified, COALESCE(hash_required, 1) FROM downloads WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(database_error)?;
-        let Some((hash, status, verified)) = row else {
+        let Some((hash, status, verified, hash_required)) = row else {
             return Err("Download was not found".into());
         };
         if status != DownloadStatus::Downloaded {
@@ -617,7 +670,7 @@ pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, boo
                 params![id, DownloadStatus::Staging, now_seconds()?, DownloadStatus::Downloaded],
             )
             .map_err(database_error)?;
-        Ok((hash, verified))
+        Ok((hash, verified, hash_required))
     })
 }
 

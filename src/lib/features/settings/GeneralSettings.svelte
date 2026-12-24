@@ -71,6 +71,10 @@
   </SettingsGroup>
 
   <SettingsGroup icon="update" title={t("Aggiornamenti", $language)}>
+    {#if !$updateState.aur}
+      <ToggleSetting label={t("Ricevi versioni di anteprima", $language)} checked={$settings.data.previewUpdates} defaultValue={defaultSettings.previewUpdates}
+        disabled={$settings.status !== "ready"} onChange={(checked) => void update({ previewUpdates: checked })} />
+    {/if}
     <div class="flex flex-wrap items-center gap-3">
       <Button label={$updateState.checking ? t("Controllo...", $language) : t("Controlla aggiornamenti", $language)} variant="secondary" disabled={$updateState.checking || $updateState.installing} onClick={() => void checkForAppUpdate(true)} />
       {#if $updateState.version}
@@ -83,9 +87,5 @@
         {/if}
       {/if}
     </div>
-    {#if !$updateState.aur}
-      <ToggleSetting label={t("Ricevi versioni di anteprima", $language)} checked={$settings.data.previewUpdates} defaultValue={defaultSettings.previewUpdates}
-        disabled={$settings.status !== "ready"} onChange={(checked) => void update({ previewUpdates: checked })} />
-    {/if}
   </SettingsGroup>
 </section>
