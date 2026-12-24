@@ -164,7 +164,7 @@
 />
 
 <div bind:this={root} class="relative h-control-hero {className}">
-  <div class="absolute inset-x-0 top-0 z-20 flex flex-col overflow-hidden rounded-card legio-glass text-legio-fg transition-shadow {open ? 'shadow-xl shadow-black/30 light:shadow-zinc-900/15' : ''}">
+  <div class="absolute inset-x-0 top-0 z-20 flex flex-col overflow-hidden rounded-card legio-popover text-legio-fg transition-shadow {open ? 'shadow-xl shadow-black/30 light:shadow-zinc-900/15' : ''}">
     <button
       bind:this={trigger}
       type="button"

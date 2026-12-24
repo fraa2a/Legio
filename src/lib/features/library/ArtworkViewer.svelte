@@ -85,7 +85,7 @@
 >
   <div class="flex shrink-0 items-center justify-between gap-3 p-4">
     <span class="text-sm text-zinc-300 tabular-nums">{position ?? ""}</span>
-    <Button label={t("Chiudi", $language)} variant="secondary" shape="circle" onClick={onClose}>
+    <Button label={t("Chiudi", $language)} variant="overlay" shape="circle" onClick={onClose}>
       <Icon name="close" />
     </Button>
   </div>
@@ -123,7 +123,7 @@
     {#if count > 1}
       <Button
         label={t("Immagine precedente", $language)}
-        variant="secondary"
+        variant="overlay"
         shape="circle"
         onClick={previous}
         class="absolute left-4 top-1/2 -translate-y-1/2"
@@ -132,7 +132,7 @@
       </Button>
       <Button
         label={t("Immagine successiva", $language)}
-        variant="secondary"
+        variant="overlay"
         shape="circle"
         onClick={next}
         class="absolute right-4 top-1/2 -translate-y-1/2"
