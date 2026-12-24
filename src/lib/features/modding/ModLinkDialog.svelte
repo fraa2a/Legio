@@ -7,12 +7,12 @@
   import Spinner from "../../components/ui/Spinner.svelte";
   import { resolveModLink, type ModLinkResolution } from "../../services/mod-links";
   import { launchStateByGame } from "../../stores/launch";
-  import { busyProfiles, cancelInstall, installPackages, installProgress } from "../../stores/modding";
+  import { busyProfiles, cancelInstall, createProfile, installPackages, installProgress } from "../../stores/modding";
   import { currentModLink, dismissModLink } from "../../stores/mod-links";
   import { openModManager, selectSection } from "../../stores/navigation";
-  import { showToast } from "../../stores/toast";
   import InstallProgressCard from "./InstallProgressCard.svelte";
   import ModIcon from "./ModIcon.svelte";
+  import ProfileNameDialog from "./ProfileNameDialog.svelte";
   import {
     defaultLinkProfileId,
     linkGameOptions,
@@ -37,6 +37,7 @@
   let cancelling = $state(false);
 
   let installed = $state(false);
+  let createOpen = $state(false);
   let generation = 0;
 
   const candidate = $derived(resolution?.candidates.find((entry) => entry.gameId === gameId) ?? null);
@@ -47,14 +48,15 @@
   const installState = $derived(target === null ? "ready" : linkInstallState(profile, target.version, running, busy));
   const installNote = $derived(linkInstallNote(installState, profile, $language));
 
+  // Why no game can take the mod, shown in the dialog.
+  const missingVersions = $derived(resolution === null ? [] : missingVersionNames(resolution));
+  const unsyncedNames = $derived(resolution?.unsynced.map((game) => game.name) ?? []);
+
   onDestroy(() => { generation++; });
 
   $effect(() => {
     const current = request;
-    untrack(() => {
-      if (current?.error != null) showToast(t("Link di Thunderstore non valido", $language), "error", { detail: current.error });
-      void begin(current?.target ?? null);
-    });
+    untrack(() => void begin(current?.target ?? null));
   });
 
   async function begin(current: typeof target): Promise<void> {
@@ -77,17 +79,6 @@
       if (mine !== generation) return;
       resolution = resolved;
       const first = resolved.candidates[0] ?? null;
-      if (first === null) {
-        const missing = missingVersionNames(resolved);
-        if (missing.length > 0) {
-          showToast(t("Questa versione della mod non è nel catalogo di questi giochi, nemmeno dopo l'aggiornamento: potrebbe essere stata rimossa da Thunderstore.", $language), "warning", { detail: missing.join("\n") });
-        } else {
-          showToast(t("Nessun gioco della libreria usa questa mod: collega il gioco a Thunderstore dalla pagina Mod.", $language), "warning");
-        }
-        if (resolved.unsynced.length > 0) {
-          showToast(t("Il catalogo mod di questi giochi non è disponibile, quindi non è stato possibile controllarli.", $language), "warning", { detail: resolved.unsynced.map((game) => game.name).join("\n") });
-        }
-      }
       gameId = first?.gameId ?? null;
       profileId = first === null ? null : defaultLinkProfileId(first);
     } catch (error) {
@@ -97,6 +88,18 @@
       }
     } finally {
       if (mine === generation) resolving = false;
+    }
+  }
+
+  // The link stays open while a first profile is created for the chosen game.
+  async function createLinkProfile(name: string): Promise<void> {
+    if (target === null || candidate === null) return;
+    const game = candidate.gameId;
+    const created = await createProfile(game, name);
+    await begin(target);
+    if (resolution?.candidates.some((entry) => entry.gameId === game)) {
+      gameId = game;
+      profileId = created.id;
     }
   }
 
@@ -148,6 +151,11 @@
 <Dialog open={request !== null} title={t("Installa mod da Thunderstore", $language)} dismissible={!installing} onClose={dismissModLink}>
   {#snippet children(close)}
     {#if request?.error != null}
+      <div class="flex flex-col gap-1">
+        <p class="text-sm font-medium text-legio-fg">{t("Link di Thunderstore non valido", $language)}</p>
+        <p class="text-sm text-legio-fg-muted">{t("Apri la pagina della mod su Thunderstore e usa di nuovo il pulsante di installazione, oppure copia il link completo.", $language)}</p>
+        <p class="select-text text-xs break-all text-legio-fg-subtle" data-selectable>{request.error}</p>
+      </div>
       <div class="flex justify-end"><Button label={t("Chiudi", $language)} onClick={close} /></div>
     {:else if target !== null}
       <div class="flex items-start gap-3">
@@ -164,8 +172,23 @@
       {#if resolving}
         <p class="flex items-center gap-2 text-sm text-legio-fg-muted" role="status"><Spinner />{t("Ricerca nei giochi della libreria...", $language)}</p>
       {:else if loadFailed}
-        <div class="flex justify-end"><Button label={t("Chiudi", $language)} variant="secondary" onClick={close} /></div>
+        <p class="text-sm text-legio-fg">{t("Impossibile cercare la mod nei giochi della libreria. Controlla la connessione e riprova.", $language)}</p>
+        <div class="flex justify-end gap-2">
+          <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
+          <Button label={t("Riprova", $language)} onClick={() => void begin(target)} />
+        </div>
       {:else if candidate === null}
+        <div class="flex flex-col gap-2">
+          {#if missingVersions.length > 0}
+            <p class="text-sm text-legio-fg">{t("Questa versione della mod non è nel catalogo di questi giochi, nemmeno dopo l'aggiornamento: potrebbe essere stata rimossa da Thunderstore.", $language)}</p>
+            <p class="text-sm text-legio-fg-muted">{missingVersions.join(", ")}</p>
+          {:else}
+            <p class="text-sm text-legio-fg">{t("Nessun gioco della libreria usa questa mod: collega il gioco a Thunderstore dalla pagina Mod.", $language)}</p>
+          {/if}
+          {#if unsyncedNames.length > 0}
+            <p class="text-sm text-legio-fg-muted">{t("Il catalogo mod di questi giochi non è disponibile, quindi non è stato possibile controllarli.", $language)} {unsyncedNames.join(", ")}</p>
+          {/if}
+        </div>
         <div class="flex justify-end gap-2">
           <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
           <Button label={t("Apri la pagina Mod", $language)} onClick={openModsPage} />
@@ -182,10 +205,10 @@
           <p class="text-sm text-legio-fg">{t("Gioco: {0}", $language, [candidate.name])}</p>
         {/if}
         {#if candidate.profiles.length === 0}
-          <p class="text-sm text-legio-fg-muted">{t("Questo gioco non ha ancora profili mod. Aprilo dalla pagina Mod per crearne uno.", $language)}</p>
+          <p class="text-sm text-legio-fg-muted">{t("Questo gioco non ha ancora profili mod. Creane uno per installare la mod.", $language)}</p>
           <div class="flex justify-end gap-2">
-            <Button label={t("Chiudi", $language)} variant="secondary" onClick={close} />
-            <Button label={t("Apri le mod del gioco", $language)} onClick={() => openManager(candidate.gameId)} />
+            <Button label={t("Annulla", $language)} variant="secondary" onClick={close} />
+            <Button label={t("Crea profilo", $language)} onClick={() => (createOpen = true)} />
           </div>
         {:else}
           <SelectField id="mod-link-profile" label={t("Profilo", $language)} value={profileId ?? ""} options={linkProfileOptions(candidate, $language)} disabled={installing} onChange={(value) => (profileId = value)} />
@@ -205,3 +228,12 @@
     {/if}
   {/snippet}
 </Dialog>
+
+<ProfileNameDialog
+  open={createOpen}
+  title={t("Nuovo profilo", $language)}
+  confirmLabel={t("Crea", $language)}
+  profiles={[]}
+  onClose={() => (createOpen = false)}
+  onSubmit={createLinkProfile}
+/>
