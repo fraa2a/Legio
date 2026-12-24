@@ -220,6 +220,40 @@ fn staging_hash_policy_respects_trust_and_the_global_setting() {
 }
 
 #[test]
+fn plain_http_link_is_verified_when_checking_is_disabled() {
+    // Only the alternative link is plain HTTP; the stored hash never matches the archive.
+    let (database, queue, job, directory) = downloaded_fixture();
+    database
+        .save_settings(crate::database::Settings {
+            verify_verified_downloads: false,
+            ..crate::database::Settings::default()
+        })
+        .unwrap();
+    let plan = crate::download_selection::MirrorPlan::new(
+        vec![
+            "https://example.invalid/portal.zip".to_owned(),
+            "http://example.invalid/portal.zip".to_owned(),
+        ],
+        None,
+    );
+    database
+        .with_connection(|connection| {
+            connection
+                .execute(
+                    "UPDATE downloads SET sha256 = ?1, source_verified = 1, mirror_plan = ?2 WHERE id = ?3",
+                    params![TEST_HASH, plan.save().unwrap(), job.id],
+                )
+                .map_err(database_error)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage_one(&queue, &database, &job.id).is_err());
+    assert_eq!(status(&database, &job.id).unwrap(), DownloadStatus::Failed);
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn verified_download_still_requires_a_hash_when_checking_is_disabled() {
     let (database, queue, job, directory) = downloaded_fixture();
     database

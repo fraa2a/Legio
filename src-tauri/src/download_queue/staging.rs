@@ -45,13 +45,14 @@ pub(super) fn stage_one(
     let id = Uuid::parse_str(id)
         .map_err(|_| "Download ID is invalid".to_owned())?
         .to_string();
-    let (hash, verified) = store::mark_staging(database, &id)?;
+    let (hash, verified, plain_http) = store::mark_staging(database, &id)?;
 
     let outcome: Result<PathBuf, String> = (|| {
         if verified && hash.is_empty() {
             return Err("SHA-256 is required for verified downloads".into());
         }
-        let verify = if verified {
+        // A plain HTTP link could have been replaced in transit, so its hash is always checked.
+        let verify = if verified && !plain_http {
             database.settings()?.verify_verified_downloads
         } else {
             !hash.is_empty()

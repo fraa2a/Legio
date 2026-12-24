@@ -321,16 +321,33 @@ pub(super) fn resume_manual(
 
 pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
     database.with_connection(|connection| {
-        let row: Option<(String, String, i64, Option<String>, String)> = connection
+        type Row = (String, String, i64, Option<String>, String, bool, Option<String>);
+        let row: Option<Row> = connection
             .query_row(
-                "SELECT id, url, size_bytes, etag, sha256 FROM downloads WHERE status = ?1 ORDER BY queue_position, created_at, id LIMIT 1",
+                "SELECT id, url, size_bytes, etag, sha256, source_verified, mirror_plan FROM downloads WHERE status = ?1 ORDER BY queue_position, created_at, id LIMIT 1",
                 [DownloadStatus::Queued],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
             )
             .optional()
             .map_err(database_error)?;
-        let Some((id, url, size, etag, hash)) = row else {
+        let Some((id, url, size, etag, hash, verified, plan)) = row else {
             return Ok(None);
+        };
+        // Staging may skip the hash of a verified job only when every request was HTTPS.
+        let plain_http = if verified && !has_plain_http_link(&url, plan.as_deref()) {
+            PlainHttp::Refused
+        } else {
+            PlainHttp::for_hash(Some(&hash))
         };
         connection
             .execute(
@@ -343,7 +360,7 @@ pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
             url,
             size: u64::try_from(size).map_err(|_| "Invalid stored download size".to_owned())?,
             etag,
-            plain_http: PlainHttp::for_hash(Some(&hash)),
+            plain_http,
         }))
     })
 }
@@ -595,17 +612,29 @@ pub(super) fn installable_ids(database: &Database) -> Result<Vec<String>, String
 }
 
 /// Moves a downloaded job to staging and returns its hash and whether its source is verified.
-pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, bool), String> {
+/// Whether the job's link or any link of its plan is not HTTPS. An unreadable plan counts as plain HTTP.
+fn has_plain_http_link(url: &str, plan: Option<&str>) -> bool {
+    let is_plain = |uri: &str| !reqwest::Url::parse(uri).is_ok_and(|uri| uri.scheme() == "https");
+    is_plain(url)
+        || plan.is_some_and(|plan| {
+            MirrorPlan::load(plan)
+                .ok()
+                .is_none_or(|plan| plan.uris.iter().any(|uri| is_plain(uri)))
+        })
+}
+
+/// The job's hash, whether its source is verified and whether any of its links is plain HTTP.
+pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, bool, bool), String> {
     database.with_connection(|connection| {
-        let row: Option<(String, DownloadStatus, bool)> = connection
+        let row: Option<(String, DownloadStatus, bool, String, Option<String>)> = connection
             .query_row(
-                "SELECT sha256, status, source_verified FROM downloads WHERE id = ?1",
+                "SELECT sha256, status, source_verified, url, mirror_plan FROM downloads WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(database_error)?;
-        let Some((hash, status, verified)) = row else {
+        let Some((hash, status, verified, url, plan)) = row else {
             return Err("Download was not found".into());
         };
         if status != DownloadStatus::Downloaded {
@@ -617,7 +646,7 @@ pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, boo
                 params![id, DownloadStatus::Staging, now_seconds()?, DownloadStatus::Downloaded],
             )
             .map_err(database_error)?;
-        Ok((hash, verified))
+        Ok((hash, verified, has_plain_http_link(&url, plan.as_deref())))
     })
 }
 
