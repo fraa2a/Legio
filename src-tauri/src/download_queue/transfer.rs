@@ -176,6 +176,27 @@ impl BandwidthWindow {
     }
 }
 
+/// Speed over the latest progress intervals, smoothed so the rate and the ETA do not jump.
+#[derive(Default)]
+struct RecentSpeed {
+    bytes_per_second: Option<f64>,
+}
+
+impl RecentSpeed {
+    /// Adds `bytes` received over `elapsed` and returns the smoothed rate.
+    fn update(&mut self, bytes: u64, elapsed: Duration) -> u64 {
+        let seconds = elapsed.as_secs_f64();
+        if seconds > 0.0 {
+            let rate = bytes as f64 / seconds;
+            self.bytes_per_second = Some(match self.bytes_per_second {
+                Some(previous) => previous + (rate - previous) * 0.3,
+                None => rate,
+            });
+        }
+        self.bytes_per_second.unwrap_or(0.0) as u64
+    }
+}
+
 /// Decides whether a failed transfer waits, tries another link or fails.
 #[derive(Debug)]
 pub(super) enum TransferError {
@@ -629,9 +650,9 @@ async fn download_file<L, R: TransferRecorder>(
             etag: etag.as_deref(),
         })
         .await?;
-    let started = Instant::now();
-    let initial = offset;
     let mut persisted = Instant::now();
+    let mut persisted_offset = offset;
+    let mut recent = RecentSpeed::default();
     let mut limiter = BandwidthWindow::new(offset, context.bandwidth.limit.load(Ordering::Relaxed));
     while let Some(chunk) = interruptible_response(stopped, response.chunk()).await? {
         if *stopped.borrow() {
@@ -673,22 +694,14 @@ async fn download_file<L, R: TransferRecorder>(
                 _ = tokio::time::sleep(delay) => {},
             }
         }
-        let elapsed = started.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            ((offset - initial) as f64 / elapsed) as u64
-        } else {
-            0
-        };
-        let eta = if speed > 0 {
-            Some(
+        let interval = persisted.elapsed();
+        if interval >= Duration::from_millis(500) {
+            let speed = recent.update(offset.saturating_sub(persisted_offset), interval);
+            let eta = (speed > 0).then(|| {
                 job.size
                     .saturating_sub(before.saturating_add(offset))
-                    .div_ceil(speed),
-            )
-        } else {
-            None
-        };
-        if persisted.elapsed() >= Duration::from_millis(500) {
+                    .div_ceil(speed)
+            });
             context
                 .recorder
                 .save_progress(Progress {
@@ -699,6 +712,7 @@ async fn download_file<L, R: TransferRecorder>(
                 })
                 .await?;
             persisted = Instant::now();
+            persisted_offset = offset;
         }
     }
     if offset != size {
