@@ -64,7 +64,7 @@ test("compositor cancellation restores opacity and settles the transition", asyn
 test("navigation removes previous page content before the new page enters", async () => {
   frames.clear();
   const emptyView = dataModule("export default () => {};");
-  const mocks = { "src/lib/i18n": dataModule("export const t = (v) => v;") };
+  const mocks = { "src/lib/i18n": dataModule("export const language = { subscribe: (run) => { run('it'); return () => {}; } }; export const t = (v) => v;") };
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
     mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   }
@@ -129,7 +129,7 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
   const previousStart = document.startViewTransition;
   document.startViewTransition = () => { throw new Error("whole document snapshots must not be used"); };
   frames.clear();
-  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {});'), "src/lib/i18n": dataModule("export const t = (v) => v;") };
+  const mocks = { "src/lib/services/application-log": dataModule('export const logApplicationEvent = () => new Promise(() => {});'), "src/lib/i18n": dataModule("export const language = { subscribe: (run) => { run('it'); return () => {}; } }; export const t = (v) => v;") };
   const emptyView = dataModule("export default () => {};");
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["store", "StoreView"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) mocks[`src/lib/features/${feature}/${view}.svelte`] = emptyView;
   const { load } = createModuleLoader(mocks);
@@ -160,7 +160,7 @@ test("navigation_keeps_sidebar_and_canvas_nodes and rapid_navigation_never_repub
 test("lazy route shows loading and reports import failures through notifications", async () => {
   const mocks = {
     "src/lib/services/application-log": dataModule("export const logApplicationEvent = () => {}; export const logNavigationCheckpoint = () => {};"),
-    "src/lib/i18n": dataModule("export const t = (v) => v;"),
+    "src/lib/i18n": dataModule("export const language = { subscribe: (run) => { run('it'); return () => {}; } }; export const t = (v) => v;"),
   };
   const emptyView = dataModule("export default () => {};");
   for (const [feature, view] of [["home", "HomeView"], ["recap", "PlaytimeRecapView"], ["library", "LibraryView"], ["library", "LibraryGameDetail"], ["modding", "ModdingPage"], ["modding", "GameModsView"], ["downloads", "DownloadsView"]]) {
