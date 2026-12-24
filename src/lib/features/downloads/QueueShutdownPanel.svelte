@@ -34,17 +34,6 @@
 
 <Panel title={t("Spegnimento automatico", $language)}>
   <div class="flex flex-col gap-3">
-
-    {#if phase === "countdown"}
-      <p class="text-sm text-legio-fg">
-        {t("Il computer si spegnerà tra {0} secondi.", $language, [$queueShutdownCountdown ?? 0])}
-      </p>
-    {:else if phase === "waiting"}
-      <p class="text-sm text-legio-fg" role="status">
-        {t("Il computer si spegnerà 30 secondi dopo il completamento di tutta la coda.", $language)}
-      </p>
-    {/if}
-
     {#snippet toggle()}
       <Toggle
         label={t("Spegnimento automatico", $language)}
@@ -59,6 +48,13 @@
     {:else}
       {@render toggle()}
     {/if}
+
+    <!-- All messages share one cell: the tallest reserves the space, so a change of phase moves nothing. -->
+    <div class="grid text-sm text-legio-fg">
+      <p class="col-start-1 row-start-1 text-legio-fg-muted {phase === "off" ? "" : "invisible"}">{t("Spegne il computer quando la coda è completata.", $language)}</p>
+      <p class="col-start-1 row-start-1 {phase === "waiting" ? "" : "invisible"}" role="status">{t("Il computer si spegnerà 30 secondi dopo il completamento di tutta la coda.", $language)}</p>
+      <p class="col-start-1 row-start-1 {phase === "countdown" ? "" : "invisible"}">{t("Il computer si spegnerà tra {0} secondi.", $language, [$queueShutdownCountdown ?? 0])}</p>
+    </div>
   </div>
 </Panel>
 

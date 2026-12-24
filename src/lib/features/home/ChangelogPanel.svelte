@@ -53,7 +53,7 @@
     {:else if $changelog.status === "idle" || $changelog.status === "loading" || refreshing}
       <StateBlock status="loading" loadingMessage={t("Caricamento del changelog...", $language)} />
     {:else if $changelog.data.warning || $changelog.error}
-      <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void refresh()} />
+      <StateBlock status="error" errorMessage={t("Impossibile caricare il changelog.", $language)} onRetry={() => void refresh()} />
     {:else}
       <p class="text-sm text-legio-fg-muted" role="status">{t("Nessuna versione disponibile.", $language)}</p>
     {/if}

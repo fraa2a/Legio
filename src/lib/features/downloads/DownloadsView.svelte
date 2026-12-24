@@ -52,6 +52,7 @@
       (job): job is DownloadJob => job !== null,
     ),
   );
+  const removingFinished = $derived(sections.finished.some((job) => job.id === removeTarget?.id));
   const required = $derived(downloadBytes(pending));
   const queueSpaceKey = $derived(pending.map((job) => `${job.id}:${job.status}:${job.sizeBytes}`).join("|"));
 
@@ -157,17 +158,16 @@
 
 <div class="flex min-h-full flex-col gap-4">
 
-  <StateBlock
-    status={$downloads.status === "error" ? "idle" : $downloads.status}
-    hasData={$downloads.data.length > 0}
-    loadingMessage={t("Caricamento dei download...", $language)}
-  />
-
   <div class="grid flex-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
     <div class={["flex min-w-0 flex-col gap-4", $downloads.status === "empty" && "h-full items-center justify-center"]}>
-      {#if $downloads.status === "error" && $downloads.data.length === 0}
-        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void downloads.load()} />
-      {:else if $downloads.status === "empty"}
+      <StateBlock
+        status={$downloads.status === "empty" ? "idle" : $downloads.status}
+        hasData={$downloads.data.length > 0}
+        loadingMessage={t("Caricamento dei download...", $language)}
+        errorMessage={t("Impossibile caricare i download.", $language)}
+        onRetry={() => void downloads.load()}
+      />
+      {#if $downloads.status === "empty"}
         <EmptyState icon="downloads" title={t("Nessun download", $language)}>
           <Button label={t("Sfoglia lo store", $language)} variant="primary" onClick={() => selectSection("store")} />
         </EmptyState>
@@ -267,8 +267,8 @@
 
 <ConfirmDialog
   open={removeTarget !== null}
-  title={t("Rimuovi dalla coda", $language)}
-  message={t("Rimuovere {0} dalla coda?", $language, [removeTarget?.name ?? ""])}
+  title={removingFinished ? t("Rimuovi dall'elenco", $language) : t("Rimuovi dalla coda", $language)}
+  message={removingFinished ? t("Rimuovere {0} dall'elenco dei download completati?", $language, [removeTarget?.name ?? ""]) : t("Rimuovere {0} dalla coda?", $language, [removeTarget?.name ?? ""])}
   cancelLabel={t("Indietro", $language)}
   confirmLabel={t("Rimuovi", $language)}
   tone="danger"

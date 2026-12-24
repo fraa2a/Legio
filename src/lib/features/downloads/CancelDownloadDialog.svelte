@@ -38,8 +38,8 @@
   {open}
   title={t("Annulla download", $language)}
   message={t("Annullare il download di {0}?", $language, [gameName])}
-  cancelLabel={t("Indietro", $language)}
-  confirmLabel={t("Annulla", $language)}
+  cancelLabel={t("Continua il download", $language)}
+  confirmLabel={t("Annulla download", $language)}
   tone="danger"
   {pending}
   onConfirm={() => void confirm()}

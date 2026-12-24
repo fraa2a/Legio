@@ -114,16 +114,8 @@
   <StoreGameDetail storeGame={$selectedStoreGame} />
 {:else}
   <div bind:this={listElement} class="flex min-h-full flex-col gap-4">
-    {#if $catalog.results.length > 0 && ($catalog.refreshing || $source.data.stale)}
-      <div class="flex flex-wrap items-center gap-3 text-xs text-legio-fg-subtle">
-        {#if $catalog.refreshing}
-          <span role="status">{t("Aggiornamento in corso...", $language)}</span>
-        {/if}
-        {#if $source.data.stale}
-          <Badge tone="warning" title={t("Sorgente non aggiornata", $language)} />
-        {/if}
-      </div>
-    {/if}
+    <!-- The title bar refresh button already shows the progress. -->
+    <span class="sr-only" role="status">{$catalog.refreshing && $catalog.results.length > 0 ? t("Aggiornamento in corso...", $language) : ""}</span>
 
     <StateBlock
       status={$catalog.status}
@@ -133,11 +125,9 @@
       skeletonClass="h-28 sm:h-32"
       emptyIcon="search"
       {emptyMessage}
+      errorMessage={t("Impossibile caricare lo store.", $language)}
+      onRetry={retryCatalogSearch}
     />
-
-    {#if $catalog.status === "error" && $catalog.results.length === 0}
-      <Button variant="secondary" label={t("Riprova", $language)} onClick={retryCatalogSearch} />
-    {/if}
 
     {#if $catalog.status === "empty" && (trimmed || options.availability !== "all")}
       <div class="flex flex-wrap justify-center gap-3">
@@ -168,4 +158,7 @@
 
 {#snippet filterControls()}
   <StoreFilterMenu sort={options.sort} availability={options.availability} disabled={savingFilter} onChange={(changes) => void saveFilter(changes)} />
+  {#if $source.data.stale && $catalog.results.length > 0}
+    <Badge tone="warning" title={t("Sorgente non aggiornata", $language)} />
+  {/if}
 {/snippet}
