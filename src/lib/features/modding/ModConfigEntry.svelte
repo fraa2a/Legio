@@ -60,11 +60,11 @@
     {#if error !== null}
       <p class="min-h-lh text-xs text-legio-error">{error}</p>
     {:else}
-    <p class="min-h-lh text-xs text-legio-fg-subtle">
-      {#if entry.defaultValue !== null}{t("Predefinito: {0}", $language, [entry.defaultValue === "" ? t("(vuoto)", $language) : entry.defaultValue])}{/if}
-      {#if entry.defaultValue !== null && range}&middot;{/if}
-      {#if range}{range}{/if}
-    </p>
+      <p class="min-h-lh text-xs text-legio-fg-subtle">
+        {#if entry.defaultValue !== null}{t("Predefinito: {0}", $language, [entry.defaultValue === "" ? t("(vuoto)", $language) : entry.defaultValue])}{/if}
+        {#if entry.defaultValue !== null && range}&middot;{/if}
+        {#if range}{range}{/if}
+      </p>
     {/if}
   {/if}
 </div>

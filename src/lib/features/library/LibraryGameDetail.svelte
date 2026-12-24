@@ -20,7 +20,7 @@
   import Icon from "../../components/ui/Icon.svelte";
   import GameDetailShell from "./GameDetailShell.svelte";
   import GameSettingsDialog from "./GameSettingsDialog.svelte";
-    import GameLaunchControls from "./GameLaunchControls.svelte";
+  import GameLaunchControls from "./GameLaunchControls.svelte";
   import ReleasePicker from "./ReleasePicker.svelte";
   import AddGameDialog from "./AddGameDialog.svelte";
   import OrganizeGameDialog from "./OrganizeGameDialog.svelte";

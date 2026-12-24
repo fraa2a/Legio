@@ -105,6 +105,6 @@ export async function hydrateApp(): Promise<void> {
   await startSourceLinks();
   await startModLinks();
   void loadChangelog();
-  await Promise.all([checkConnectivity(), refreshSource(undefined, { announce: false })]);
+  await Promise.all([checkConnectivity(), refreshSource(undefined, { manual: false })]);
   markStartup("hydrate-complete");
 }

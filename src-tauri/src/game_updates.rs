@@ -473,7 +473,6 @@ pub(crate) fn start(app: AppHandle) {
             return;
         }
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
-        let mut first = true;
         loop {
             interval.tick().await;
             let reader = app.clone();
@@ -491,14 +490,12 @@ pub(crate) fn start(app: AppHandle) {
                 app.clone(),
                 &app.state::<crate::network::NetworkState>(),
                 None,
-                // The startup refresh matches the one the window requests, so either reuses the other.
-                first,
+                false,
             )
             .await
             {
                 crate::application_log::failure("refresh_game_updates", error);
             }
-            first = false;
             if let Err(error) = app.emit("game-updates-changed", ()) {
                 crate::application_log::failure("publish_game_updates", error);
             }

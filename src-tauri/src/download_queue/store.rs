@@ -320,6 +320,8 @@ pub(super) fn resume_manual(
 }
 
 pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
+    // Read first: the settings use the same connection.
+    let verification = database.settings()?.verify_verified_downloads;
     database.with_connection(|connection| {
         type Row = (String, String, i64, Option<String>, String, bool, Option<String>);
         let row: Option<Row> = connection
@@ -343,8 +345,11 @@ pub(super) fn claim(database: &Database) -> Result<Option<Transfer>, String> {
         let Some((id, url, size, etag, hash, verified, plan)) = row else {
             return Ok(None);
         };
-        // Staging may skip the hash of a verified job only when every request was HTTPS.
-        let plain_http = if verified && !has_plain_http_link(&url, plan.as_deref()) {
+        // With verification off, staging skips the hash of a verified job whose links are all
+        // HTTPS, so none of its requests may move to plain HTTP.
+        let hash_skipped =
+            verified && !verification && !has_plain_http_link(&url, plan.as_deref());
+        let plain_http = if hash_skipped {
             PlainHttp::Refused
         } else {
             PlainHttp::for_hash(Some(&hash))
@@ -611,7 +616,6 @@ pub(super) fn installable_ids(database: &Database) -> Result<Vec<String>, String
     })
 }
 
-/// Moves a downloaded job to staging and returns its hash and whether its source is verified.
 /// Whether the job's link or any link of its plan is not HTTPS. An unreadable plan counts as plain HTTP.
 fn has_plain_http_link(url: &str, plan: Option<&str>) -> bool {
     let is_plain = |uri: &str| !reqwest::Url::parse(uri).is_ok_and(|uri| uri.scheme() == "https");
@@ -623,7 +627,8 @@ fn has_plain_http_link(url: &str, plan: Option<&str>) -> bool {
         })
 }
 
-/// The job's hash, whether its source is verified and whether any of its links is plain HTTP.
+/// Moves a downloaded job to staging and returns its hash, whether its source is verified
+/// and whether any of its links is plain HTTP.
 pub(super) fn mark_staging(database: &Database, id: &str) -> Result<(String, bool, bool), String> {
     database.with_connection(|connection| {
         let row: Option<(String, DownloadStatus, bool, String, Option<String>)> = connection

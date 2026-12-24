@@ -35,8 +35,8 @@ export function getLegioSource(): Promise<SourceSnapshot> {
   return invoke<SourceSnapshot>("get_legio_source");
 }
 
-export function refreshLegioSource(sourceId?: string): Promise<SourceSnapshot> {
-  return invoke<SourceSnapshot>("refresh_legio_source", sourceId ? { sourceId } : undefined);
+export function refreshLegioSource(sourceId: string | undefined, manual: boolean): Promise<SourceSnapshot> {
+  return invoke<SourceSnapshot>("refresh_legio_source", { sourceId, manual });
 }
 
 /** Availability of one cached release. */

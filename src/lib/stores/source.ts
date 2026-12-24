@@ -116,7 +116,7 @@ export function removeSource(id: string): Promise<boolean> {
   return changeSource(() => removeDownloadSource(id), "Sorgente rimossa.");
 }
 
-// `announce` is off for refreshes the user did not ask for; failures are always reported.
-export async function refreshSource(sourceId?: string, { announce = true } = {}): Promise<void> {
-  await changeSource(() => refreshLegioSource(sourceId), announce ? "Sorgenti aggiornate." : null, () => void refreshSource(sourceId));
+// `manual` is off for refreshes the user did not ask for: only their failures are reported.
+export async function refreshSource(sourceId?: string, { manual = true } = {}): Promise<void> {
+  await changeSource(() => refreshLegioSource(sourceId, manual), manual ? "Sorgenti aggiornate." : null, () => void refreshSource(sourceId));
 }

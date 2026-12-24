@@ -126,6 +126,7 @@
       <SystemRequirements
         requirements={details?.systemRequirements ?? null}
         loading={detailsState?.status === "loading"}
+        failed={detailsState?.status === "error"}
         hasSteamAppId={steamAppId !== null}
       />
       <GameLinks links={usefulLinks} rating={badgeTier(protonState?.summary ?? null)} />

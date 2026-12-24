@@ -55,9 +55,11 @@ pub async fn refresh_legio_source(
     app: AppHandle,
     state: State<'_, NetworkState>,
     source_id: Option<String>,
+    // False for the refresh at startup, which nobody asked for.
+    manual: bool,
 ) -> Result<SourceSnapshot, String> {
     let snapshot =
-        legio_source_cache::refresh_source(app.clone(), state.inner(), source_id, true).await?;
+        legio_source_cache::refresh_source(app.clone(), state.inner(), source_id, manual).await?;
     crate::game_updates::schedule(app);
     Ok(snapshot)
 }
