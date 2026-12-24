@@ -194,7 +194,7 @@
           <Button label={t("Scegli file...", $language)} variant="secondary" onClick={() => void chooseFile()} />
         </div>
       {:else}
-        <TextField id="mod-profile-import-code" label={t("Codice del profilo", $language)} placeholder="123e4567-e89b-12d3-a456-426614174000" aria-invalid={codeTouched && codeError !== null} onblur={validateCode} bind:value={code} />
+        <TextField id="mod-profile-import-code" label={t("Codice del profilo", $language)} placeholder="123e4567-e89b-12d3-a456-426614174000" aria-invalid={codeTouched && codeError !== null} bind:value={code} />
       {/if}
       <SelectField id="mod-profile-import-target" label={t("Destinazione", $language)} options={targetOptions} value={target} onChange={(value) => (target = value)} />
       {#if target === "existing"}
@@ -213,7 +213,6 @@
           placeholder={t("Usa il nome del profilo importato", $language)}
           hint={t("Al massimo {0} caratteri.", $language, [maxProfileNameLength])}
           aria-invalid={nameTouched && nameError !== null}
-          onblur={validateName}
           bind:value={name}
         />
       {/if}
