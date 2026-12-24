@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { SvelteSet } from "svelte/reactivity";
 
   const reportedPanels = new SvelteSet<string>();
@@ -6,7 +7,6 @@
 
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import Button from "../../components/ui/Button.svelte";
   import SettingsNavigation from "../../components/ui/SettingsNavigation.svelte";
   import CloseButton from "../../components/ui/CloseButton.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
@@ -100,7 +100,7 @@
               <div
                 class="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 p-8 text-center"
               >
-                <Button variant="secondary" label={t("Riprova", $language)} onClick={retryPanel} />
+                <StateBlock status="error" errorMessage={t("Non è stato possibile caricare questa sezione delle impostazioni.", $language)} onRetry={retryPanel} />
               </div>
             {/await}
           {/key}

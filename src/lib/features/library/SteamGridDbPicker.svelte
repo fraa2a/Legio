@@ -12,6 +12,8 @@
   } from "../../services/steamgriddb";
   import { toMessage } from "../../utils/errors";
   import { showToast } from "../../stores/toast";
+  import CloseButton from "../../components/ui/CloseButton.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Dialog from "../../components/ui/Dialog.svelte";
   import EmptyState from "../../components/ui/EmptyState.svelte";
@@ -116,6 +118,9 @@
 </script>
 
 <Dialog open title={t("Scegli da SteamGridDB", $language)} size="large" {onClose}>
+  {#snippet actions(close)}
+    <CloseButton label={t("Chiudi", $language)} onClick={close} />
+  {/snippet}
     {#if view === "no-key"}
       <EmptyState icon="link" title={t("Chiave API mancante", $language)} description={t("Inserisci la tua chiave API di SteamGridDB nelle impostazioni generali per cercare le immagini.", $language)} />
     {:else}
@@ -135,7 +140,7 @@
           {#each [0, 1, 2, 3, 4, 5] as slot (slot)}<Skeleton class="aspect-video w-full" />{/each}
         </div>
       {:else if view === "error"}
-        <Button label={t("Riprova", $language)} variant="secondary" onClick={() => void (games.length === 0 ? start() : loadImages())} />
+        <StateBlock status="error" errorMessage={t("Non è stato possibile caricare le immagini da SteamGridDB.", $language)} onRetry={() => void (games.length === 0 ? start() : loadImages())} />
       {:else if view === "no-games"}
         <EmptyState icon="search" title={t("Nessun gioco trovato", $language)} description={t("Prova con un nome diverso.", $language)} />
       {:else if view === "no-images"}

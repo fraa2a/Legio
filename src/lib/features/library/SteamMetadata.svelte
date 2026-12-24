@@ -1,9 +1,10 @@
 <script lang="ts">
   import { t, language } from "../../i18n";
-  import { steamDetails } from "../../stores/steam-details";
+  import { loadSteamDetailsWithFeedback, steamDetails } from "../../stores/steam-details";
   import Badge from "../../components/ui/Badge.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import ScreenshotGallery from "./ScreenshotGallery.svelte";
   import { renderSteamDescription } from "./steam-description";
 
@@ -39,7 +40,10 @@
   {/if}
 
   {#if details === null}
-    {#if !loading}<p class="text-sm text-legio-fg-subtle">{t("Nessun dato Steam disponibile per questo titolo.", $language)}</p>{/if}
+    {#if detailsState?.status === "error"}
+      <StateBlock status="error" errorMessage={t("Non è stato possibile caricare i dettagli Steam di questo gioco.", $language)}
+        onRetry={() => void loadSteamDetailsWithFeedback(steamAppId, "force_refresh").catch(() => undefined)} />
+    {:else if !loading}<p class="text-sm text-legio-fg-subtle">{t("Nessun dato Steam disponibile per questo titolo.", $language)}</p>{/if}
   {:else}
     {#if screenshots.length > 0 || (details.assets.movies?.length ?? 0) > 0}
       <ScreenshotGallery {steamAppId} name={details.name} {screenshots} movies={details.assets.movies ?? []} />

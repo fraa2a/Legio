@@ -58,10 +58,12 @@
   {/snippet}
 
   <StateBlock
-    status={$savedSteamAccounts.status === "error" && accounts.length === 0 ? "empty" : $savedSteamAccounts.status}
+    status={$savedSteamAccounts.status}
     hasData={accounts.length > 0}
     loadingMessage={t("Ricerca degli account Steam salvati...", $language)}
     emptyMessage={t("Nessun account Steam salvato trovato su questo dispositivo.", $language)}
+    errorMessage={t("Non è stato possibile leggere gli account Steam salvati.", $language)}
+    onRetry={refresh}
   />
 
   <p class="text-sm text-legio-fg-muted">{t("L'account scelto viene applicato al prossimo avvio. Steam viene chiuso e riavviato quando serve per passare all'account salvato.", $language)}</p>

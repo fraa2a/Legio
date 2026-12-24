@@ -47,7 +47,7 @@
     icon="timer"
     title={t("Controllo Steam", $language)}
   >
-    <ToggleSetting label={t("Sync Steam games", $language)} checked={$settings.data.syncSteamGames}
+    <ToggleSetting label={t("Sincronizza i giochi Steam", $language)} checked={$settings.data.syncSteamGames}
       defaultValue={defaultSettings.syncSteamGames} onChange={(checked) => void updateSync(checked)} />
     <p class="text-xs text-legio-fg-muted">{t("Quando è disattivato, Legio non controlla i giochi Steam all'avvio o periodicamente. I giochi già importati restano nella libreria.", $language)}</p>
     <div class="flex max-w-64 items-end gap-2"><div class="min-w-0 flex-1">

@@ -356,11 +356,10 @@
         {/each}
       </div>
     {/if}
-    <SelectField id="theme-animated-background" label={t("Effetto di sfondo animato", $language)} options={animatedOptions.map((option) => ({ value: option.id, label: option.label }))} value={draft.animatedBackground} disabled={busy} onChange={(value) => { draft.animatedBackground = value; }} />
-    {#if draft.animatedBackground !== "none"}
-      <ResetSetting label={t("Ripristina sfondo animato", $language)} disabled={busy} onClick={() => { draft.animatedBackground = "none"; }} />
-      <AppearanceSlider id="theme-animatedOpacity" label={t("Opacità dello sfondo animato", $language)} value={draft.animatedOpacity} min={percent.min} max={percent.max} unit="%" resetValue={baseAppearance.animatedOpacity} disabled={busy} onChange={(value) => { draft.animatedOpacity = value; }} />
-    {/if}
+    <div class="flex items-end gap-2"><div class="min-w-0 flex-1"><SelectField id="theme-animated-background" label={t("Effetto di sfondo animato", $language)} options={animatedOptions.map((option) => ({ value: option.id, label: option.label }))} value={draft.animatedBackground} disabled={busy} onChange={(value) => { draft.animatedBackground = value; }} /></div>
+      <ResetSetting label={t("Ripristina sfondo animato", $language)} disabled={busy || draft.animatedBackground === "none"} onClick={() => { draft.animatedBackground = "none"; }} />
+    </div>
+    <AppearanceSlider id="theme-animatedOpacity" label={t("Opacità dello sfondo animato", $language)} value={draft.animatedOpacity} min={percent.min} max={percent.max} unit="%" resetValue={baseAppearance.animatedOpacity} disabled={busy || draft.animatedBackground === "none"} onChange={(value) => { draft.animatedOpacity = value; }} />
     {#if draft.animatedBackground === "ambient"}
       <p class="text-xs text-legio-fg-subtle">{t("Prende i colori dalla copertina del gioco aperto o, nella Home, dell'ultimo giocato.", $language)}</p>
     {:else if draft.animatedBackground === "starfield"}

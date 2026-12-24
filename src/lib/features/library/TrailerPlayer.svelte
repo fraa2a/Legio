@@ -135,6 +135,7 @@
 
     {#if error !== null}
       <div class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 px-6 text-center">
+        <p class="text-sm text-white">{error}</p>
         <button type="button" class="flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-semibold text-black hover:bg-zinc-200" onclick={retry}><Icon name="reload" />{t("Riprova", $language)}</button>
       </div>
     {:else if buffering || starting}

@@ -4,6 +4,7 @@
   import { t, language } from "../../i18n";
   import { toMessage } from "../../utils/errors";
   import { cachedCatalogSearch, refreshCatalogCached, searchCatalog, type CatalogGame } from "../../services/catalog";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import TextField from "../../components/ui/TextField.svelte";
 
   let { id, value = $bindable(""), disabled = false, onSelect, onQueryChange }: {
@@ -85,17 +86,17 @@
 <div class="flex flex-col gap-2">
   <TextField {id} label={t("Cerca gioco su Steam", $language)} type="search" value={value} placeholder={t("Cerca per nome", $language)} disabled={disabled || selecting}
     oninput={(next) => { value = next; onQueryChange?.(); }} />
+  <!-- A fixed area, so results and messages never resize the page or dialog around the field. -->
+  <div class="h-48 overflow-y-auto">
   {#if searchStatus === "loading"}
     <p class="text-xs text-legio-fg-muted" role="status">{t("Ricerca in corso...", $language)}</p>
   {:else if searchStatus === "stale"}
-    <button type="button" class="self-start rounded-control px-2 py-1 text-sm text-legio-fg-muted hover:text-legio-fg focus-visible:outline" onclick={() => { retry++; }}>
-      {t("Riprova", $language)}
-    </button>
+    <StateBlock status="error" errorMessage={t("La ricerca su Steam non è riuscita.", $language)} onRetry={() => { retry++; }} />
   {:else if searchStatus === "empty"}
     <p class="text-xs text-legio-fg-subtle">{t("Nessun risultato per questa ricerca.", $language)}</p>
   {/if}
   {#if searchResults.length > 0 && value.trim().length >= 2}
-    <ul class="max-h-36 overflow-y-auto rounded-control border border-legio-line-subtle bg-legio-fill" aria-label={t("Risultati Steam", $language)}>
+    <ul class="rounded-control border border-legio-line-subtle bg-legio-fill" aria-label={t("Risultati Steam", $language)}>
       {#each searchResults as result (result.steamAppId)}
         <li>
           <button type="button" class="flex h-control-lg w-full items-center px-3 text-start text-sm text-legio-fg hover:bg-legio-fill-hover focus-visible:-outline-offset-2"
@@ -106,4 +107,5 @@
       {/each}
     </ul>
   {/if}
+  </div>
 </div>

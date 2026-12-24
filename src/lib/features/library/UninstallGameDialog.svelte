@@ -45,7 +45,7 @@
 <ConfirmDialog
   title={t("Disinstalla gioco", $language)}
   message={t("Disinstallare {0}? Il gioco verrà rimosso dalla libreria e la cartella indicata verrà eliminata definitivamente, insieme a tutti i file al suo interno.", $language, [game.name])}
-  confirmLabel={t("Disinstalla definitivamente", $language)}
+  confirmLabel={pending ? t("Disinstallazione in corso...", $language) : t("Disinstalla definitivamente", $language)}
   tone="danger"
   {pending}
   confirmDisabled={directory === null}
@@ -57,6 +57,7 @@
     <Callout tone="danger" message={t("Verranno eliminati anche eventuali salvataggi e mod presenti in questa cartella. La cronologia delle sessioni e il tempo di gioco restano conservati nelle statistiche. L'operazione non può essere annullata.", $language)} />
   {:else if checking}
     <p class="text-sm text-legio-fg-muted" role="status">{t("Verifica della cartella del gioco...", $language)}</p>
+  {:else}
+    <p class="text-sm text-legio-error" role="alert">{t("Non è stato possibile verificare la cartella del gioco, quindi la disinstallazione è disattivata.", $language)}</p>
   {/if}
-  {#if pending}<p class="text-sm text-legio-fg-muted" role="status">{t("Disinstallazione in corso...", $language)}</p>{/if}
 </ConfirmDialog>

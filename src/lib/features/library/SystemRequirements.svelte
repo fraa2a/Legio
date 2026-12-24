@@ -8,10 +8,12 @@
     requirements,
     loading = false,
     hasSteamAppId = true,
+    failed = false,
   }: {
     requirements: { minimum: string | null; recommended: string | null } | null;
     loading?: boolean;
     hasSteamAppId?: boolean;
+    failed?: boolean;
   } = $props();
 </script>
 
@@ -26,6 +28,8 @@
     </div>
   {:else if !hasSteamAppId}
     <p class="text-sm text-legio-fg-muted">{t("Associa uno Steam App ID al gioco per caricare i requisiti.", $language)}</p>
+  {:else if requirements === null && failed}
+    <p class="text-sm text-legio-fg-muted">{t("Non è stato possibile caricare i requisiti di sistema.", $language)}</p>
   {:else if requirements === null || (!requirements.minimum && !requirements.recommended)}
     <p class="text-sm text-legio-fg-muted">{t("Steam non pubblica requisiti di sistema per questo gioco.", $language)}</p>
   {/if}
