@@ -45,7 +45,7 @@ const mocks = {
  'src/lib/services/launch': d(`export const launchGame=async(id,profile,confirmed)=>{globalThis.frontendRepro.launchCalls.push({id,confirmed});if(!confirmed&&globalThis.frontendRepro.steamGameRunning)throw new Error("Confirm closing Steam and its running game before switching to this game's saved account.");};`),
  'src/lib/services/game-settings': d('export const getCompatibilityLogsDirectory=async()=>"/logs";export const usesCompatibilityRunner=(game,platform)=>platform==="linux"&&(game.executablePath===null||game.executablePath.toLowerCase().endsWith(".exe"));'),
  'src/lib/services/window': d('export const hideWindow=async()=>{};export const showWindow=async()=>{};'),
- 'src/lib/stores/toast': d('export const showToast=()=>{};export const dismissToast=()=>{};export const toast={subscribe:run=>{run([]);return()=>{};}};'),
+ 'src/lib/stores/toast': d('export const showToast=()=>{};export const dismissToast=()=>{};export const dismissToastEntry=()=>{};export const toast={subscribe:run=>{run([]);return()=>{};}};'),
 };
 globalThis.frontendRepro={current:{},bandwidth:1049,bandwidthCalls:[],scans:new Map(),launchCalls:[],steamGameRunning:true,saveSettings:async value=>{globalThis.frontendRepro.current=value;return value;}};
 const loader=createModuleLoader(mocks);

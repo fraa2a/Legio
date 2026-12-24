@@ -19,7 +19,7 @@
   const autosave = createDraftAutosave<string>({
     capture: () => argumentsText,
     invalid: (value) => readParseError(() => parseLaunchArguments(value)),
-    persist: (value) => saveSteamLaunchConfig(game.id, { arguments: parseLaunchArguments(value) }),
+    persist: async (value) => { await saveSteamLaunchConfig(game.id, { arguments: parseLaunchArguments(value) }); },
     onError: (cause) => showToast(toMessage(cause), "error", { persistent: true }),
   });
 
