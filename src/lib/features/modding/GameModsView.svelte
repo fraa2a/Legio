@@ -22,6 +22,7 @@
     moddableGames,
     modProfiles,
     profileMods,
+    switchingMods,
   } from "../../stores/modding";
   import { showTitleBarContent } from "../../stores/title-bar";
   import { formatBytes } from "../../utils/format";
@@ -55,6 +56,9 @@
   const mods = $derived(profile === null ? null : profileMods(profile.id));
   const running = $derived(($launchStateByGame.get(gameId)?.status ?? "idle") !== "idle");
   const busy = $derived(profile !== null && $busyProfiles.has(profile.id));
+  // A mod switch keeps the controls in place: only its rows show it, and the list ignores other actions meanwhile.
+  const switching = $derived(profile !== null && $switchingMods.has(profile.id));
+  const installing = $derived(busy && !switching);
   const progress = $derived(profile === null ? null : ($installProgress.get(profile.id) ?? null));
   const notice = $derived(launchNotice($launchStatus.data));
   const syncedAt = $derived(ecosystemGameId === null ? null : (catalogFor($catalogs, ecosystemGameId).status?.syncedAt ?? null));
@@ -134,7 +138,7 @@
     variant="toolbar"
     value={profile?.id ?? ""}
     {options}
-    disabled={running || busy}
+    disabled={running || installing}
     onChange={controller.requestProfile}
     class="w-56 min-w-0"
   />
@@ -148,7 +152,7 @@
     <IconButton label={t("Rinomina profilo", $language)} title={t("Rinomina profilo", $language)} disabled={profile === null} onClick={() => (controller.nameDialog = { kind: "rename" })}>
       <Icon name="pencil" />
     </IconButton>
-    <IconButton label={t("Duplica profilo", $language)} title={t("Duplica profilo", $language)} disabled={profile === null || busy} onClick={() => controller.afterDiscard(() => (controller.nameDialog = { kind: "duplicate" }))}>
+    <IconButton label={t("Duplica profilo", $language)} title={t("Duplica profilo", $language)} disabled={profile === null || installing} onClick={() => controller.afterDiscard(() => (controller.nameDialog = { kind: "duplicate" }))}>
       <Icon name="copy" />
     </IconButton>
     <IconButton label={t("Importa profilo", $language)} title={t("Importa profilo", $language)} onClick={() => (controller.importOpen = true)}>
@@ -160,7 +164,7 @@
     <IconButton label={t("Apri la cartella del profilo", $language)} title={t("Apri la cartella del profilo", $language)} disabled={profile === null} onClick={() => void controller.openFolder()}>
       <Icon name="folder-open" />
     </IconButton>
-    <IconButton variant="danger" label={t("Elimina profilo", $language)} title={t("Elimina profilo", $language)} disabled={profile === null || running || busy} onClick={() => (controller.deleteOpen = true)}>
+    <IconButton variant="danger" label={t("Elimina profilo", $language)} title={t("Elimina profilo", $language)} disabled={profile === null || running || installing} onClick={() => (controller.deleteOpen = true)}>
       <Icon name="trash" />
     </IconButton>
   </div>
@@ -176,7 +180,7 @@
   </div>
 {:else}
   <!-- The page owns its scrolling: the lists and the config editor fill the window and scroll inside. -->
-  <div class="flex h-full flex-col gap-4 {profile !== null ? '' : 'overflow-y-auto'}">
+  <div class="relative flex h-full flex-col gap-4 {profile !== null ? '' : 'overflow-y-auto'}">
 
     {#if gameState !== "ready"}
       <EmptyState
@@ -195,10 +199,6 @@
         <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} />
       {/if}
     {:else}
-
-      {#if busy}
-        <InstallProgressCard {progress} cancelling={controller.cancelling} onCancel={() => void controller.cancel()} />
-      {/if}
 
       <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-panel legio-glass p-2">
         {#if profile !== null && ecosystemGameId !== null}
@@ -219,14 +219,14 @@
         {#if profile !== null && !profileActive}
           {@const target = profile}
           <span class="text-sm text-legio-fg-muted" title={t("Il gioco parte senza mod. Attiva questo profilo per avviarlo con le sue mod.", $language)}>{t("Profilo non attivo", $language)}</span>
-          <Button size="sm" variant="secondary" label={t("Attiva profilo", $language)} disabled={running || busy} onClick={() => controller.requestProfile(target.id)} />
+          <Button size="sm" variant="secondary" label={t("Attiva profilo", $language)} disabled={running || installing} onClick={() => controller.requestProfile(target.id)} />
         {/if}
         {#if running}
           <span class="text-sm text-legio-fg-muted">{t("Il gioco è in esecuzione: chiudilo per installare, attivare o rimuovere mod e per cambiare profilo.", $language)}</span>
         {/if}
         {#if profile !== null && profileActive && notice === "loader-missing"}
           {@const target = profile}
-          <Button size="sm" variant="secondary" label={t("Installa BepInEx", $language)} disabled={running || busy} onClick={() => void controller.installBepInEx(target.id)} />
+          <Button size="sm" variant="secondary" label={t("Installa BepInEx", $language)} disabled={running || installing} onClick={() => void controller.installBepInEx(target.id)} />
         {/if}
         <div class="ms-auto flex min-w-0 items-center gap-3 ps-2 text-sm text-legio-fg-muted">
           {#if profile !== null && controller.profileSize !== null}
@@ -267,9 +267,9 @@
         {#each controller.visitedTabs as name (name)}
           <div class="min-h-0 flex-1 flex-col {name === controller.tab ? 'legio-tab-fade flex' : 'hidden'}">
             {#if name === "installed"}
-              <InstalledModsList {gameId} {ecosystemGameId} {profile} locked={running} {busy} tabs={controller.installedTabs} onTabsChange={(next) => (controller.installedTabs = next)} onBrowse={() => controller.openTab("browse")} />
+              <InstalledModsList {gameId} {ecosystemGameId} {profile} locked={running} busy={installing} tabs={controller.installedTabs} onTabsChange={(next) => (controller.installedTabs = next)} onBrowse={() => controller.openTab("browse")} />
             {:else if name === "browse"}
-              <ModBrowser {gameId} {ecosystemGameId} {profile} disabled={running || busy} tabs={controller.modTabs} onTabsChange={(next) => (controller.modTabs = next)} />
+              <ModBrowser {gameId} {ecosystemGameId} {profile} disabled={running || installing} tabs={controller.modTabs} onTabsChange={(next) => (controller.modTabs = next)} />
             {:else}
               {#key controller.configRevision}
                 <ModConfigEditor {gameId} profileId={profile.id} onDirtyChange={(dirty) => (controller.configDirty = dirty)} />
@@ -277,6 +277,14 @@
             {/if}
           </div>
         {/each}
+      {/if}
+      {#if installing}
+        <!-- Floats over the bottom of the list, so the list never moves when an install starts or ends. -->
+        <div class="legio-tab-fade pointer-events-none absolute inset-x-0 bottom-0 z-10">
+          <div class="pointer-events-auto shadow-lg">
+            <InstallProgressCard {progress} cancelling={controller.cancelling} onCancel={() => void controller.cancel()} />
+          </div>
+        </div>
       {/if}
     {/if}
   </div>

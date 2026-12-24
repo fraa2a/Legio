@@ -10,6 +10,7 @@
   import IconButton from "../../components/ui/IconButton.svelte";
   import Panel from "../../components/ui/Panel.svelte";
   import SelectField from "../../components/ui/SelectField.svelte";
+  import Spinner from "../../components/ui/Spinner.svelte";
   import StateBlock from "../../components/ui/StateBlock.svelte";
   import TextField from "../../components/ui/TextField.svelte";
   import Toggle from "../../components/ui/Toggle.svelte";
@@ -22,6 +23,7 @@
     profileMods,
     setAllModsEnabled,
     setModsEnabled,
+    switchingMods,
     uninstallMod,
     updateMods,
   } from "../../stores/modding";
@@ -77,6 +79,7 @@
   const switchable = $derived($mods.data.filter((mod) => !mod.isLoader));
   const enabledCount = $derived($mods.data.filter((mod) => mod.enabled).length);
   const disabled = $derived(locked || busy);
+  const switching = $derived($switchingMods.get(profile.id) ?? null);
 
   let filters = $state({ ...defaultInstalledFilters });
   const visible = $derived(arrangeInstalledMods($mods.data, filters, updateKeys));
@@ -106,7 +109,9 @@
     showModdingFailure(error, $language);
   }
 
+  // While a switch runs the controls stay as they are, so the list does not flash, and new actions wait for it.
   async function run(action: () => Promise<void>): Promise<void> {
+    if (switching !== null) return;
     try {
       await action();
     } catch (error) {
@@ -127,6 +132,7 @@
 
   // Switching a mod on also switches on the mods it needs; switching it off asks about the mods that need it.
   function toggle(mod: ProfileMod, enabled: boolean): void {
+    if (switching !== null) return;
     if (enabled) {
       void switchFromToggle([mod.fullName], "enable");
     } else if (mod.enabledDependents.length === 0) {
@@ -286,6 +292,7 @@
               {@const update = updateIndex.get(modKey(mod.fullName))}
               {@const issueLabels = dependencyIssueLabels(mod, $language)}
               {@const opened = tabs.active === modKey(mod.fullName)}
+              {@const pending = switching?.has(mod.fullName) ?? false}
             <li class="flex flex-wrap items-center gap-3 rounded-card legio-glass p-3 transition-colors hover:bg-legio-fill {opened ? 'ring-1 ring-legio-accent ring-inset' : ''}">
               <div class="min-w-0 flex-1 basis-48">
                 <button
@@ -295,7 +302,15 @@
                   aria-current={opened ? "true" : undefined}
                   onclick={() => onTabsChange(openModTab(tabs, mod.fullName))}
                 >
-                  <ModIcon source={detail?.icon ?? null} class="size-12 shrink-0 rounded-control {mod.enabled ? '' : 'opacity-50 grayscale'}" />
+                  <span class="relative size-12 shrink-0" aria-busy={pending}>
+                    <ModIcon source={detail?.icon ?? null} class="size-12 rounded-control {mod.enabled ? '' : 'opacity-50 grayscale'}" />
+                    {#if pending}
+                      <span class="absolute inset-0 flex items-center justify-center rounded-control bg-black/50">
+                        <Spinner />
+                        <span class="sr-only">{mod.enabled ? t("Disattivazione...", $language) : t("Attivazione...", $language)}</span>
+                      </span>
+                    {/if}
+                  </span>
                   <span class="min-w-0 flex-1">
                     <span class="flex flex-wrap items-center gap-2">
                       <span class="min-w-0 truncate font-medium {mod.enabled ? 'text-legio-fg' : 'text-legio-fg-muted'}">{title}</span>
@@ -327,7 +342,7 @@
                     <Toggle
                       labelHidden
                       label={t("Attiva {0}", $language, [title])}
-                      checked={mod.enabled}
+                      checked={pending ? !mod.enabled : mod.enabled}
                       disabled={disabled || mod.isLoader}
                       onChange={(enabled) => void toggle(mod, enabled)}
                     />

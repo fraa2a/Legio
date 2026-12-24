@@ -794,6 +794,8 @@
   "Aggiornamento {0}": "Update {0}",
   "Il loader resta sempre attivo": "The loader always stays enabled",
   "Attiva {0}": "Enable {0}",
+  "Attivazione...": "Enabling...",
+  "Disattivazione...": "Disabling...",
   "Disinstalla {0}": "Uninstall {0}",
   "Disinstalla mod": "Uninstall mod",
   "Disinstallare {0} da questo profilo?": "Uninstall {0} from this profile?",
