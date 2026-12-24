@@ -95,8 +95,7 @@
           await loadSteamDetails(game.steamAppId, "force_refresh");
           await refreshSteamImages(game.steamAppId);
         }
-        showToast(t("Immagini aggiornate.", $language), "success");
-      });
+      }, t("Immagini aggiornate.", $language));
     } finally {
       refreshingImages = false;
     }
@@ -109,15 +108,15 @@
       } else {
         await resetGameBanner(game.id);
       }
-    });
+    }, t("Immagine ripristinata.", $language));
   }
 
-  async function runAction(action: () => Promise<void>): Promise<void> {
+  async function runAction(action: () => Promise<void>, success = t("Immagine salvata.", $language)): Promise<void> {
     if (destroyed || pending) return;
     pending = true;
     try {
       await action();
-      if (!destroyed) showToast(t("Immagine salvata.", $language), "success");
+      if (!destroyed) showToast(success, "success");
     } catch (cause) {
       if (!destroyed) showToast(toMessage(cause), "error", { persistent: true });
     } finally {

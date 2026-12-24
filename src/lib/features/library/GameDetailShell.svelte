@@ -29,7 +29,6 @@
     customIconUrl = null,
     thunderstoreCommunity = null,
     actions,
-    notices,
     sidebar,
   }: {
     steamAppId: number | null;
@@ -41,7 +40,6 @@
     customIconUrl?: string | null;
     thunderstoreCommunity?: string | null;
     actions: Snippet;
-    notices?: Snippet;
     sidebar?: Snippet;
   } = $props();
 
@@ -100,7 +98,7 @@
       <button type="button" class="absolute inset-0 z-0 cursor-zoom-in" aria-label={t("Ingrandisci copertina", $language)} onclick={() => (artworkOpen = true)}></button>
     {/if}
     <div class="pointer-events-none relative z-10 flex flex-wrap items-end justify-between gap-4 p-4">
-      <div class="pointer-events-auto flex min-w-0 flex-wrap items-end justify-start gap-2">
+      <div class="pointer-events-auto flex min-w-0 max-w-full items-end justify-start gap-2">
         {@render actions()}
       </div>
       <h2 class="pointer-events-none flex min-h-12 min-w-0 max-w-full flex-1 basis-48 [overflow-wrap:anywhere] {artworkKey === null ? '' : 'h-30'} items-end justify-end text-2xl font-semibold leading-tight text-white">
@@ -116,8 +114,6 @@
       </h2>
     </div>
   </section>
-
-  {@render notices?.()}
 
   <div class="grid flex-1 gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
     <div class="flex min-w-0 flex-col gap-4">

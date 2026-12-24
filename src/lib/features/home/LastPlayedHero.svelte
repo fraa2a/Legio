@@ -10,7 +10,7 @@
   import { t, language } from "../../i18n";
   import type { Game } from "../../services/local-state";
   import type { PlaytimeSummary } from "../../services/playtime";
-  import { gameUpdates } from "../../stores/game-updates";
+  import { gameUpdatesByGameId } from "../../stores/game-updates";
   import { formatRelativeTime } from "../../utils/format";
   import { heroStats } from "./home-model";
   import { gameArtworkRevision, acquireGameArtwork } from "../../services/game-artwork";
@@ -31,7 +31,7 @@
   const steamAppId = $derived(game.steamAppId);
   const launch = $derived($launchStateByGame.get(game.id));
   const status = $derived(launch?.status ?? "idle");
-  const hasUpdate = $derived($gameUpdates.data.some((update) => update.gameId === game.id));
+  const hasUpdate = $derived($gameUpdatesByGameId.has(game.id));
   let now = $state(Date.now());
   const stats = $derived(heroStats(summary, (time) => t("Ultima partita: {0}", $language, [formatRelativeTime(time, now, $language)])));
   let bannerUrl = $state<string | null>(null);
@@ -88,7 +88,7 @@
     </p>
   </div>
   <div class="mt-4 flex shrink-0 items-center gap-2">
-    <GameLaunchControls {game} {launch} variant="primary" size="hero" menuAbove class="min-w-0 flex-1 @min-[30rem]:w-60 @min-[30rem]:flex-none"
+    <GameLaunchControls {game} {launch} variant="primary" size="hero" menuAbove class="min-w-0 flex-1 @min-[30rem]:w-84 @min-[30rem]:flex-none"
       actionPending={$pendingGameId === game.id} cancelPending={$cancelPendingGameId === game.id}
       onPlay={playGame} onCancel={abortGameLaunch} onStop={stopGameProcess} />
     <Button label={t("Dettagli", $language)} variant="overlay" size="hero" class="hidden @min-[30rem]:inline-flex" onClick={() => openGame(game.id)} />

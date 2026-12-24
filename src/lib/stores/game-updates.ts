@@ -3,14 +3,5 @@ import { createResource, derivedData } from "./resource";
 
 export const gameUpdates = createResource<GameUpdate[]>([], listGameUpdates);
 
-export const gameUpdatesByGameId = derivedData(gameUpdates, (data) => {
-  const index = new Set<string>();
-  for (const update of data) index.add(update.gameId);
-  return index;
-});
-
-export const gameUpdatesBySteamAppId = derivedData(gameUpdates, (data) => {
-  const index = new Set<number>();
-  for (const update of data) index.add(update.steamAppId);
-  return index;
-});
+// Updates belong to one installed copy, so every view matches them by game id only.
+export const gameUpdatesByGameId = derivedData(gameUpdates, (data) => new Map(data.map((update) => [update.gameId, update])));
