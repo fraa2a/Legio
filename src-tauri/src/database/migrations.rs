@@ -529,6 +529,15 @@ const MIGRATIONS: &[(i64, Migration)] = &[
         51,
         Migration::AddColumn("download_sources", "http_validators", "TEXT"),
     ),
+    (
+        52,
+        // NULL until a transfer records its policy.
+        Migration::AddColumn(
+            "downloads",
+            "hash_required",
+            "INTEGER CHECK (hash_required IN (0, 1))",
+        ),
+    ),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
