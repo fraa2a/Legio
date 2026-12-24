@@ -15,7 +15,7 @@ interface AutosaveOptions {
 
 // Saves a draft once it stops changing for a moment, and once more when the component goes away.
 // Must be called while a component initializes.
-export function createAutosave({ due, save, finalSave }: AutosaveOptions): { run: (save: () => Promise<void>) => Promise<void> } {
+export function createAutosave({ due, save, finalSave }: AutosaveOptions): ReturnType<typeof createSaveQueue> {
   const queue = createSaveQueue();
 
   $effect(() => {
@@ -30,7 +30,7 @@ export function createAutosave({ due, save, finalSave }: AutosaveOptions): { run
     queue.flush(last).catch((reason: unknown) => console.error("Could not finish saving settings", reason));
   });
 
-  return { run: queue.run };
+  return queue;
 }
 
 export interface DraftAutosaveOptions<T> {
@@ -52,6 +52,8 @@ export interface DraftAutosave<T> {
   setBaseline: (draft: T) => void;
   clearBaseline: () => void;
   saveNow: () => Promise<void>;
+  // Runs another save of the same record after any save in progress. The draft waits until it ends.
+  enqueue: (save: () => Promise<void>) => Promise<void>;
   // Call when the user leaves a field: says why the draft is not being saved.
   reportInvalid: () => void;
 }
@@ -142,6 +144,16 @@ export function createDraftAutosave<T>({
       const draft = capture();
       const snapshot = serialize(draft);
       return autosave.run(() => execute(draft, snapshot));
+    },
+    enqueue(save) {
+      return autosave.enqueue(async () => {
+        saving = true;
+        try {
+          await save();
+        } finally {
+          saving = false;
+        }
+      });
     },
   };
 }

@@ -3,9 +3,10 @@
   import { t, language } from "../../i18n";
   import { createDraftAutosave } from "../../services/autosave.svelte.js";
   import { untrack } from "svelte";
+  import { get } from "svelte/store";
   import type { Game } from "../../services/local-state";
   import { toMessage } from "../../utils/errors";
-  import { deleteGame, hideSteamGame, saveGame } from "../../stores/games";
+  import { deleteGame, games, hideSteamGame, saveGame } from "../../stores/games";
   import { settings } from "../../stores/settings";
   import SteamGameSearch from "./SteamGameSearch.svelte";
   import UninstallGameDialog from "./UninstallGameDialog.svelte";
@@ -32,24 +33,23 @@
   let confirmingRemove = $state(false);
   let confirmingUninstall = $state(false);
   let identityPending = $state(false);
-  let linking: Promise<unknown> = Promise.resolve();
 
   const nameValue = $derived(name ?? game.automaticName ?? game.name);
   const canResetName = $derived(game.automaticName !== null && name !== null);
   const removeBlocked = $derived(game.steamInstallPath !== null && $settings.data.syncSteamGames);
 
+  // Every save sends the whole identity, so it starts from the last saved one. The store is
+  // read because a queued save can run after this panel closes, when `game` no longer updates.
+  function savedGame(): Game {
+    return get(games).data.find((item) => item.id === game.id) ?? game;
+  }
+
   const autosave = createDraftAutosave<string | null>({
     capture: () => name === null ? null : name.trim(),
     invalid: (override) => override === "" ? t("Il nome visualizzato non può essere vuoto.", $language) : null,
     persist: async (override) => {
-      // A save sends the whole identity, so it must not overtake a Steam link in progress.
-      await linking;
-      await saveGame({
-        id: game.id,
-        steamAppId: game.steamAppId,
-        automaticName: game.automaticName,
-        nameOverride: override,
-      });
+      const { id, steamAppId, automaticName } = savedGame();
+      await saveGame({ id, steamAppId, automaticName, nameOverride: override });
     },
     onError: (error) => showToast(toMessage(error), "error", { persistent: true }),
   });
@@ -85,17 +85,18 @@
   async function linkCandidate(candidate: CatalogGame): Promise<boolean> {
     if (pending || identityPending) return false;
     identityPending = true;
-    const override = name?.trim() || game.nameOverride;
-    const link = saveGame({
-      id: game.id,
-      steamAppId: candidate.steamAppId,
-      automaticName: candidate.name,
-      nameOverride: override,
-    });
-    linking = link.catch(() => undefined);
     try {
-      await link;
-      autosave.setBaseline(override);
+      await autosave.enqueue(async () => {
+        const saved = savedGame();
+        const override = name?.trim() || saved.nameOverride;
+        await saveGame({
+          id: saved.id,
+          steamAppId: candidate.steamAppId,
+          automaticName: candidate.name,
+          nameOverride: override,
+        });
+        autosave.setBaseline(override);
+      });
       return true;
     } catch (error) {
       showToast(toMessage(error), "error", { persistent: true });

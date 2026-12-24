@@ -38,6 +38,11 @@ test("closing a draft waits for its current save then flushes the latest revisio
   await assert.rejects(queue.run(async () => { throw new Error("failed"); }), /failed/);
   await queue.run(async () => { calls.push("retry"); });
   assert.equal(calls.at(-1), "retry");
+  const failing = queue.enqueue(async () => { throw new Error("failed"); });
+  const last = queue.flush(async () => { calls.push("closing"); });
+  await assert.rejects(failing, /failed/);
+  await last;
+  assert.equal(calls.at(-1), "closing");
 });
 
 test("text typed during a save is kept and saved afterwards", async () => {
