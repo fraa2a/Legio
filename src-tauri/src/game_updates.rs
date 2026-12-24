@@ -134,6 +134,7 @@ fn list_in(database: &Database, origins: &[Origin]) -> Result<Vec<GameUpdate>, S
             .get(&(source_id.as_str(), entry_id.as_str(), app_id))
             .copied()
             && entry.release.version != installed_version
+            && !is_known_older(&entry.release.version, &installed_version)
         {
             updates.push(GameUpdate {
                 game_id,
@@ -151,6 +152,38 @@ fn list_in(database: &Database, origins: &[Origin]) -> Result<Vec<GameUpdate>, S
         }
     }
     Ok(updates)
+}
+
+/// Numeric parts of a version such as `1.2.10` or `v2.0`; `None` for any other text.
+fn numeric_version(text: &str) -> Option<Vec<u64>> {
+    let text = text.trim();
+    let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
+    text.split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            part.parse().ok()
+        })
+        .collect()
+}
+
+/// Whether `candidate` is certainly older than `installed`. Versions compare only when
+/// both are dotted numbers and a single number is not set against a dotted one, since
+/// that usually means the source changed its numbering.
+fn is_known_older(candidate: &str, installed: &str) -> bool {
+    let (Some(mut candidate), Some(mut installed)) =
+        (numeric_version(candidate), numeric_version(installed))
+    else {
+        return false;
+    };
+    if candidate.len() != installed.len() && (candidate.len() == 1 || installed.len() == 1) {
+        return false;
+    }
+    let length = candidate.len().max(installed.len());
+    candidate.resize(length, 0);
+    installed.resize(length, 0);
+    candidate < installed
 }
 
 pub(crate) fn target(database: &Database, job_id: &str) -> Result<Option<String>, String> {
@@ -483,6 +516,28 @@ pub(crate) fn start(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn older_versions_are_known_only_when_comparable() {
+        for (candidate, installed, older) in [
+            ("1.9", "1.10", true),
+            ("1.10", "1.9", false),
+            ("v1.2", "1.2.1", true),
+            ("1.2.0", "1.2", false),
+            ("2", "3", true),
+            ("1.0", "20240105", false),
+            ("1.2-beta", "1.3", false),
+            ("1.2", "1.3a", false),
+            ("1..2", "1.3", false),
+            ("", "1", false),
+        ] {
+            assert_eq!(
+                super::is_known_older(candidate, installed),
+                older,
+                "{candidate} {installed}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
