@@ -113,7 +113,7 @@
         variant={actionVariant}
         {shape}
         {size}
-        class="relative min-w-0 flex-1 leading-tight duration-(--legio-motion-slow) focus-visible:z-10 {hasUpdatePart ? 'rounded-e-none px-2!' : ''} {hasUpdatePart && status === 'launching' ? 'text-sm!' : ''} {status === 'idle' && revealOnHover ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : ''}"
+        class="relative min-w-0 flex-1 leading-tight duration-(--legio-motion-slow) focus-visible:z-10 {hasUpdatePart ? 'rounded-e-none px-2!' : ''} {hasUpdatePart && launch?.steamWait ? 'text-sm!' : ''} {status === 'idle' && revealOnHover ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : ''}"
         disabled={status === "idle" ? actionPending : status === "launching" ? cancelPending : actionPending}
         onClick={() => (status === "idle" ? void onPlay(game) : status === "launching" ? onCancel(game) : onStop(game))}
       >
