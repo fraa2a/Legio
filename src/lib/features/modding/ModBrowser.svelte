@@ -189,9 +189,8 @@
         </IconButton>
       </div>
     </div>
-    {#if items.length > 0}
-      <p class="text-xs text-legio-fg-muted">{t("{0} risultati", $language, [total])}</p>
-    {/if}
+    <!-- The line is always there, so the results do not move when the count appears. -->
+    <p class="min-h-lh text-xs text-legio-fg-muted">{#if items.length > 0}{t("{0} risultati", $language, [total])}{/if}</p>
   </div>
 
   <StateBlock

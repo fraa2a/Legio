@@ -38,7 +38,8 @@
   let codeTouched = $state(false);
   let nameTouched = $state(false);
   let cancelling = $state(false);
-  let completed = $state(false);
+  // The outcome stays in the dialog after an import; the toasts carry the details.
+  let completed = $state<{ message: string; missing: number } | null>(null);
   let progress = $state<InstallProgress | null>(null);
   let catalogProgress = $state<CatalogProgress | null>(null);
   let operationId: string | null = null;
@@ -79,7 +80,7 @@
     codeTouched = false;
     nameTouched = false;
     cancelling = false;
-    completed = false;
+    completed = null;
     progress = null;
     catalogProgress = null;
     operationId = null;
@@ -134,8 +135,7 @@
       const result = await trackProfileImport(gameId, targetId, () => source === "file" && path !== null
         ? importModProfileFile(gameId, path, operation, profileName, targetId)
         : importModProfileCode(gameId, normalizeProfileCode(code) ?? code, operation, profileName, targetId));
-      announceImport(result, targetId !== undefined);
-      completed = true;
+      completed = announceImport(result, targetId !== undefined);
       onImported(result.profile);
       // The import may have rebuilt the catalog; this only reads its new status.
       if (community !== null) void refreshCatalog(community, false);
@@ -158,7 +158,7 @@
       showToast(toMessage(reason), "error", { persistent: true });
     }
   }
-  function announceImport(result: ProfileImportOutcome, updated: boolean): void {
+  function announceImport(result: ProfileImportOutcome, updated: boolean): { message: string; missing: number } {
     const { installed, missingPackages, skippedFiles, warnings } = summarizeImport(result);
     const message = updated
       ? t("Profilo \"{0}\" aggiornato: {1} mod installate.", $language, [result.profile.name, installed])
@@ -167,13 +167,22 @@
     if (missingPackages.length > 0) showToast(t("Mod non trovate su Thunderstore", $language), "warning", { detail: [t("Queste mod non sono state installate perché non sono più disponibili.", $language), ...missingPackages].join("\n") });
     if (skippedFiles.length > 0) showToast(t("File ignorati", $language), "warning", { detail: [t("Questi file del profilo non sono di un tipo consentito.", $language), ...skippedFiles].join("\n") });
     if (warnings.length > 0) showToast(t("Avvisi", $language), "warning", { detail: warnings.join("\n") });
+    return { message, missing: missingPackages.length };
   }
 </script>
 
 <Dialog {open} title={t("Importa profilo", $language)} dismissible={!pending} {onClose}>
   {#snippet children(close)}
-    {#if completed}
-      <div class="flex justify-end"><Button label={t("Chiudi", $language)} onClick={close} /></div>
+    {#if completed !== null}
+      <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-1" role="status">
+          <p class="text-sm font-medium text-legio-fg">{completed.message}</p>
+          {#if completed.missing > 0}
+            <p class="text-sm text-legio-fg-muted">{t("Mod non trovate su Thunderstore: {0}.", $language, [completed.missing])}</p>
+          {/if}
+        </div>
+        <div class="flex justify-end"><Button label={t("Chiudi", $language)} onClick={close} /></div>
+      </div>
     {:else if pending && refreshingCatalog && catalogProgress !== null}
       <section class="flex flex-wrap items-center gap-4 rounded-panel legio-glass p-4" aria-label={t("Aggiornamento del catalogo mod", $language)}>
         <Spinner />

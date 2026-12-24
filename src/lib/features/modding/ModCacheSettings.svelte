@@ -6,6 +6,7 @@
   import SettingsGroup from "../../components/ui/SettingsGroup.svelte";
   import SettingsRow from "../../components/ui/SettingsRow.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
+  import StateBlock from "../../components/ui/StateBlock.svelte";
   import { clearModCache, getModCacheUsage, type ModCacheUsage } from "../../services/modding";
   import { resetCatalogs } from "../../stores/modding";
   import { showToast } from "../../stores/toast";
@@ -66,6 +67,8 @@
         {#each [0, 1, 2] as placeholder (placeholder)}<Skeleton class="h-10" />{/each}
       </div>
     {/each}
+  {:else}
+    <StateBlock status="error" errorMessage={t("Impossibile leggere lo spazio occupato dalle mod.", $language)} onRetry={() => void loadUsage()} />
   {/if}
 </SettingsGroup>
 

@@ -195,18 +195,23 @@
         {/if}
       </EmptyState>
     {:else if game.binding === null}
-      {#if !controller.autoBindFailed}
-        <StateBlock status="loading" loadingMessage={t("Collegamento a Thunderstore...", $language)} />
-      {/if}
+      {@const ecosystem = game.ecosystemGameId}
+      <StateBlock
+        status={controller.autoBindFailed ? "error" : "loading"}
+        loadingMessage={t("Collegamento a Thunderstore...", $language)}
+        errorMessage={t("Collegamento a Thunderstore non riuscito. Controlla la connessione e riprova.", $language)}
+        onRetry={ecosystem === null ? undefined : () => controller.retryAutoBind(gameId, ecosystem)}
+      />
     {:else}
 
-      <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-panel legio-glass p-2">
+      <!-- One line whatever the state, so the list below never moves; long notes truncate. -->
+      <div class="flex shrink-0 items-center gap-4 rounded-panel legio-glass p-2">
         {#if profile !== null && ecosystemGameId !== null}
           <SegmentedControl
             name="mod-tabs"
             label={t("Sezione delle mod", $language)}
             labelHidden
-            class="w-full sm:w-96"
+            class="w-96 min-w-56 shrink"
             value={controller.tab}
             options={[
               { value: "installed", label: t("Installate", $language) },
@@ -218,11 +223,12 @@
         {/if}
         {#if profile !== null && !profileActive}
           {@const target = profile}
-          <span class="text-sm text-legio-fg-muted" title={t("Il gioco parte senza mod. Attiva questo profilo per avviarlo con le sue mod.", $language)}>{t("Profilo non attivo", $language)}</span>
+          <span class="min-w-0 truncate text-sm text-legio-fg-muted" title={t("Il gioco parte senza mod. Attiva questo profilo per avviarlo con le sue mod.", $language)}>{t("Profilo non attivo", $language)}</span>
           <Button size="sm" variant="secondary" label={t("Attiva profilo", $language)} disabled={running || installing} onClick={() => controller.requestProfile(target.id)} />
         {/if}
         {#if running}
-          <span class="text-sm text-legio-fg-muted">{t("Il gioco è in esecuzione: chiudilo per installare, attivare o rimuovere mod e per cambiare profilo.", $language)}</span>
+          {@const runningNote = t("Il gioco è in esecuzione: chiudilo per installare, attivare o rimuovere mod e per cambiare profilo.", $language)}
+          <span class="min-w-0 truncate text-sm text-legio-fg-muted" title={runningNote}>{runningNote}</span>
         {/if}
         {#if profile !== null && profileActive && notice === "loader-missing"}
           {@const target = profile}
