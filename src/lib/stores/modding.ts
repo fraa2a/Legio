@@ -202,6 +202,9 @@ export async function restoreGameFolder(gameId: string): Promise<void> {
 // Profiles with a running install, update or import, so their controls can wait for it.
 export const busyProfiles = writable<ReadonlySet<string>>(new Set());
 
+// Mods being switched on or off, per profile. A switch also marks the profile busy but shows no install progress.
+export const switchingMods = writable<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+
 const progressState = writable<ReadonlyMap<string, InstallProgress>>(new Map(), (_set, update) =>
   listenWhileObserved(observeInstallProgress, (progress) => update((current) => {
     const next = new Map(current);
@@ -278,11 +281,25 @@ export function trackProfileImport<T>(gameId: string, profileId: string | undefi
 
 // The backend adds the dependencies or dependents `mode` asks for and switches them in order.
 export function setModsEnabled(gameId: string, profileId: string, fullNames: string[], mode: ModSwitch): Promise<ToggleOutcome> {
-  return track(gameId, profileId, () => setProfileModsEnabled(profileId, fullNames, mode));
+  return trackSwitch(gameId, profileId, fullNames, () => setProfileModsEnabled(profileId, fullNames, mode));
 }
 
 export function setAllModsEnabled(gameId: string, profileId: string, enabled: boolean): Promise<ToggleOutcome> {
-  return track(gameId, profileId, () => setAllProfileModsEnabled(profileId, enabled));
+  const changing = get(profileMods(profileId)).data.filter((mod) => !mod.isLoader && mod.enabled !== enabled).map((mod) => mod.fullName);
+  return trackSwitch(gameId, profileId, changing, () => setAllProfileModsEnabled(profileId, enabled));
+}
+
+async function trackSwitch<T>(gameId: string, profileId: string, fullNames: string[], operation: () => Promise<T>): Promise<T> {
+  switchingMods.update((current) => new Map(current).set(profileId, new Set(fullNames)));
+  try {
+    return await track(gameId, profileId, operation);
+  } finally {
+    switchingMods.update((current) => {
+      const next = new Map(current);
+      next.delete(profileId);
+      return next;
+    });
+  }
 }
 
 export async function uninstallMod(gameId: string, profileId: string, fullName: string): Promise<UninstallOutcome> {

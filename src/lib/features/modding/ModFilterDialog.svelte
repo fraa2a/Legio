@@ -51,15 +51,15 @@
       <div class="flex flex-col gap-2">
         <h3 class="text-sm font-semibold text-legio-fg">{t("Categorie", $language)}</h3>
         <p class="text-xs text-legio-fg-subtle">{t("Tocca una categoria per includerla, ancora per escluderla, una terza volta per rimuoverla.", $language)}</p>
-        {#if filters.categories.length > 1}
-          <SegmentedControl
-            name="mod-category-mode"
-            label={t("Una mod deve avere", $language)}
-            options={modeOptions}
-            value={filters.categoryMode}
-            onChange={(value) => onChange({ ...filters, categoryMode: value })}
-          />
-        {/if}
+        <!-- Always shown, so choosing a second category does not move the chips. -->
+        <SegmentedControl
+          name="mod-category-mode"
+          label={t("Una mod deve avere", $language)}
+          options={modeOptions}
+          value={filters.categoryMode}
+          disabled={filters.categories.length < 2}
+          onChange={(value) => onChange({ ...filters, categoryMode: value })}
+        />
         {#if categories.length === 0}
           <p class="text-sm text-legio-fg-muted">{t("Nessuna categoria disponibile.", $language)}</p>
         {:else}

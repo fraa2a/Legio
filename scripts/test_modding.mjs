@@ -387,7 +387,7 @@ test("the title bar gets the profile controls and an inactive profile is not act
     dom.window.HTMLElement.prototype.animate ??= () => ({ set onfinish(callback) { callback(); } });
     target.querySelector("#mod-active-profile").click(); await settle();
     assert.deepEqual([...target.querySelectorAll('[role="option"]')].map(option => option.textContent.trim()), ["Main", "Zeta"]);
-    assert.ok(button(target, "Nuovo profilo") && button(target, "Elimina profilo"));
+    assert.ok(button(target, "Nuovo profilo") && button(target, "Azioni del profilo"));
     assert.ok(view.target.textContent.includes("Profilo non attivo"));
     assert.ok(view.target.textContent.includes("2,0 KB"));
     assert.deepEqual(calls.filter(([command]) => command === "get_mod_profile_size")[0], ["get_mod_profile_size", { profileId: "p1" }]);

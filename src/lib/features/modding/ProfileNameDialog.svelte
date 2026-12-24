@@ -70,7 +70,6 @@
         id="mod-profile-name"
         label={t("Nome del profilo", $language)}
         bind:value={name}
-        onblur={validate}
         disabled={pending}
         hint={t("Al massimo {0} caratteri.", $language, [maxProfileNameLength])}
         aria-invalid={touched && validation !== null}
