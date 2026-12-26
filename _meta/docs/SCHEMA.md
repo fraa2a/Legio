@@ -274,7 +274,7 @@ Responses are limited to 64 KiB. Tiers are `platinum`, `gold`, `silver`, `bronze
 
 ## Changelog: GitHub Releases API
 
-Home lists the latest Legio releases from `https://api.github.com/repos/fraa2a/Legio/releases?per_page=10`, requested without a token. The response is untrusted and limited to 1 MiB. Only `tag_name`, `published_at`, `body`, `html_url`, `prerelease` and `draft` are read. Drafts, releases without a publication date, tags outside `[A-Za-z0-9.+-]`, and links outside `https://github.com/fraa2a/Legio/releases/` are skipped. Bodies are shown as plain text, stripped of control characters other than line breaks and tabs, and cut to 20,000 characters.
+Home lists the latest Legio releases from `https://api.github.com/repos/TaxPhobiaDevs/Legio/releases?per_page=10`, requested without a token. The response is untrusted and limited to 1 MiB. Only `tag_name`, `published_at`, `body`, `html_url`, `prerelease` and `draft` are read. Drafts, releases without a publication date, tags outside `[A-Za-z0-9.+-]`, and links outside `https://github.com/TaxPhobiaDevs/Legio/releases/` are skipped; the former `fraa2a/Legio` prefix stays valid for changelogs cached before the repository moved. Bodies are shown as plain text, stripped of control characters other than line breaks and tabs, and cut to 20,000 characters.
 
 The last good list persists in SQLite under `settings.changelog_cache`. The frontend snapshot contains `releases`, `cachedAt` and `warning`. Home reads the cache immediately and refreshes it when it is at least one hour old, only while the automatic update check is on; errors keep the cached list and show a warning.
 
