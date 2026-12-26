@@ -66,6 +66,25 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan(self.base, "workflow_dispatch")["code"])
         self.assertFalse(plan(self.base, "workflow_dispatch")["release"])
 
+    def test_frontend_pull_requests_skip_rust_checks(self):
+        for path, rust in [
+            ("src/lib/i18n/en.json", False),
+            ("scripts/test_home.mjs", False),
+            ("pnpm-lock.yaml", False),
+            ("src/lib/services/settings-contract.json", True),
+            ("scripts/fixtures/gofile-wt.js", True),
+            ("src-tauri/src/lib.rs", True),
+            (".github/workflows/ci.yml", True),
+        ]:
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.base)
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_text("changed", encoding="utf-8")
+                self.commit()
+                self.assertTrue(plan(self.base, "pull_request")["code"])
+                self.assertEqual(plan(self.base, "pull_request")["rust"], rust)
+                self.assertTrue(plan(self.base, "push")["rust"])
+
     def test_release_only_for_version_change_on_main_push(self):
         self.version("1.1.0-beta.1")
         self.commit()

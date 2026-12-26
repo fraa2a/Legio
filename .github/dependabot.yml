@@ -1,22 +1,35 @@
 version: 2
 
+# Minor and patch updates share one pull request per ecosystem, so a weekly batch does not
+# fill the concurrent job limit. Major updates keep their own pull request.
 updates:
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      npm:
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      cargo:
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directories:
       - "/"
       - "/.github/actions/linux-dependencies"
+      - "/.github/actions/node-dependencies"
+      - "/.github/actions/windows-archive-library"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        update-types: ["minor", "patch"]

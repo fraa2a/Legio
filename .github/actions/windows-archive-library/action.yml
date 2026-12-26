@@ -1,0 +1,31 @@
+name: Install Windows archive library
+description: Install the static libarchive build that the Rust crate links on Windows, reusing built binaries between runs.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure binary cache
+      id: vcpkg
+      shell: pwsh
+      run: |
+        $cache = "$env:GITHUB_WORKSPACE/.vcpkg-cache"
+        New-Item -ItemType Directory -Force -Path $cache | Out-Null
+        "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
+        "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+        "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+        $revision = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "revision=$revision" >> $env:GITHUB_OUTPUT
+        "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+    - name: Cache built binaries
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/.vcpkg-cache
+        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-libarchive-${{ steps.vcpkg.outputs.revision }}-${{ steps.vcpkg.outputs.image }}
+        restore-keys: |
+          vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-libarchive-${{ steps.vcpkg.outputs.revision }}-
+
+    - name: Install libarchive
+      shell: pwsh
+      run: vcpkg install libarchive:x64-windows-static-md
