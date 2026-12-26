@@ -11,11 +11,15 @@ use crate::{
 };
 
 const MAX_RELEASES: usize = 10;
-pub const URL: &str = "https://api.github.com/repos/fraa2a/Legio/releases?per_page=10";
+pub const URL: &str = "https://api.github.com/repos/TaxPhobiaDevs/Legio/releases?per_page=10";
 pub const MAX_BYTES: usize = 1024 * 1024;
 // Matches MAX_NOTES_CHARS in src/lib/stores/update-notes.ts.
 const MAX_NOTES_CHARS: usize = 20_000;
-const RELEASE_PAGE_PREFIX: &str = "https://github.com/fraa2a/Legio/releases/";
+// Changelogs cached before the repository moved link to the former owner, which GitHub redirects.
+const RELEASE_PAGE_PREFIXES: [&str; 2] = [
+    "https://github.com/TaxPhobiaDevs/Legio/releases/",
+    "https://github.com/fraa2a/Legio/releases/",
+];
 // The privacy page promises at most one automatic changelog request an hour.
 const REFRESH_INTERVAL_SECS: i64 = 60 * 60;
 
@@ -59,7 +63,9 @@ fn is_valid(release: &Release) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
         && DateTime::parse_from_rfc3339(&release.published_at).is_ok()
         && release.notes.chars().count() <= MAX_NOTES_CHARS
-        && release.url.starts_with(RELEASE_PAGE_PREFIX)
+        && RELEASE_PAGE_PREFIXES
+            .iter()
+            .any(|prefix| release.url.starts_with(prefix))
         && reqwest::Url::parse(&release.url).is_ok()
 }
 
@@ -217,7 +223,7 @@ mod tests {
         serde_json::json!({
             "tag_name": tag, "name": "Legio", "draft": draft, "prerelease": false,
             "published_at": if draft { serde_json::Value::Null } else { "2026-10-04T12:00:00Z".into() },
-            "body": "Fixes\r\n- one", "html_url": format!("https://github.com/fraa2a/Legio/releases/tag/{tag}"),
+            "body": "Fixes\r\n- one", "html_url": format!("https://github.com/TaxPhobiaDevs/Legio/releases/tag/{tag}"),
             "assets": [], "author": {"login": "someone"}
         })
     }
@@ -261,6 +267,18 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn accepts_links_from_before_the_repository_move() {
+        let mut former = release("v1.0.0", false);
+        former["html_url"] = "https://github.com/fraa2a/Legio/releases/tag/v1.0.0".into();
+        let releases = parse(&bytes(serde_json::json!([
+            release("v1.1.0", false),
+            former
+        ])))
+        .unwrap();
+        assert_eq!(releases.len(), 2);
     }
 
     #[test]
