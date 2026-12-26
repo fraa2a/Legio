@@ -32,8 +32,9 @@ runs:
         EXTRA_PACKAGES: ${{ inputs.extra-packages }}
       run: bash "$GITHUB_ACTION_PATH/packages.sh" install
 
+    # A pull request's copy is readable only by its own reruns and evicts caches every branch uses.
     - name: Save downloaded packages
-      if: steps.plan.outputs.count != '0' && steps.restore.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && steps.plan.outputs.count != '0' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/linux-packages

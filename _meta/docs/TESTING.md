@@ -9,6 +9,7 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm check
 corepack pnpm lint
 corepack pnpm build
+corepack pnpm test
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --all-features --locked
@@ -16,7 +17,7 @@ python -B -m unittest discover -s scripts
 corepack pnpm tauri build --debug --no-bundle
 ```
 
-Also run the relevant `test:*` suites in [package.json](../../package.json), for example:
+`corepack pnpm test` runs every `scripts/test_*.mjs` file, as CI does. While working, run only the relevant `test:*` suites in [package.json](../../package.json), for example:
 
 ```sh
 corepack pnpm test:docs
@@ -26,7 +27,7 @@ corepack pnpm test:feedback
 corepack pnpm test:sources
 ```
 
-The [CI workflow](../../.github/workflows/ci.yml) checks documentation on every run. Documentation-only changes skip native builds and application tests; code changes run frontend, Rust (formatting, Clippy and tests) and Linux/Windows native checks. The Windows job also runs Clippy with `-D warnings` and the complete Rust test suite. New PR pushes cancel superseded runs. Release commits use the production build instead of an additional smoke build. [Scripts](../../scripts/README.md) describes fixtures and test support. JSDOM and mock graphics tests do not validate native rendering.
+The [CI workflow](../../.github/workflows/ci.yml) checks documentation on every run. Documentation-only changes skip native builds and application tests; code changes run frontend, Rust (formatting, Clippy and tests) and Linux/Windows native checks. Clippy with `-D warnings`, the complete Rust test suite and the release command stack test also run on Windows, each in its own job. Pull requests that change only frontend files skip Clippy and the Rust tests on both systems, but still build the application; `scripts/ci_plan.py` lists those files. New PR pushes cancel superseded runs. Release commits use the production build instead of an additional smoke build. [Scripts](../../scripts/README.md) describes fixtures and test support. JSDOM and mock graphics tests do not validate native rendering.
 
 Native tests need platform dependencies, localhost sockets and access to their child processes. Run relevant ignored or interactive tests explicitly; a passing subset does not replace required CI checks.
 

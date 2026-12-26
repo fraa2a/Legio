@@ -1,6 +1,6 @@
 # Scripts and tests
 
-Run from the repository root. [package.json](../package.json) defines `test:*` commands; [CI](../.github/workflows/ci.yml) selects required suites. See [Testing](../_meta/docs/TESTING.md) for native and desktop checks.
+Run from the repository root. `corepack pnpm test` runs every `test_*.mjs` file, as [CI](../.github/workflows/ci.yml) does; [package.json](../package.json) also defines `test:*` commands for single areas. See [Testing](../_meta/docs/TESTING.md) for native and desktop checks.
 
 ## Node
 
@@ -14,11 +14,11 @@ Run from the repository root. [package.json](../package.json) defines `test:*` c
 
 The application smoke test itself lives in [tools/app-smoke](../tools/app-smoke/README.md) because it needs a built binary and WebDriver; run it with `corepack pnpm smoke:app`.
 
-Reuse the runner and name tests by behavior. Moving files requires updating package commands, fixture references and CI.
+Reuse the runner and name tests by behavior. Moving files requires updating package commands and fixture references.
 
 ## Python automation
 
-- `ci_plan.py`: selects documentation/code checks and detects release version changes.
+- `ci_plan.py`: selects documentation, frontend and Rust checks and detects release version changes.
 - `test_ci_plan.py` and `test_packaging.py`: check CI selection, versions, wrapper checksums and bundled licenses.
 - `release_manifest.py`: creates and validates updater metadata.
 - `release_channels.py`: checks stable, preview and AUR versions before promotion.

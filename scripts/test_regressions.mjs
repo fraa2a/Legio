@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import { get, writable } from "svelte/store";
-import { artworkPacket, createModuleLoader } from "./test_module_loader.mjs";
+import { artworkPacket, createModuleLoader, fileModule } from "./test_module_loader.mjs";
 
 const dataModule = (code) => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 const localeSource = await readFile(new URL("../src/lib/i18n/index.ts", import.meta.url), "utf8");
@@ -18,7 +18,7 @@ async function loadModule(path, imports = {}) {
   for (const [specifier, url] of Object.entries({ "svelte/store": import.meta.resolve("svelte/store"), "../i18n": localeUrl, "./application-log": dataModule("export const logApplicationEvent = () => {};"), ...imports })) {
     code = code.replaceAll(`from "${specifier}"`, `from "${url}"`);
   }
-  return import(dataModule(code));
+  return import(fileModule(path, code));
 }
 const errors = dataModule("export const toMessage = error => String(error);");
 const deferred = () => {

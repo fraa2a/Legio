@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
@@ -31,6 +31,14 @@ const packageModules = new Map();
 const compiledProjectSources = new Map();
 let loaderCount = 0;
 let fileCount = 0;
+
+// Stack traces print the module URL. A data: URL with inlined dependencies is hundreds of
+// kilobytes long, and GitHub Actions takes minutes to process a log line of that size.
+export function fileModule(path, code) {
+  const file = join(outputRoot, `${++fileCount}-${basename(path)}.mjs`);
+  writeFileSync(file, code);
+  return pathToFileURL(file).href;
+}
 
 function compileSource(path, source) {
   const transpile = () => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;

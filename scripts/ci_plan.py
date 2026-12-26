@@ -17,6 +17,12 @@ DOCUMENTS = {
     "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md",
     "scripts/README.md", "tools/linux-rendering/README.md",
 }
+FRONTEND_FILES = {
+    "index.html", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+    "eslint.config.js", "svelte.config.js", "tsconfig.json", "vite.config.ts",
+}
+# Frontend files that the Rust crate reads when it builds or tests.
+RUST_INPUTS = {"src/lib/services/settings-contract.json", "src/assets/fonts/OFL.txt"}
 
 
 def parse_version(value):
@@ -52,6 +58,12 @@ def is_documentation(path):
     return path in DOCUMENTS or path.endswith("/README.md") or path.startswith(("_meta/docs/", "_meta/screenshots/"))
 
 
+def is_frontend(path):
+    if path in RUST_INPUTS:
+        return False
+    return path in FRONTEND_FILES or path.startswith("src/") or re.fullmatch(r"scripts/test_\w+\.mjs", path) is not None
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL).decode("utf-8")
 
@@ -74,8 +86,11 @@ def plan(base, event):
             raise ValueError(f"Tag already exists: v{current}")
 
     release = changed and event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main"
+    code = event == "workflow_dispatch" or any(not is_documentation(path) for path in paths)
     return {
-        "code": event == "workflow_dispatch" or any(not is_documentation(path) for path in paths),
+        "code": code,
+        # Only pull requests skip Clippy and the Rust tests. Any path not known to be frontend runs them.
+        "rust": code and (event != "pull_request" or any(not is_documentation(path) and not is_frontend(path) for path in paths)),
         "release": release,
         "version": current,
         "tag": f"v{current}",
